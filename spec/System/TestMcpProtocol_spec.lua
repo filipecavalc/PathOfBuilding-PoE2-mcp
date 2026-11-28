@@ -191,13 +191,18 @@ describe("MCP protocol", function()
 				{ body = '{"jsonrpc":"1.0","id":1,"method":"ping"}', code = -32600 },
 				{ body = '{"jsonrpc":"2.0","id":true,"method":"ping"}', code = -32600 },
 				{ body = '{"jsonrpc":"2.0","id":1,"method":7}', code = -32600 },
-				{ body = '{"jsonrpc":"2.0","id":1,"method":"ping","params":[1]}', code = -32600 },
 			}
 			for _, case in ipairs(cases) do
 				local status, body = send({ body = case.body, headers = { ["mcp-protocol-version"] = LEGACY } })
 				assert.are.equals(400, status, case.body)
 				assert.are.equals(case.code, body.error.code, case.body)
 			end
+		end)
+
+		it("refuses params that are not an object as invalid params", function()
+			local status, body = send({ body = '{"jsonrpc":"2.0","id":1,"method":"ping","params":[1]}', headers = { ["mcp-protocol-version"] = LEGACY } })
+			assert.are.equals(400, status)
+			assert.are.equals(-32602, body.error.code)
 		end)
 
 		it("accepts notifications and client responses with 202 and no body", function()
@@ -228,6 +233,13 @@ describe("MCP protocol", function()
 			for _, requested in ipairs({ "2025-06-18", "2025-03-26", "1999-01-01" }) do
 				local _, body = send({ message = rpc("initialize", { protocolVersion = requested, capabilities = McpProtocol.Object() }) })
 				assert.are.equals(LEGACY, body.result.protocolVersion, requested)
+			end
+		end)
+
+		it("refuses an initialize without a version or capabilities", function()
+			for _, params in ipairs({ { capabilities = McpProtocol.Object() }, { protocolVersion = LEGACY }, { protocolVersion = 5, capabilities = McpProtocol.Object() } }) do
+				local _, body = send({ message = rpc("initialize", params) })
+				assert.are.equals(-32602, body.error.code)
 			end
 		end)
 
@@ -336,6 +348,12 @@ describe("MCP protocol", function()
 				assert.are.equals(400, status, "case " .. i)
 				assert.are.equals(-32020, body.error.code, "case " .. i)
 			end
+		end)
+
+		it("refuses a tools/call without a tool name as invalid params", function()
+			local status, body = modern("tools/call", { arguments = McpProtocol.Object() })
+			assert.are.equals(400, status)
+			assert.are.equals(-32602, body.error.code)
 		end)
 
 		it("decodes Base64-encoded header values before comparing them", function()

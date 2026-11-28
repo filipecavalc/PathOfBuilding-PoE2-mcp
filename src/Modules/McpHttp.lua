@@ -5,6 +5,9 @@
 -- requests and composes responses and never touches a socket, so it runs (and
 -- is tested) without LuaSocket.
 --
+local t_insert = table.insert
+local t_concat = table.concat
+
 local M = { }
 
 -- Largest request the server accepts. MCP requests are small JSON-RPC
@@ -48,7 +51,7 @@ local function decodeChunked(data)
 				local isEmpty = trailerEnd == pos
 				pos = trailerEnd + 2
 				if isEmpty then
-					return table.concat(parts), data:sub(pos)
+					return t_concat(parts), data:sub(pos)
 				end
 			end
 		end
@@ -59,7 +62,7 @@ local function decodeChunked(data)
 		if #data < pos + chunkSize + 1 then
 			return nil
 		end
-		table.insert(parts, data:sub(pos, pos + chunkSize - 1))
+		t_insert(parts, data:sub(pos, pos + chunkSize - 1))
 		pos = pos + chunkSize
 		if data:sub(pos, pos + 1) ~= "\r\n" then
 			return false, 400, "invalid chunk terminator"
@@ -73,6 +76,7 @@ end
 --- @return table|nil request { method, path, version, headers = { [lowercase name] = value }, body }
 --- @return string|number|nil rest Bytes after the request; or an HTTP status when the request is malformed; nil when more bytes are needed
 --- @return string|nil message Why the request is malformed
+--- @return string|nil version The request's HTTP version, when the request line could be read
 function M.ParseRequest(buffer)
 	local headerEnd = buffer:find("\r\n\r\n", 1, true)
 	if (headerEnd or #buffer) > M.MAX_HEADER_BYTES then
@@ -87,11 +91,15 @@ function M.ParseRequest(buffer)
 	if not method then
 		return nil, 400, "malformed request line"
 	end
+	-- Errors found from here on are answered in the request's own HTTP version.
+	local function reject(status, message)
+		return nil, status, message, version
+	end
 	local headers = { }
 	for line in headerText:gmatch("[^\r\n]+") do
 		local name, value = line:match("^([^:%s]+):%s*(.-)%s*$")
 		if not name then
-			return nil, 400, "malformed header line"
+			return reject(400, "malformed header line")
 		end
 		name = name:lower()
 		headers[name] = headers[name] and (headers[name] .. ", " .. value) or value
@@ -101,33 +109,33 @@ function M.ParseRequest(buffer)
 	local encoding = headers["transfer-encoding"]
 	if encoding then
 		if not encoding:lower():match("^chunked$") then
-			return nil, 501, "unsupported transfer encoding"
+			return reject(501, "unsupported transfer encoding")
 		end
 		-- Both framings at once is how requests get smuggled past proxies.
 		if headers["content-length"] then
-			return nil, 400, "both Transfer-Encoding and Content-Length"
+			return reject(400, "both Transfer-Encoding and Content-Length")
 		end
 		local decoded, after, message = decodeChunked(rest)
 		if decoded == nil then
 			return nil
 		elseif decoded == false then
-			return nil, after, message
+			return reject(after, message)
 		end
 		body, rest = decoded, after
 	elseif headers["content-length"] then
 		local length = tonumber(headers["content-length"]:match("^%d+$"))
 		if not length then
-			return nil, 400, "invalid Content-Length"
+			return reject(400, "invalid Content-Length")
 		end
 		if length > M.MAX_BODY_BYTES then
-			return nil, 413, "body too large"
+			return reject(413, "body too large")
 		end
 		if #rest < length then
 			return nil
 		end
 		body, rest = rest:sub(1, length), rest:sub(length + 1)
 	elseif method == "POST" then
-		return nil, 411, "Content-Length or chunked body required"
+		return reject(411, "Content-Length or chunked body required")
 	end
 	return {
 		method = method,
@@ -181,17 +189,17 @@ function M.FormatResponse(status, headers, body, keepAlive, httpVersion)
 	local lines = { string.format("HTTP/1.1 %d %s", status, reasonPhrases[status] or "Unknown") }
 	local names = { }
 	for name in pairs(headers or { }) do
-		table.insert(names, name)
+		t_insert(names, name)
 	end
 	table.sort(names)
 	for _, name in ipairs(names) do
-		table.insert(lines, name .. ": " .. headers[name])
+		t_insert(lines, name .. ": " .. headers[name])
 	end
 	local chunked = httpVersion == "1.1"
-	table.insert(lines, chunked and "Transfer-Encoding: chunked" or ("Content-Length: " .. #body))
-	table.insert(lines, "Cache-Control: no-store")
-	table.insert(lines, "Connection: " .. (keepAlive and "keep-alive" or "close"))
-	local head = table.concat(lines, "\r\n") .. "\r\n\r\n"
+	t_insert(lines, chunked and "Transfer-Encoding: chunked" or ("Content-Length: " .. #body))
+	t_insert(lines, "Cache-Control: no-store")
+	t_insert(lines, "Connection: " .. (keepAlive and "keep-alive" or "close"))
+	local head = t_concat(lines, "\r\n") .. "\r\n\r\n"
 	if not chunked then
 		return head .. body
 	elseif body == "" then

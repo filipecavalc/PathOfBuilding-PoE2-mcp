@@ -20,6 +20,8 @@ local base64 = require("base64")
 local M = { }
 
 local s_format = string.format
+local t_insert = table.insert
+local t_concat = table.concat
 
 M.ENDPOINT = "/mcp"
 M.MODERN_VERSION = "2026-07-28"
@@ -170,7 +172,7 @@ local function validate(schema, value, path, errors)
 			end
 		end
 		if not matched then
-			table.insert(errors, s_format("%s does not match any allowed form", path))
+			t_insert(errors, s_format("%s does not match any allowed form", path))
 		end
 	end
 	if schema.type ~= nil then
@@ -179,7 +181,7 @@ local function validate(schema, value, path, errors)
 			ok = ok or typeMatches(name, value)
 		end
 		if not ok then
-			table.insert(errors, s_format("%s must be %s", path, table.concat(typeList(schema.type), " or ")))
+			t_insert(errors, s_format("%s must be %s", path, t_concat(typeList(schema.type), " or ")))
 			return
 		end
 	end
@@ -191,32 +193,32 @@ local function validate(schema, value, path, errors)
 		if not found then
 			local list = { }
 			for _, allowed in ipairs(schema.enum) do
-				table.insert(list, tostring(allowed))
+				t_insert(list, tostring(allowed))
 			end
-			table.insert(errors, s_format("%s must be one of: %s", path, table.concat(list, ", ")))
+			t_insert(errors, s_format("%s must be one of: %s", path, t_concat(list, ", ")))
 		end
 	end
 	if type(value) == "number" then
 		if schema.minimum and value < schema.minimum then
-			table.insert(errors, s_format("%s must be at least %s", path, tostring(schema.minimum)))
+			t_insert(errors, s_format("%s must be at least %s", path, tostring(schema.minimum)))
 		end
 		if schema.maximum and value > schema.maximum then
-			table.insert(errors, s_format("%s must be at most %s", path, tostring(schema.maximum)))
+			t_insert(errors, s_format("%s must be at most %s", path, tostring(schema.maximum)))
 		end
 	elseif type(value) == "string" then
 		local length = charCount(value)
 		if schema.minLength and length < schema.minLength then
-			table.insert(errors, s_format("%s must be at least %d characters", path, schema.minLength))
+			t_insert(errors, s_format("%s must be at least %d characters", path, schema.minLength))
 		end
 		if schema.maxLength and length > schema.maxLength then
-			table.insert(errors, s_format("%s must be at most %d characters", path, schema.maxLength))
+			t_insert(errors, s_format("%s must be at most %d characters", path, schema.maxLength))
 		end
 	elseif isArray(value) and (schema.items or schema.minItems or schema.maxItems) then
 		if schema.minItems and #value < schema.minItems then
-			table.insert(errors, s_format("%s must have at least %d entries", path, schema.minItems))
+			t_insert(errors, s_format("%s must have at least %d entries", path, schema.minItems))
 		end
 		if schema.maxItems and #value > schema.maxItems then
-			table.insert(errors, s_format("%s must have at most %d entries", path, schema.maxItems))
+			t_insert(errors, s_format("%s must have at most %d entries", path, schema.maxItems))
 		end
 		if schema.items then
 			for i, item in ipairs(value) do
@@ -227,12 +229,12 @@ local function validate(schema, value, path, errors)
 		local properties = schema.properties or { }
 		for _, name in ipairs(schema.required or { }) do
 			if value[name] == nil then
-				table.insert(errors, s_format("%s.%s is required", path, name))
+				t_insert(errors, s_format("%s.%s is required", path, name))
 			end
 		end
 		local names = { }
 		for name in pairs(value) do
-			table.insert(names, tostring(name))
+			t_insert(names, tostring(name))
 		end
 		table.sort(names)
 		for _, name in ipairs(names) do
@@ -242,10 +244,10 @@ local function validate(schema, value, path, errors)
 			elseif schema.additionalProperties == false then
 				local known = { }
 				for knownName in pairs(properties) do
-					table.insert(known, knownName)
+					t_insert(known, knownName)
 				end
 				table.sort(known)
-				table.insert(errors, s_format("%s.%s is not a known argument (known: %s)", path, name, table.concat(known, ", ")))
+				t_insert(errors, s_format("%s.%s is not a known argument (known: %s)", path, name, t_concat(known, ", ")))
 			elseif type(schema.additionalProperties) == "table" then
 				validate(schema.additionalProperties, propertyValue, path .. "." .. name, errors)
 			end
@@ -263,7 +265,7 @@ function M.ValidateArguments(schema, value)
 	local errors = { }
 	validate(schema, value, "arguments", errors)
 	if errors[1] then
-		return table.concat(errors, "; ")
+		return t_concat(errors, "; ")
 	end
 end
 
@@ -299,16 +301,16 @@ local function constantTimeEquals(a, b)
 	return diff == 0
 end
 
-local function isLoopback(host)
-	return host == "127.0.0.1" or host == "localhost"
+-- Whether a host and port name this server's own loopback address.
+function Server:IsOwnAddress(host, port)
+	return (host == "127.0.0.1" or host == "localhost") and tonumber(port) == self.options.port
 end
 
 -- Only requests addressed to this server's own loopback address and port are
 -- served. This blocks DNS rebinding, where a web page's domain resolves to
 -- 127.0.0.1 but the browser still sends that domain as Host.
 function Server:HostAllowed(hostHeader)
-	local host, port = (hostHeader or ""):lower():match("^([^:]+):(%d+)$")
-	return isLoopback(host) and tonumber(port) == self.options.port
+	return self:IsOwnAddress((hostHeader or ""):lower():match("^([^:]+):(%d+)$"))
 end
 
 -- Browsers send Origin. Only this server's own address could be legitimate;
@@ -318,8 +320,7 @@ function Server:OriginAllowed(origin)
 	if origin == nil then
 		return true
 	end
-	local host, port = origin:lower():match("^https?://([^/:]+):(%d+)/?$")
-	return isLoopback(host) and tonumber(port) == self.options.port
+	return self:IsOwnAddress(origin:lower():match("^https?://([^/:]+):(%d+)/?$"))
 end
 
 function Server:Authorized(authorization)
@@ -360,30 +361,28 @@ local META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 -- How long (ms) a 2026-07-28 client may reuse list results.
 local LIST_TTL_MS = 5 * 60 * 1000
 
-
-
 --- Handle one HTTP request. Calls respond(response) exactly once, possibly on
 --- a later frame (tool calls may finish later). response = { status, headers, body }
 function Server:HandleHttp(request, respond)
-	local entry = { }
+	local logEntry = { }
 	local answered = false
 	local function reply(response)
 		if answered then
 			return
 		end
 		answered = true
-		entry.status = response.status
-		if entry.ok == nil then
-			entry.ok = response.status < 400
+		logEntry.status = response.status
+		if logEntry.ok == nil then
+			logEntry.ok = response.status < 400
 		end
 		if self.options.log then
-			self.options.log(entry)
+			self.options.log(logEntry)
 		end
 		respond(response)
 	end
 	local function fail(status, code, message, extraHeaders)
-		entry.ok = false
-		entry.message = message
+		logEntry.ok = false
+		logEntry.message = message
 		return reply(jsonResponse(status, rpcError(nil, code, message), extraHeaders))
 	end
 
@@ -429,7 +428,7 @@ function Server:HandleHttp(request, respond)
 	if type(message.method) ~= "string" then
 		return fail(400, INVALID_REQUEST, "method must be a string")
 	end
-	entry.method = message.method
+	logEntry.method = message.method
 	if message.id == nil then
 		-- Notifications (notifications/initialized, notifications/cancelled, ...) need no answer.
 		return reply({ status = 202, headers = { }, body = "" })
@@ -440,25 +439,26 @@ function Server:HandleHttp(request, respond)
 	local id = message.id
 	local params = message.params
 	if params ~= nil and not isObject(params) then
-		return fail(400, INVALID_REQUEST, "params must be an object")
+		return fail(400, INVALID_PARAMS, "params must be an object")
 	end
 	params = params or M.Object()
 
 	if message.method == "tools/call" then
-		entry.detail = params.name
+		logEntry.detail = params.name
 	end
 	local meta = isObject(params._meta) and params._meta or nil
 	local modern = (meta and meta[META_VERSION] ~= nil) or headerVersion == M.MODERN_VERSION
 
-	-- toolError: the message of a tool's own failure, which is sent as a result but logged as a failure.
-	local function finish(result, err, toolError)
-		if toolError then
-			entry.ok = false
-			entry.message = toolError
+	-- finish(result) answers; finish(nil, rpcErr) answers with a JSON-RPC error;
+	-- finish(result, nil, toolFailure) answers with a tool's own failure, which is a result but logged as a failure.
+	local function finish(result, err, toolFailure)
+		if toolFailure then
+			logEntry.ok = false
+			logEntry.message = toolFailure
 		end
 		if err then
-			entry.ok = false
-			entry.message = err.message
+			logEntry.ok = false
+			logEntry.message = err.message
 			return reply(jsonResponse(err.status or 200, rpcError(id, err.code, err.message, err.data)))
 		end
 		if modern then
@@ -503,11 +503,15 @@ function Server:CheckModernRequest(method, params, meta, headers)
 		return { status = 400, code = INVALID_PARAMS, message = "requests for protocol version " .. M.MODERN_VERSION .. " must carry the string params._meta[\"" .. META_VERSION .. "\"]" }
 	end
 	if version ~= M.MODERN_VERSION then
+		-- Only 2026-07-28 can be requested this way; 2025-11-25 is reached through initialize.
 		return { status = 400, code = UNSUPPORTED_VERSION, message = "unsupported protocol version " .. version,
 			data = { supported = M.Array({ M.MODERN_VERSION }), requested = version } }
 	end
 	if not isObject(meta[META_CAPABILITIES]) then
 		return { status = 400, code = INVALID_PARAMS, message = "params._meta[\"" .. META_CAPABILITIES .. "\"] must be an object" }
+	end
+	if method == "tools/call" and type(params.name) ~= "string" then
+		return { status = 400, code = INVALID_PARAMS, message = "params.name must be the name of a tool" }
 	end
 	local function mismatch(header, expected)
 		local value = decodeHeaderValue(headers[header:lower()])
@@ -531,9 +535,13 @@ function Server:ServerInfo()
 	return M.Object({ name = info.name, title = info.title, version = info.version })
 end
 
--- 2025-11-25 lifecycle: answer with the requested version when it is served,
--- otherwise with the version this server serves; the client decides whether to go on.
+-- 2025-11-25 lifecycle: the server answers with the requested version when it
+-- serves it, otherwise with one it serves. It serves exactly one initialize-based
+-- version, so the answer is always that one; the client decides whether to go on.
 function Server:Initialize(params, finish)
+	if type(params.protocolVersion) ~= "string" or not isObject(params.capabilities) then
+		return finish(nil, { code = INVALID_PARAMS, message = "initialize needs params.protocolVersion (a string) and params.capabilities (an object)" })
+	end
 	return finish({
 		protocolVersion = M.LEGACY_VERSION,
 		capabilities = self:Capabilities(),
@@ -545,7 +553,7 @@ end
 function Server:ToolList()
 	local list = { }
 	for _, def in ipairs(self.options.tools.list()) do
-		table.insert(list, {
+		t_insert(list, {
 			name = def.name,
 			title = def.title,
 			description = def.description,
