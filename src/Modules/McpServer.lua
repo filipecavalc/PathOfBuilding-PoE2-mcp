@@ -30,7 +30,7 @@ Server.__index = Server
 
 --- Create a server. Nothing listens until Apply() runs with enabled set.
 --- @param deps table Overrides for tests: socket (a LuaSocket-like library), clock (ms), cursor (x, y),
----   coroutines (the set of PoB's coroutines, as coroutine._list returns)
+---   coroutines (the set of PoB's coroutines, as coroutine._list returns), tools (a McpTools registry)
 function M.New(deps)
 	return setmetatable({
 		deps = deps or { },
@@ -146,13 +146,6 @@ local CURSOR_ENGAGED_MS = 20000
 local IDLE_WAIT_S = 0.09
 local LOG_SIZE = 50
 
--- Until the tool framework is attached (SetTools), the server offers no tools.
-local NO_TOOLS = {
-	list = function() return { } end,
-	find = function() end,
-	call = function(def, args, done) done(nil, "no tools are available") end,
-}
-
 function Server:Now()
 	return (self.deps.clock or GetTime)()
 end
@@ -163,6 +156,10 @@ end
 
 function Server:StatusText()
 	if self.listener then
+		local loadErrors = self:Tools().loadErrors
+		if loadErrors[1] then
+			return "^3Listening on " .. self:Url() .. "; " .. t_concat(loadErrors, "; ")
+		end
 		return "^2Listening on " .. self:Url()
 	elseif self.error then
 		return "^1Error: " .. self.error
@@ -170,12 +167,10 @@ function Server:StatusText()
 	return "^8Off"
 end
 
---- Use these tools from the next start on.
---- @param registry table { list, find, call } as McpProtocol expects
---- @param instructions string Guidance sent to clients
-function Server:SetTools(registry, instructions)
-	self.tools = registry
-	self.instructions = instructions
+-- The tool framework (Modules/McpTools) with the tool files loaded, on first use.
+function Server:Tools()
+	self.tools = self.tools or self.deps.tools or LoadModule("Modules/McpTools").Default()
+	return self.tools
 end
 
 function Server:AddLog(entry)
@@ -196,9 +191,9 @@ function Server:NewProtocol()
 		port = self.port,
 		getToken = function() return self.token end,
 		serverInfo = { name = "path-of-building-poe2", title = "Path of Building (PoE2)", version = tostring(launch and launch.versionNumber or "dev") },
-		instructions = self.instructions or "Path of Building (PoE2) has no tools available yet.",
+		instructions = self:Tools().instructions,
 		tokenHint = "copy it from Path of Building (PoE2): Options, Local MCP server, Configure",
-		tools = self.tools or NO_TOOLS,
+		tools = self:Tools().tools,
 		log = function(entry)
 			self:AddLog(entry)
 		end,
@@ -309,9 +304,12 @@ function Server:UserActive(inputEvents, now)
 end
 
 -- Whether there is work that wants full frame rate: a request in flight or
--- still arriving, a reply to send, or one of PoB's own coroutines (item
--- database load, node power, trade generator).
+-- still arriving, a reply to send, a tool waiting for PoB, or one of PoB's own
+-- coroutines (item database load, node power, trade generator).
 function Server:Busy(now)
+	if self:Tools():HasPending() then
+		return true
+	end
 	for _, connection in ipairs(self.connections) do
 		if connection.busy or connection.out ~= "" or (connection.buffer ~= "" and now - connection.lastActive < STALLED_REQUEST_MS) then
 			return true
@@ -446,6 +444,8 @@ function Server:Poll(inputEvents)
 		return
 	end
 	local socket = self.socket
+	-- Deferred tool calls that took too long are answered now.
+	self:Tools():OnFrame()
 	local now = self:Now()
 	-- With nobody using the window and nothing to do, wait for traffic here
 	-- instead of drawing another idle frame at once; select returns as soon as
