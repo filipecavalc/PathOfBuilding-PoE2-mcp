@@ -80,6 +80,13 @@ describe("MCP HTTP", function()
 			end)
 		end)
 
+		it("says how many bytes a Content-Length request needs in all, so it is not parsed again before they arrive", function()
+			local request, status, _, _, needed = McpHttp.ParseRequest("POST /mcp HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}")
+			assert.is_nil(request)
+			assert.is_nil(status)
+			assert.are.equals(#"POST /mcp HTTP/1.1\r\nContent-Length: 10\r\n\r\n" + 10, needed)
+		end)
+
 		it("reports the request's HTTP version with errors found after the request line", function()
 			local _, status, _, version = McpHttp.ParseRequest("POST /mcp HTTP/1.0\r\n\r\n")
 			assert.are.equals(411, status)

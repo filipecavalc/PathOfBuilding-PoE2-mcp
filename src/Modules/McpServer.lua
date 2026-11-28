@@ -11,6 +11,8 @@
 -- every request is handled on the main thread between frames, on the same
 -- objects the UI uses.
 --
+local t_insert = table.insert
+local t_remove = table.remove
 local t_concat = table.concat
 local m_max = math.max
 local m_min = math.min
@@ -123,6 +125,12 @@ end
 
 M.MAX_CONNECTIONS = 8
 local RECEIVE_BYTES = 64 * 1024
+-- Most bytes read from one connection in one frame, so a fast sender cannot stall the frame.
+local MAX_READ_PER_FRAME = 4 * 1024 * 1024
+-- No request may be larger than this; a connection that sends more is answered 413 and closed.
+local MAX_BUFFER_BYTES = McpHttp.MAX_HEADER_BYTES + McpHttp.MAX_BODY_BYTES + 64 * 1024
+-- A partial request counts as work in progress only while bytes keep arriving.
+local STALLED_REQUEST_MS = 1000
 -- A connection with no traffic and no request in flight is closed after this long.
 local IDLE_CONNECTION_MS = 120 * 1000
 -- The window counts as in use this long after an input event.
@@ -133,9 +141,9 @@ local USER_IDLE_MS = 2000
 local CURSOR_ENGAGED_MS = 20000
 -- While nobody uses the window, Poll waits this long (seconds) for traffic
 -- instead of drawing another frame at once. It is also how late the first key
--- or click after a pause can be handled, so it stays at SimpleGraphic's own
--- 100 ms sleep for unfocused windows.
-local IDLE_WAIT_S = 0.1
+-- or click after a pause can be handled, so it stays just under SimpleGraphic's
+-- own 100 ms sleep for unfocused windows, leaving room for the frame itself.
+local IDLE_WAIT_S = 0.09
 local LOG_SIZE = 50
 
 -- Until the tool framework is attached (SetTools), the server offers no tools.
@@ -177,9 +185,9 @@ function Server:AddLog(entry)
 	if entry.detail then
 		label = label .. " " .. tostring(entry.detail)
 	end
-	table.insert(self.log, 1, { time = os.time(), label = label, ok = entry.ok, status = entry.status, message = entry.message })
+	t_insert(self.log, 1, { time = os.time(), label = label, ok = entry.ok, status = entry.status, message = entry.message })
 	while #self.log > LOG_SIZE do
-		table.remove(self.log)
+		t_remove(self.log)
 	end
 end
 
@@ -238,10 +246,15 @@ function Server:Start()
 	return true
 end
 
+-- Close a connection; a request still being answered on it is abandoned and its reply dropped.
+local function closeConnection(connection)
+	connection.closed = true
+	pcall(connection.sock.close, connection.sock)
+end
+
 function Server:Stop()
 	for _, connection in ipairs(self.connections or { }) do
-		connection.closed = true
-		pcall(connection.sock.close, connection.sock)
+		closeConnection(connection)
 	end
 	self.connections = { }
 	if self.listener then
@@ -254,6 +267,17 @@ function Server:Stop()
 		coroutine.resume(self.keepAlive)
 	end
 	self.keepAlive = nil
+end
+
+--- Apply what the settings dialog chose; restarts only when that changes whether it runs or its port.
+function Server:Configure(enabled, port)
+	local oldEnabled, oldPort = self.enabled, self.port
+	self.enabled = enabled
+	self:SetPort(port)
+	if self.enabled ~= oldEnabled or self.port ~= oldPort or self:IsRunning() ~= self.enabled then
+		return self:Apply()
+	end
+	return true
 end
 
 --- Start or stop listening to match the enabled flag and port.
@@ -285,11 +309,11 @@ function Server:UserActive(inputEvents, now)
 end
 
 -- Whether there is work that wants full frame rate: a request in flight or
--- arriving, a reply to send, or one of PoB's own coroutines (item database
--- load, node power, trade generator).
-function Server:Busy()
+-- still arriving, a reply to send, or one of PoB's own coroutines (item
+-- database load, node power, trade generator).
+function Server:Busy(now)
 	for _, connection in ipairs(self.connections) do
-		if connection.busy or connection.out ~= "" or connection.buffer ~= "" then
+		if connection.busy or connection.out ~= "" or (connection.buffer ~= "" and now - connection.lastActive < STALLED_REQUEST_MS) then
 			return true
 		end
 	end
@@ -300,6 +324,8 @@ function Server:Busy()
 	end
 	return false
 end
+
+local TEXT_PLAIN = { ["Content-Type"] = "text/plain" }
 
 local function flush(connection)
 	if connection.out == "" then
@@ -316,7 +342,7 @@ local function flush(connection)
 	return false
 end
 
--- Queue a reply on a connection; with closeAfter, close it once sent.
+-- Queue a reply on a connection; without keepAlive, the connection closes once it is sent.
 local function queueReply(connection, response, keepAlive, httpVersion)
 	connection.out = connection.out .. McpHttp.FormatResponse(response.status, response.headers, response.body, keepAlive, httpVersion)
 	if not keepAlive then
@@ -344,19 +370,22 @@ function Server:HandleRequest(connection, request)
 	if not ok then
 		ConPrintf("MCP server: %s", tostring(err))
 		keepAlive = false
-		respond({ status = 500, headers = { ["Content-Type"] = "text/plain" }, body = "internal error" })
+		respond({ status = 500, headers = TEXT_PLAIN, body = "internal error" })
 	end
 end
 
--- Read what has arrived on a connection. Returns false once the peer has closed it.
+-- Read what has arrived on a connection, up to MAX_READ_PER_FRAME; sets
+-- peerClosed once the client has closed its side.
 local function receive(connection, now)
-	while true do
+	local read = 0
+	while read < MAX_READ_PER_FRAME and #connection.buffer <= MAX_BUFFER_BYTES do
 		local data, err, partial = connection.sock:receive(RECEIVE_BYTES)
 		data = data or partial
 		if data and data ~= "" then
 			connection.buffer = connection.buffer .. data
 			connection.unparsed = true
 			connection.lastActive = now
+			read = read + #data
 		end
 		if err == "closed" then
 			connection.peerClosed = true
@@ -379,19 +408,23 @@ function Server:ServeConnection(connection, now)
 		return keep
 	end
 	receive(connection, now)
-	-- Parse only when new bytes arrived, not on every frame.
-	if connection.unparsed and connection.buffer ~= "" then
+	-- Parse only when new bytes arrived, and not before a body whose length is known is complete.
+	if connection.unparsed and connection.buffer ~= "" and #connection.buffer >= (connection.waitFor or 0) then
 		connection.unparsed = false
-		local request, rest, message, version = McpHttp.ParseRequest(connection.buffer)
+		local request, restOrStatus, message, version, needed = McpHttp.ParseRequest(connection.buffer)
+		connection.waitFor = needed
+		if not request and not restOrStatus and #connection.buffer > MAX_BUFFER_BYTES then
+			restOrStatus, message = 413, "request too large"
+		end
 		if request then
-			connection.buffer = rest
-			connection.unparsed = rest ~= ""
+			connection.buffer = restOrStatus
+			connection.unparsed = restOrStatus ~= ""
 			self:HandleRequest(connection, request)
-		elseif rest then
+		elseif restOrStatus then
 			-- Malformed: answer in the request's HTTP version when it was readable, and close.
 			connection.buffer = ""
-			queueReply(connection, { status = rest, headers = { ["Content-Type"] = "text/plain" }, body = message }, false, version or "1.0")
-			self:AddLog({ status = rest, ok = false, message = message })
+			queueReply(connection, { status = restOrStatus, headers = TEXT_PLAIN, body = message }, false, version or "1.0")
+			self:AddLog({ status = restOrStatus, ok = false, message = message })
 		end
 		keep = flush(connection)
 		if keep and connection.closeAfterFlush and connection.out == "" then
@@ -417,10 +450,10 @@ function Server:Poll(inputEvents)
 	-- With nobody using the window and nothing to do, wait for traffic here
 	-- instead of drawing another idle frame at once; select returns as soon as
 	-- a connection or request arrives.
-	if not self:UserActive(inputEvents, now) and not self:Busy() then
+	if not self:UserActive(inputEvents, now) and not self:Busy(now) then
 		local watch = { self.listener }
 		for _, connection in ipairs(self.connections) do
-			table.insert(watch, connection.sock)
+			t_insert(watch, connection.sock)
 		end
 		socket.select(watch, nil, IDLE_WAIT_S)
 		now = self:Now()
@@ -434,16 +467,14 @@ function Server:Poll(inputEvents)
 			sock:close()
 		else
 			sock:settimeout(0)
-			table.insert(self.connections, { sock = sock, buffer = "", out = "", lastActive = now })
+			t_insert(self.connections, { sock = sock, buffer = "", out = "", lastActive = now })
 		end
 	end
 	for i = #self.connections, 1, -1 do
 		local connection = self.connections[i]
 		if not self:ServeConnection(connection, now) then
-			-- A request still being answered is abandoned: its reply is dropped.
-			connection.closed = true
-			pcall(connection.sock.close, connection.sock)
-			table.remove(self.connections, i)
+			closeConnection(connection)
+			t_remove(self.connections, i)
 		end
 	end
 end

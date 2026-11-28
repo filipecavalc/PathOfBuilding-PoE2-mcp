@@ -27,6 +27,7 @@ return function(server)
 		port = tonumber(buf)
 	end)
 	controls.portLabel = new("LabelControl"):LabelControl({ "RIGHT", controls.port, "LEFT" }, { -4, 0, 0, 16 }, "^7Port:")
+	controls.port.tooltipText = "1024 to 65535. The default is 49291."
 
 	controls.status = new("LabelControl"):LabelControl({ "TOPLEFT", nil, "TOPLEFT" }, { 200, 74, 0, 16 }, function()
 		return server:StatusText()
@@ -71,9 +72,7 @@ return function(server)
 
 	local buttonY = 160 + (LOG_LINES + 1) * 18 + 12
 	controls.save = new("ButtonControl"):ButtonControl({ "TOPLEFT", nil, "TOPLEFT" }, { width / 2 - 90, buttonY, 80, 20 }, "Save", function()
-		server.enabled = enabled
-		server:SetPort(port)
-		server:Apply()
+		server:Configure(enabled, port)
 		main:SaveSettings()
 		main:ClosePopup()
 	end)

@@ -373,7 +373,9 @@ end
 function main:Shutdown()
 	self:CallMode("Shutdown")
 	self:SaveSettings()
-	self.mcpServer:Stop()
+	if self.mcpServer then
+		self.mcpServer:Stop()
+	end
 end
 
 function main:OnFrame()

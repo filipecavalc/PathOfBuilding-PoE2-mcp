@@ -187,6 +187,32 @@ describe("MCP server", function()
 			assert.is_true(conn.closed)
 		end)
 
+		it("stops reading a connection whose body is larger than any request may be", function()
+			local server, socket = startServer()
+			local conn = socket.connect()
+			conn:feed("POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")
+			local chunk = string.format("%x\r\n", 1024 * 1024) .. string.rep("a", 1024 * 1024) .. "\r\n"
+			for _ = 1, 10 do
+				conn:feed(chunk)
+			end
+			for _ = 1, 12 do
+				server:Poll({ })
+			end
+			assert.is_truthy(conn.sent:find("^HTTP/1.1 413"))
+			assert.is_true(conn.closed)
+		end)
+
+		it("reads at most a few megabytes per frame from one connection", function()
+			local server, socket = startServer()
+			local conn = socket.connect()
+			conn:feed("POST /mcp HTTP/1.1\r\nContent-Length: 7340032\r\n\r\n")
+			for _ = 1, 7 do
+				conn:feed(string.rep("a", 1024 * 1024))
+			end
+			server:Poll({ })
+			assert.is_true(#conn.inbox > 0)
+		end)
+
 		it("closes a connection after two minutes without traffic", function()
 			local server, socket, advance = startServer()
 			local conn = socket.connect()
@@ -231,6 +257,21 @@ describe("MCP server", function()
 			assert.is_true(#socket.selects <= 1)
 		end)
 
+		it("waits again once a partial request has stalled for a second", function()
+			local server, socket, advance = startServer()
+			advance(5000)
+			local conn = socket.connect()
+			server:Poll({ })
+			conn:feed(httpRequest(server, "POST", INITIALIZE):sub(1, 10))
+			server:Poll({ })
+			local before = #socket.selects
+			server:Poll({ })
+			assert.are.equals(before, #socket.selects)
+			advance(1500)
+			server:Poll({ })
+			assert.are.equals(before + 1, #socket.selects)
+		end)
+
 		it("keeps a suspended coroutine while running, so the window keeps polling when unfocused", function()
 			local server = startServer()
 			local suspended = 0
@@ -247,6 +288,19 @@ describe("MCP server", function()
 	end)
 
 	describe("settings", function()
+		it("restarts only when the dialog changes whether it runs or its port", function()
+			local server, socket = startServer()
+			local conn = socket.connect()
+			server:Poll({ })
+			server:Configure(true, server.port)
+			assert.is_false(conn.closed)
+			server:Configure(true, 50001)
+			assert.is_true(conn.closed)
+			assert.are.same({ host = "127.0.0.1", port = 50001 }, socket.bound)
+			server:Configure(false, 50001)
+			assert.is_false(server:IsRunning())
+		end)
+
 		it("is off on port 49291 until configured", function()
 			local server = McpServer.New({ })
 			assert.is_false(server.enabled)

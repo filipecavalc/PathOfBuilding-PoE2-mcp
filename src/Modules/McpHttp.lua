@@ -77,6 +77,7 @@ end
 --- @return string|number|nil rest Bytes after the request; or an HTTP status when the request is malformed; nil when more bytes are needed
 --- @return string|nil message Why the request is malformed
 --- @return string|nil version The request's HTTP version, when the request line could be read
+--- @return number|nil needed When more bytes are needed and the total is known: the buffer length to wait for
 function M.ParseRequest(buffer)
 	local headerEnd = buffer:find("\r\n\r\n", 1, true)
 	if (headerEnd or #buffer) > M.MAX_HEADER_BYTES then
@@ -131,7 +132,8 @@ function M.ParseRequest(buffer)
 			return reject(413, "body too large")
 		end
 		if #rest < length then
-			return nil
+			-- Nothing to parse until the whole body is in.
+			return nil, nil, nil, nil, headerEnd + 3 + length
 		end
 		body, rest = rest:sub(1, length), rest:sub(length + 1)
 	elseif method == "POST" then
