@@ -466,6 +466,11 @@ describe("MCP protocol", function()
 			assert.are.equals(401, logged[3].status)
 			assert.is_false(logged[3].ok)
 		end)
+
+		it("logs a GET for the optional event stream as expected, not as a failure", function()
+			send({ httpMethod = "GET", body = "" })
+			assert.are.same({ status = 405, method = "GET", ok = true, message = "no event stream; this server answers POST only" }, logged[1])
+		end)
 	end)
 	describe("argument validation", function()
 		local V = McpProtocol.ValidateArguments

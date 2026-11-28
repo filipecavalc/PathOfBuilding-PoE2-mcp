@@ -398,6 +398,14 @@ function Server:HandleHttp(request, respond)
 	end
 	if request.method ~= "POST" then
 		-- No server-initiated stream (GET) and no sessions to end (DELETE).
+		local response = jsonResponse(405, rpcError(nil, INVALID_REQUEST, "only POST is supported"), { Allow = "POST" })
+		if request.method == "GET" then
+			-- Clients ask for the optional event stream after connecting; 405 is the expected answer.
+			logEntry.method = "GET"
+			logEntry.ok = true
+			logEntry.message = "no event stream; this server answers POST only"
+			return reply(response)
+		end
 		return fail(405, INVALID_REQUEST, "only POST is supported", { Allow = "POST" })
 	end
 	if not self:Authorized(headers["authorization"]) then
