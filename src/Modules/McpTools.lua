@@ -175,6 +175,7 @@ function Registry:Helpers()
 	local T = { }
 	T.Object = McpProtocol.Object
 	T.Array = McpProtocol.Array
+	T.DIALOG_OPEN = DIALOG_OPEN
 
 	--- Register a tool.
 	--- def: name, title, description, input (properties), required (list),

@@ -125,6 +125,20 @@ describe("MCP build tools", function()
 		end)
 	end)
 
+	describe("app_status login", function()
+		it("counts a saved login that has not expired, before any tab has used it", function()
+			local api, token, expiry = main.api, main.lastToken, main.tokenExpiry
+			main.api = nil
+			main.lastToken, main.tokenExpiry = "saved-token-value", os.time() + 3600
+			local status = ok("app_status")
+			assert.is_true(status.pathOfExileLogin)
+			assert.is_nil(McpProtocol.Encode(status):find("saved-token-value", 1, true))
+			main.tokenExpiry = os.time() - 60
+			assert.is_false(ok("app_status").pathOfExileLogin)
+			main.api, main.lastToken, main.tokenExpiry = api, token, expiry
+		end)
+	end)
+
 	describe("build_export", function()
 		before_each(fakeCompression)
 		after_each(restoreCompression)
@@ -169,6 +183,25 @@ describe("MCP build tools", function()
 			assert.are.equals(1000, #result.notes)
 			assert.are.equals(1000, result.next_offset)
 			assert.are.equals(500, #ok("build_notes", { code = code, offset = 1000, limit = 1000 }).notes)
+		end)
+
+		it("reads notes from a build link, later, without opening it", function()
+			build.notesTab.controls.edit:SetText("guide notes")
+			local code = ok("build_export").code
+			build.notesTab.controls.edit:SetText("my own notes")
+			local sites = buildSites.DownloadBuild
+			local requested
+			buildSites.DownloadBuild = function(link, site, callback)
+				requested = callback
+			end
+			local answers = { }
+			registry.tools.call(registry.tools.find("build_notes"), { link = "https://pobb.in/AbCdEf123" }, function(result, message)
+				table.insert(answers, { result = result, message = message })
+			end)
+			requested(true, code)
+			buildSites.DownloadBuild = sites
+			assert.are.equals("guide notes", answers[1].result.notes)
+			assert.are.equals("my own notes", build.notesTab.controls.edit.buf)
 		end)
 
 		it("refuses Path of Exile 1 builds", function()
@@ -246,6 +279,14 @@ describe("MCP build tools", function()
 			assert.are_not.equals(lifeBefore, build.calcsTab.mainOutput.Life)
 			assert.is_true(build:HasUnsavedChanges())
 			assert.are.equals("auto", ok("build_edit", { auto_level = true }).levelMode)
+		end)
+
+		it("leaves the build saved when nothing actually changes", function()
+			local level = build.characterLevel
+			build.characterLevelAutoMode = false
+			build.modFlag = false
+			ok("build_edit", { class = build.spec.curClassName, level = level })
+			assert.is_falsy(build:HasUnsavedChanges())
 		end)
 
 		it("replaces and appends to the notes", function()
@@ -330,6 +371,41 @@ describe("MCP build tools", function()
 			end
 		end)
 
+		it("refuses builds whose passive tree version PoB does not know, or that were made for another version, before replacing anything", function()
+			build.notesTab.controls.edit:SetText("keep me")
+			local unknownTree = '<PathOfBuilding2><Build level="1" targetVersion="' .. liveTargetVersion .. '"/><Tree activeSpec="1"><Spec treeVersion="9_9"/></Tree></PathOfBuilding2>'
+			assert.is_truthy(fails("build_open", { code = unknownTree, discard_unsaved = true }):find("passive tree", 1, true))
+			local newer = '<PathOfBuilding2><Build level="1" targetVersion="9_9"/></PathOfBuilding2>'
+			assert.is_truthy(fails("build_open", { code = newer, discard_unsaved = true }):find("another version", 1, true))
+			assert.are.equals("keep me", build.notesTab.controls.edit.buf)
+		end)
+
+		it("puts the open build back when Path of Building fails to open the new one anyway", function()
+			local code = codeFor("new build")
+			build.notesTab.controls.edit:SetText("keep me")
+			build.modFlag = true
+			-- Make the next load fail, as an error inside PoB's own loading would.
+			local loadDB, failures = build.LoadDB, 1
+			build.LoadDB = function(self, ...)
+				if failures > 0 then
+					failures = failures - 1
+					return true
+				end
+				return loadDB(self, ...)
+			end
+			local message = fails("build_open", { code = code, discard_unsaved = true })
+			-- The build object is the Build module itself: put PoB's method back, never nil.
+			build.LoadDB = loadDB
+			assert.is_truthy(message:find("put back", 1, true))
+			assert.are.equals("BUILD", main.mode)
+			assert.are.equals("keep me", build.notesTab.controls.edit.buf)
+			assert.is_true(build:HasUnsavedChanges())
+		end)
+
+		it("refuses a name for a saved build, which keeps its file name", function()
+			assert.is_truthy(fails("build_open", { path = "x.xml", name = "Other" }):find("name", 1, true))
+		end)
+
 		it("opens a saved build from the builds folder", function()
 			local xml = build:SaveDB("code")
 			local file = assert(io.open(main.buildPath .. "Leveling/Act One.xml", "w"))
@@ -368,6 +444,39 @@ describe("MCP build tools", function()
 			assert.are.equals(1, #answers)
 			assert.are.equals("pobb.in", answers[1].result.source)
 			assert.are.equals("from a link", ok("build_notes").notes)
+		end)
+
+		it("does not replace a build that changed while the link downloaded", function()
+			local code = codeFor("from a link")
+			local requested
+			buildSites.DownloadBuild = function(link, site, callback)
+				requested = callback
+			end
+			local answers = { }
+			registry.tools.call(registry.tools.find("build_open"), { link = "https://pobb.in/AbCdEf123", discard_unsaved = true }, function(result, message)
+				table.insert(answers, { result = result, message = message })
+			end)
+			-- The user edits the build meanwhile.
+			build.notesTab.controls.edit:SetText("typed during the download")
+			build.modFlag = true
+			requested(true, code)
+			assert.is_nil(answers[1].result)
+			assert.is_truthy(answers[1].message:find("changed while", 1, true))
+			assert.are.equals("typed during the download", build.notesTab.controls.edit.buf)
+		end)
+
+		it("accepts only the build sites it was checked against", function()
+			buildSites.DownloadBuild = function(link, site, callback) end
+			for _, link in ipairs({ "https://pobb.in/abc", "https://poe.ninja/poe2/pob/1f031", "https://maxroll.gg/poe2/pob/os3rg0yo" }) do
+				-- Accepted links wait for the download: no answer yet.
+				local answers = { }
+				registry.tools.call(registry.tools.find("build_open"), { link = link, discard_unsaved = true }, function(result, message)
+					table.insert(answers, message or "result")
+				end)
+				assert.are.same({ }, answers, link)
+			end
+			local message = fails("build_open", { link = "https://rentry.co/abcdef" })
+			assert.is_truthy(message:find("pobb.in", 1, true))
 		end)
 
 		it("reports a failed download, and links from sites PoB does not support", function()
@@ -422,6 +531,11 @@ describe("MCP build tools", function()
 			ok("build_open", { new = true })
 			assert.is_truthy(fails("build_save", { name = "Taken" }):find("overwrite", 1, true))
 			assert.are.equals("Taken.xml", ok("build_save", { name = "Taken", overwrite = true }).saved)
+		end)
+
+		it("refuses a folder without a name to save under", function()
+			ok("build_save", { name = "Has File" })
+			assert.is_truthy(fails("build_save", { folder = "Leveling" }):find("name", 1, true))
 		end)
 
 		it("refuses folders that do not exist", function()
