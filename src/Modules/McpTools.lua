@@ -71,6 +71,7 @@ end
 local INSTRUCTIONS = t_concat({
 	"This server drives the Path of Building (PoE2) window open on the user's computer: builds for Path of Exile 2.",
 	"All numbers come from Path of Building's own calculations for the open build.",
+	"Start with app_status, and read the open build with build_stats before changing anything.",
 	"Changes made here show in the window and mark the build as unsaved; the server never saves on its own.",
 	"Never discard the user's unsaved work unless they agreed.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
@@ -424,7 +425,7 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { }
+local TOOL_FILES = { "Build" }
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()

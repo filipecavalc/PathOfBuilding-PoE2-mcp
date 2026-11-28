@@ -378,14 +378,8 @@ function main:Shutdown()
 	end
 end
 
-function main:OnFrame()
-	self.screenW, self.screenH = GetVirtualScreenSize()
-
-	if self.screenH > self.screenW then
-		self.portraitMode = true
-	else
-		self.portraitMode = false
-	end
+-- Switch to the mode requested with SetMode, if any.
+function main:ProcessModeChange()
 	while self.newMode do
 		if self.mode then
 			self:CallMode("Shutdown")
@@ -398,6 +392,17 @@ function main:OnFrame()
 		end
 		self.newModeChangeToTree = false
 	end
+end
+
+function main:OnFrame()
+	self.screenW, self.screenH = GetVirtualScreenSize()
+
+	if self.screenH > self.screenW then
+		self.portraitMode = true
+	else
+		self.portraitMode = false
+	end
+	self:ProcessModeChange()
 
 	-- Answer MCP requests before this frame's input is handled: the server reads that input
 	-- to tell whether someone is using the window, and its changes are drawn in this frame

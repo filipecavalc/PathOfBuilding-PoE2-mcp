@@ -67,6 +67,14 @@ describe("MCP tools", function()
 			assert.is_truthy(registry.loadErrors[1]:find("something broke", 1, true))
 		end)
 
+		it("loads the tool files the server serves", function()
+			local registry = McpTools.Default()
+			assert.are.same({ }, registry.loadErrors)
+			for _, name in ipairs({ "app_status", "builds_list", "build_open", "build_save", "build_export", "build_notes", "build_stats", "build_edit" }) do
+				assert.is_truthy(registry.tools.find(name), name)
+			end
+		end)
+
 		it("describes Path of Building (PoE2) to clients, without Path of Exile 1 mechanics", function()
 			local registry = McpTools.New({ })
 			assert.is_truthy(registry.instructions:find("Path of Exile 2", 1, true))
