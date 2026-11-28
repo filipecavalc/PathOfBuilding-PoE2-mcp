@@ -118,54 +118,94 @@ describe("MCP config tools", function()
 		end)
 
 		it("pages through every option", function()
+			local count = 0
+			for _, data in ipairs(require("Modules.ConfigOptions")) do
+				if data.var then
+					count = count + 1
+				end
+			end
 			local first = ok("config_get", { all = true })
 			assert.are.equals("all", first.listed)
-			assert.are.equals(564, first.page.total)
+			assert.are.equals(count, first.page.total)
 			assert.are.equals(50, #first.options)
 			assert.are.equals(50, first.page.next_offset)
-			local last = ok("config_get", { all = true, offset = 550 })
-			assert.are.equals(14, #last.options)
+			local last = ok("config_get", { all = true, offset = count - 3 })
+			assert.are.equals(3, #last.options)
 			assert.is_nil(last.page.next_offset)
 		end)
 
-		it("reports the values Path of Building fills in by itself as automatic", function()
+		it("names the skill a Skill Options entry belongs to, and finds it by that name", function()
+			local options = byVar(ok("config_get", { search = "eldritch empowerment" }).options)
+			local sacrifice = options.eldritchEmpowermentSacrifice
+			assert.are.equals("Are you Sacrificing?", sacrifice.label)
+			assert.are.equals("Eldritch Empowerment", sacrifice.heading)
+			assert.are.equals("Skill Options", sacrifice.section)
+		end)
+
+		it("reports the values Path of Building fills in by itself as automatic, and compares with them", function()
 			local fire = byVar(ok("config_get", { search = "enemyFireResist" }).options).enemyFireResist
 			assert.are.equals(50, fire.value)
 			assert.is_true(fire.automatic)
-			assert.are.equals(0, fire.default)
+			assert.are.equals(50, fire.default)
 			assert.are.equals(0, #ok("config_get").options)
 			type_("enemyFireResist", "40")
 			build:ProcessBuildFlag()
 			fire = byVar(ok("config_get").options).enemyFireResist
 			assert.are.equals(40, fire.value)
+			assert.are.equals(50, fire.default)
 			assert.is_nil(fire.automatic)
+			-- Typing the automatic value in is no change, as the window sees it
+			type_("enemyFireResist", "50")
+			build:ProcessBuildFlag()
+			assert.is_nil(byVar(ok("config_get").options).enemyFireResist)
 		end)
 
-		it("says which options the window does not show for this build, and which of those are set anyway", function()
+		it("does not list an option set back to its default", function()
+			tick("buffOnslaught", true)
+			tick("buffOnslaught", false)
+			pick("resistancePenalty", "Act 2 (-10%)")
+			pick("resistancePenalty", "Endgame (-60%)")
+			build:ProcessBuildFlag()
+			assert.are.equals(0, #ok("config_get").options)
+		end)
+
+		it("says which options this build does not use; the window shows those that are set anyway, in red", function()
 			local arc = byVar(ok("config_get", { search = "arcLightningInfused" }).options).arcLightningInfused
 			assert.is_false(arc.shown)
 			assert.is_nil(arc.invalid)
 			tick("arcLightningInfused", true)
 			build:ProcessBuildFlag()
 			arc = byVar(ok("config_get").options).arcLightningInfused
-			assert.is_false(arc.shown)
+			assert.is_true(arc.shown)
 			assert.is_true(arc.invalid)
 		end)
 
+		it("reports an option that hides itself when invalid as not shown", function()
+			type_("enemyDamageRollRange", "50")
+			build:ProcessBuildFlag()
+			local range = byVar(ok("config_get").options).enemyDamageRollRange
+			assert.is_true(range.invalid)
+			assert.is_false(range.shown)
+		end)
+
 		it("ignores the window's own search box and Show All button", function()
+			finally(function()
+				build.configTab.controls.search:SetText("")
+				build.configTab.toggleConfigs = false
+			end)
 			build.configTab.controls.search:SetText("zzz")
 			build.configTab.toggleConfigs = true
 			local options = byVar(ok("config_get", { search = "onslaught" }).options)
 			assert.is_true(options.buffOnslaught.shown)
 			assert.is_false(byVar(ok("config_get", { search = "arcLightningInfused" }).options).arcLightningInfused.shown)
-			build.configTab.controls.search:SetText("")
-			build.configTab.toggleConfigs = false
 		end)
 
 		it("lists every configuration set and reads the active one", function()
 			local tab = build.configTab
 			local second = tab:NewConfigSet(nil, "Bossing")
 			tab:SetActiveConfigSet(second.id)
+			build:ProcessBuildFlag()
+			assert.are.equals(0, #ok("config_get").options)
 			tick("buffOnslaught", true)
 			build:ProcessBuildFlag()
 			local result = ok("config_get")
@@ -175,6 +215,22 @@ describe("MCP config tools", function()
 			tab:SetActiveConfigSet(1)
 			build:ProcessBuildFlag()
 			assert.are.equals(0, #ok("config_get").options)
+		end)
+
+		it("lists the active set's custom modifier groups as the window has them", function()
+			local tab = build.configTab
+			tab.controls.customModsAddBlock.onClick()
+			local blocks = tab.customModsBlockControls
+			blocks[1].controls.textEdit:SetText("10% increased Damage", true)
+			blocks[2].controls.titleEdit:SetText("Bossing", true)
+			blocks[2].controls.textEdit:SetText("+20 to Strength", true)
+			blocks[2].controls.enableCheck.state = false
+			blocks[2].controls.enableCheck.changeFunc(false)
+			build:ProcessBuildFlag()
+			assert.are.same({
+				{ index = 1, title = "Default", enabled = true, text = "10% increased Damage" },
+				{ index = 2, title = "Bossing", enabled = false, text = "+20 to Strength" },
+			}, ok("config_get").customModifiers)
 		end)
 	end)
 end)

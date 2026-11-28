@@ -61,6 +61,7 @@ requests, so you can see what a client did.
 | `build_notes` | A build's notes: the open build, a saved build, a code or a link, without opening it |
 | `build_stats` | The side bar as shown (Spirit and Deflection included), Path of Building's warnings, raw output values |
 | `build_edit` | Level and level mode, class and ascendancy, notes |
+| `config_get` | Configuration options that differ from their default, a search, or every option; whether the window shows each one for this build; configuration sets and custom modifier groups |
 
 Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
 them could be checked yet.

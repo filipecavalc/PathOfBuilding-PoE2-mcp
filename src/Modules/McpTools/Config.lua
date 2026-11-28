@@ -22,22 +22,25 @@ local function optionLabel(text)
 	return (plain(text):gsub("%s*:$", ""))
 end
 
--- Every option in the order the tab lists them, with its section.
-local options
+-- Every option in the order the tab lists them, with its section and the heading above it
+-- (Skill Options has one per skill, for example "Arc").
+local optionIndex
 local function allOptions()
-	if options then
-		return options
+	if optionIndex then
+		return optionIndex
 	end
-	options = { }
-	local section
+	optionIndex = { }
+	local section, heading
 	for _, data in ipairs(varList) do
 		if data.section then
-			section = plain(data.section)
+			section, heading = plain(data.section), nil
 		elseif data.var then
-			t_insert(options, { data = data, section = section, label = optionLabel(data.label or data.var) })
+			t_insert(optionIndex, { data = data, section = section, heading = heading, label = optionLabel(data.label or data.var) })
+		elseif data.label then
+			heading = optionLabel(data.label)
 		end
 	end
-	return options
+	return optionIndex
 end
 
 -- The Lua type the tab's default test expects for an option.
@@ -63,34 +66,34 @@ local function choiceLabel(data, val)
 	end
 end
 
--- One option as the client sees it, and whether it differs from its default.
-local function describeOption(tab, entry)
+-- One option of the active set as the client sees it, and whether it differs from its default.
+local function describeOption(tab, set, entry)
 	local data = entry.data
-	local set = tab.configSets[tab.activeConfigSetId]
 	local current = set.input[data.var]
+	-- The default the tab compares with: Path of Building's own value when it fills one in
+	local default = tab:GetDefaultState(data.var, valueType(data))
 	-- The test the tab uses to highlight a changed option
 	local changed = current ~= nil and current ~= tab:GetDefaultState(data.var, type(current))
 	local value, automatic = current, nil
 	if current == nil then
-		value = tab:GetDefaultState(data.var, valueType(data))
+		value = default
 		automatic = set.placeholder[data.var] ~= nil or nil
 	end
-	local default = tab.defaultState[data.var]
-	local control = tab.varControls[data.var]
-	local shown = true
-	if control and control.eligible then
-		shown = control.eligible() and true or false
-	end
+	-- As the window does: an option this build does not use is hidden, but one that is set anyway
+	-- stays visible in red, unless the option hides itself when invalid.
+	local eligible = tab.varControls[data.var].eligible() and true or false
+	local invalid = changed and not eligible
 	local option = {
 		var = data.var,
 		label = entry.label,
+		heading = entry.heading,
 		section = entry.section,
 		type = data.type,
 		value = value,
 		default = default,
 		automatic = automatic,
-		shown = shown,
-		invalid = changed and not shown or nil,
+		shown = eligible or (invalid and not data.hideIfInvalid) or false,
+		invalid = invalid or nil,
 	}
 	if data.type == "list" then
 		option.value = choiceLabel(data, value)
@@ -103,8 +106,11 @@ local function describeOption(tab, entry)
 	return option, changed
 end
 
+-- What the window calls a set or custom modifier group without a title.
+local UNTITLED = "Default"
+
 local function setTitle(set)
-	return set.title or "Default"
+	return set.title or UNTITLED
 end
 
 -- The configuration sets in the order the window lists them.
@@ -116,34 +122,39 @@ local function configSets(tab)
 	return T.Array(sets)
 end
 
--- The active set's custom modifier groups.
-local function customModifiers(tab)
+-- A set's custom modifier groups.
+local function customModifiers(set)
 	local groups = { }
-	for index, block in ipairs(tab.configSets[tab.activeConfigSetId].customModsList or { }) do
-		t_insert(groups, { index = index, title = block.title or "Default", enabled = block.enabled and true or false, text = block.text or "" })
+	for index, block in ipairs(set.customModsList or { }) do
+		t_insert(groups, { index = index, title = block.title or UNTITLED, enabled = block.enabled and true or false, text = block.text or "" })
 	end
 	return T.Array(groups)
 end
 
 local function matches(entry, search)
-	return entry.label:lower():find(search, 1, true) or entry.data.var:lower():find(search, 1, true)
-		or (entry.section or ""):lower():find(search, 1, true)
+	for _, text in ipairs({ entry.label, entry.data.var, entry.section or "", entry.heading or "" }) do
+		if text:lower():find(search, 1, true) then
+			return true
+		end
+	end
+	return false
 end
 
 T.Tool {
 	name = "config_get",
 	title = "Read the Configuration tab",
 	description = "Reads the Configuration tab of the open build, in the active configuration set. Without arguments it lists the "
-		.. "options that differ from their default (what the window highlights); 'search' finds options by label, var name or section "
-		.. "whatever their value; 'all' pages through every option. Each option has its var (for config_set), label, section, type, "
-		.. "value and default (list options by the label the window shows, with their choices), 'automatic' when Path of Building "
-		.. "fills the value in by itself (for example the boss preset's enemy stats), and 'shown' when the window shows it for this "
-		.. "build ('invalid' marks an option that is set although this build does not use it). Also lists the configuration sets "
-		.. "and the active set's custom modifier groups.",
+		.. "options that differ from their default (what the window highlights); 'search' finds options by label, var name, section "
+		.. "or heading (the skill a Skill Options entry belongs to) whatever their value; 'all' pages through every option. Each "
+		.. "option has its var (for config_set), label, heading, section, type, value and default (list options by the label the "
+		.. "window shows, with their choices), 'automatic' when Path of Building fills the value in by itself (for example the boss "
+		.. "preset's enemy stats; default is then that value), and 'shown' when the window shows it for this build. 'invalid' marks "
+		.. "an option that is set although this build does not use it: the window shows it in red. Also lists the configuration "
+		.. "sets and the active set's custom modifier groups.",
 	readOnly = true,
 	idempotent = true,
 	input = {
-		search = { type = "string", maxLength = 100, description = "Text to look for in option labels, var names and sections." },
+		search = { type = "string", maxLength = 100, description = "Text to look for in option labels, var names, sections and headings." },
 		all = { type = "boolean", description = "List every option, changed or not, in pages." },
 		limit = T.PageArgs(50).limit,
 		offset = T.PageArgs(50).offset,
@@ -156,28 +167,24 @@ T.Tool {
 			search = nil
 		end
 		local listed = search and "matching" or args.all and "all" or "changed from default"
+		local active = tab.configSets[tab.activeConfigSetId]
 		local list = { }
 		for _, entry in ipairs(allOptions()) do
-			local option, changed = describeOption(tab, entry)
-			local include
-			if search then
-				include = matches(entry, search)
-			else
-				include = args.all or changed
-			end
-			if include then
-				t_insert(list, option)
+			if not search or matches(entry, search) then
+				local option, changed = describeOption(tab, active, entry)
+				if search or args.all or changed then
+					t_insert(list, option)
+				end
 			end
 		end
 		local page, paging = T.Page(list, args, 50)
-		local active = tab.configSets[tab.activeConfigSetId]
 		return {
 			configSet = { id = tab.activeConfigSetId, title = setTitle(active) },
 			configSets = configSets(tab),
 			listed = listed,
 			options = page,
 			page = paging,
-			customModifiers = customModifiers(tab),
+			customModifiers = customModifiers(active),
 		}
 	end,
 }
