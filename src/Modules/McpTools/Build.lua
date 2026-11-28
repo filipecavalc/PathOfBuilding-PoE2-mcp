@@ -188,15 +188,26 @@ T.Tool {
 	end,
 }
 
+-- Characters of build XML returned at most per call: a build's XML is often
+-- larger than a client takes in one result (real PoE2 builds: 40 to 150 KB).
+-- Quotes are escaped in JSON and the result is sent as text and as structured
+-- content, so 20000 characters make responses of about 50 KB.
+local XML_PAGE_CHARS = 20000
+
 T.Tool {
 	name = "build_export",
 	title = "Export the build",
 	description = "Returns the open build as a Path of Building share code (what Import/Export's Generate button makes; other PoB "
-		.. "users can import it) or as the XML PoB saves. Includes unsaved changes. Nothing is uploaded.",
+		.. "users can import it) or as the XML PoB saves, in pages of characters (offset, next_offset). Includes unsaved changes. "
+		.. "Nothing is uploaded.",
 	readOnly = true,
 	idempotent = true,
+	-- The share code comes whole; real PoE2 builds measured 12 to 18 KB.
+	maxBytes = 128 * 1024,
 	input = {
 		format = { type = "string", enum = { "code", "xml" }, description = "code (default) or xml." },
+		offset = { type = "integer", minimum = 0, description = "For xml: character to start from, for the next page (next_offset)." },
+		limit = { type = "integer", minimum = 1000, maximum = XML_PAGE_CHARS, description = s_format("For xml: characters to return (default %d).", XML_PAGE_CHARS) },
 	},
 	run = function(args)
 		local xml = T.Build():SaveDB("code")
@@ -204,7 +215,13 @@ T.Tool {
 			T.Fail("Path of Building could not compose the build.")
 		end
 		if args.format == "xml" then
-			return { format = "xml", xml = xml }
+			local offset = args.offset or 0
+			local limit = args.limit or XML_PAGE_CHARS
+			local result = { format = "xml", length = #xml, offset = offset, xml = xml:sub(offset + 1, offset + limit) }
+			if offset + limit < #xml then
+				result.next_offset = offset + limit
+			end
+			return result
 		end
 		return { format = "code", code = encodeBuildCode(xml) }
 	end,

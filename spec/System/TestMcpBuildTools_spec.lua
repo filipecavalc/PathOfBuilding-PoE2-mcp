@@ -129,6 +129,17 @@ describe("MCP build tools", function()
 		before_each(fakeCompression)
 		after_each(restoreCompression)
 
+		it("returns the XML in pages, since a build's XML is often larger than one response", function()
+			local full = build:SaveDB("code")
+			local first = ok("build_export", { format = "xml", limit = 1000 })
+			assert.are.equals(#full, first.length)
+			assert.are.equals(full:sub(1, 1000), first.xml)
+			assert.are.equals(1000, first.next_offset)
+			local last = ok("build_export", { format = "xml", offset = #full - 10, limit = 1000 })
+			assert.are.equals(full:sub(-10), last.xml)
+			assert.is_nil(last.next_offset)
+		end)
+
 		it("returns the open build as XML or as the share code PoB's Import/Export tab makes", function()
 			local xml = ok("build_export", { format = "xml" }).xml
 			assert.is_truthy(xml:find("<PathOfBuilding2", 1, true))
