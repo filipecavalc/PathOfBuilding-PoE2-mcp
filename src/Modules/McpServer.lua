@@ -248,6 +248,9 @@ local function closeConnection(connection)
 end
 
 function Server:Stop()
+	if self.tools then
+		self.tools:FailPending("The MCP server stopped before the tool finished.")
+	end
 	for _, connection in ipairs(self.connections or { }) do
 		closeConnection(connection)
 	end

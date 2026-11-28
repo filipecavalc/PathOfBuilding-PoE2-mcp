@@ -15,9 +15,13 @@
 local McpProtocol = LoadModule("Modules/McpProtocol")
 
 local t_insert = table.insert
+local t_remove = table.remove
+local t_concat = table.concat
 local s_format = string.format
 local m_min = math.min
 local m_max = math.max
+local m_floor = math.floor
+local m_ceil = math.ceil
 
 local M = { }
 
@@ -51,7 +55,20 @@ local function closePopupsOpenedSince(before)
 	end
 end
 
-local INSTRUCTIONS = table.concat({
+-- pcall(fn, ...), then close any dialog fn opened and left open.
+local function runClosingDialogs(fn, ...)
+	local before = openPopups()
+	local results = { pcall(fn, ...) }
+	closePopupsOpenedSince(before)
+	return unpack(results, 1, table.maxn(results))
+end
+
+-- Whether a tool changes or replaces the open build.
+local function changesBuild(def)
+	return def.modifies or def.replacesBuild
+end
+
+local INSTRUCTIONS = t_concat({
 	"This server drives the Path of Building (PoE2) window open on the user's computer: builds for Path of Exile 2.",
 	"All numbers come from Path of Building's own calculations for the open build.",
 	"Changes made here show in the window and mark the build as unsaved; the server never saves on its own.",
@@ -208,8 +225,8 @@ function Registry:Helpers()
 
 	--- Page through a list. Returns the slice and paging details for the result.
 	function T.Page(list, args, defaultLimit, maxLimit)
-		local limit = m_min(m_max(math.floor(args.limit or defaultLimit), 1), maxLimit or 200)
-		local offset = m_max(math.floor(args.offset or 0), 0)
+		local limit = m_min(m_max(m_floor(args.limit or defaultLimit), 1), maxLimit or 200)
+		local offset = m_max(m_floor(args.offset or 0), 0)
 		local slice = { }
 		for i = offset + 1, m_min(offset + limit, #list) do
 			t_insert(slice, list[i])
@@ -244,12 +261,10 @@ function Registry:Helpers()
 		if entry and entry.done then
 			return
 		end
-		if entry and (entry.def.modifies or entry.def.replacesBuild) and main.popups[1] then
+		if entry and changesBuild(entry.def) and main.popups[1] then
 			return resolve(nil, DIALOG_OPEN)
 		end
-		local before = openPopups()
-		local ok, result = pcall(fn, ...)
-		closePopupsOpenedSince(before)
+		local ok, result = runClosingDialogs(fn, ...)
 		if ok then
 			return resolve(result)
 		end
@@ -287,7 +302,7 @@ function Registry:Call(def, args, finish)
 			return finish(nil, failureMessage(err))
 		end
 	end
-	if (def.modifies or def.replacesBuild or def.usesDialog) and main.popups[1] then
+	if (changesBuild(def) or def.usesDialog) and main.popups[1] then
 		return finish(nil, DIALOG_OPEN)
 	end
 	local ctx = { changed = false }
@@ -306,8 +321,9 @@ function Registry:Call(def, args, finish)
 
 	local function complete(ok, result, message)
 		if ctx.changed and main.mode == "BUILD" and build.targetVersion then
-			-- Edits made here bypass the controls that would set a tab's flag.
+			-- Edits made here bypass the controls that would set these flags.
 			build.modFlag = true
+			build.buildFlag = true
 			build:ProcessBuildFlag()
 			if not ok or result == nil then
 				message = (ok and (message or "the tool returned no result") or failureMessage(result))
@@ -327,16 +343,25 @@ function Registry:Call(def, args, finish)
 		local limit = def.maxBytes or M.DEFAULT_MAX_BYTES
 		if size > limit then
 			return finish(nil, s_format("The result is %d KB, over this tool's %d KB limit. Ask for less: narrow the request, or page with limit and offset where the tool offers them.",
-				math.ceil(size / 1024), math.floor(limit / 1024)))
+				m_ceil(size / 1024), m_floor(limit / 1024)))
 		end
 		return finish(result)
 	end
 
-	local popupsBefore = openPopups()
-	local ok, result, message = pcall(def.run, args, ctx)
-	closePopupsOpenedSince(popupsBefore)
-	if ok and type(result) == "table" and result.mcpDeferred then
-		return self:StartDeferred(def, result, complete)
+	-- The tool runs, and a deferred tool's starter with it, inside one bracket that
+	-- closes the dialogs they opened.
+	local deferred = false
+	local ok, result, message = runClosingDialogs(function()
+		local value, err = def.run(args, ctx)
+		if type(value) == "table" and value.mcpDeferred then
+			deferred = true
+			self:StartDeferred(def, value, complete)
+			return
+		end
+		return value, err
+	end)
+	if ok and deferred then
+		return
 	end
 	return complete(ok, result, message)
 end
@@ -351,7 +376,7 @@ function Registry:StartDeferred(def, deferred, complete)
 		entry.done = true
 		for i, other in ipairs(self.pending) do
 			if other == entry then
-				table.remove(self.pending, i)
+				t_remove(self.pending, i)
 				break
 			end
 		end
@@ -385,6 +410,16 @@ end
 --- Whether a deferred tool is still waiting for its answer.
 function Registry:HasPending()
 	return self.pending[1] ~= nil
+end
+
+--- Answer every deferred call still waiting with a failure, for example when the server stops.
+function Registry:FailPending(message)
+	for i = #self.pending, 1, -1 do
+		local entry = self.pending[i]
+		if entry then
+			entry.resolve(nil, message)
+		end
+	end
 end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).

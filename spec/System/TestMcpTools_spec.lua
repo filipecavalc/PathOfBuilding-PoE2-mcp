@@ -154,6 +154,50 @@ describe("MCP tools", function()
 			assert.are.same({ "+1,122 Total Life" }, result.statChanges)
 		end)
 
+		it("recalculates after a change even when nothing else flagged the build", function()
+			load({ tool({ name = "level", readOnly = false, modifies = true, input = { }, run = function(args, ctx)
+				build.characterLevelAutoMode = false
+				build.characterLevel = 90
+				build.configTab:BuildModList()
+				-- As if the edit had bypassed every control that sets the flag.
+				build.buildFlag = false
+				ctx:Changed()
+				return { level = build.characterLevel }
+			end }) })
+			local lifeBefore = build.calcsTab.mainOutput.Life
+			call("level")
+			assert.are_not.equals(lifeBefore, build.calcsTab.mainOutput.Life)
+		end)
+
+		it("closes a dialog a deferred tool's starter opened, and still lets it settle", function()
+			local resolver
+			load({ tool({ name = "deferredDialog", readOnly = false, modifies = true, input = { }, run = function()
+				return T.Defer(function(resolve)
+					main:OpenPopup(200, 100, "Tool dialog", { })
+					resolver = resolve
+				end, 5)
+			end }) })
+			local answers = { }
+			registry.tools.call(registry.tools.find("deferredDialog"), { }, function(result, message)
+				table.insert(answers, { result = result, message = message })
+			end)
+			assert.are.equals(0, #main.popups)
+			T.Settle(resolver, function() return { settled = true } end)
+			assert.are.same({ settled = true }, answers[1].result)
+		end)
+
+		it("fails pending deferred calls when told to, for example when the server stops", function()
+			load({ tool({ name = "forever", run = function() return T.Defer(function() end, 60) end }) })
+			local answers = { }
+			registry.tools.call(registry.tools.find("forever"), { }, function(result, message)
+				table.insert(answers, { result = result, message = message })
+			end)
+			registry:FailPending("The MCP server stopped.")
+			assert.are.equals(1, #answers)
+			assert.are.equals("The MCP server stopped.", answers[1].message)
+			assert.is_false(registry:HasPending())
+		end)
+
 		it("says so when a tool fails after it already changed the build", function()
 			load({ tool({ name = "half", readOnly = false, modifies = true, input = { }, run = function(args, ctx)
 				build.characterLevel = 70
