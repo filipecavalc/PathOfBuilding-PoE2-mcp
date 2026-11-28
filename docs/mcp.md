@@ -1,0 +1,120 @@
+# Local MCP server
+
+This fork of Path of Building (PoE2) can run a small [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server,
+so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening and
+saving builds, the level, class and ascendancy. Every number comes from Path of Building's own calculations, and every
+change shows in the window as if it had been made by hand.
+
+The server is **off by default**.
+
+## Turning it on
+
+1. Open **Options** (bottom left) and, under *Application options*, click **Configure...** next to *Local MCP server*.
+2. Tick **Enable MCP server**, keep the port (49291) or choose another (1024 to 65535), and click **Save**. The status
+   line shows `Listening on http://127.0.0.1:49291/mcp`.
+3. Click **Copy client configuration** and add it to your MCP client. It looks like this:
+
+```json
+{
+  "mcpServers": {
+    "path-of-building-poe2": {
+      "type": "http",
+      "url": "http://127.0.0.1:49291/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+With Claude Code, the same can be added from a terminal:
+
+```
+claude mcp add --transport http path-of-building-poe2 http://127.0.0.1:49291/mcp --header "Authorization: Bearer <token>"
+```
+
+Any client that speaks the *Streamable HTTP* transport and sends custom headers can connect. Path of Building must be
+running for the client to reach it; the server stops when Path of Building closes. The same dialog lists the most recent
+requests, so you can see what a client did.
+
+## Safety
+
+- The server listens on `127.0.0.1` only, so other computers cannot reach it.
+- Every request must carry the token shown in the dialog (stored in `Settings.xml`). **New token** makes the old one stop
+  working. Requests addressed to another host, or with a foreign `Origin` header, are refused, so web pages cannot use the
+  server.
+- Nothing replaces the open build while it has unsaved changes, unless the client explicitly asks to discard them; clients
+  are told to do that only when you agree. A build that cannot be opened leaves the open one as it was.
+- Tools that change the build are refused while you have a dialog open in Path of Building. Changes mark the build as
+  unsaved, so Path of Building asks before closing it. The server never saves on its own: only `build_save` writes build
+  files, and it never replaces another existing file unless told to.
+- Build links are downloaded by Path of Building itself. Nothing is uploaded.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `app_status` | Version, what is open, unsaved changes, dialogs, whether Path of Building is logged in to Path of Exile (never the login itself) |
+| `builds_list` | Saved builds and folders, with Path of Building's search and sort |
+| `build_open` | Open a saved build, a build code, a build link (pobb.in, poe.ninja, Maxroll) or a new build |
+| `build_save` | Save, or save under a new name |
+| `build_export` | The build's share code, or its XML in pages |
+| `build_notes` | A build's notes: the open build, a saved build, a code or a link, without opening it |
+| `build_stats` | The side bar as shown (Spirit and Deflection included), Path of Building's warnings, raw output values |
+| `build_edit` | Level and level mode, class and ascendancy, notes |
+
+Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
+them could be checked yet.
+
+Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
+characters at a time.
+
+## Running from the repository
+
+Path of Building runs in Dev Mode when started from a copy of this repository (`runtime/Path{space}of{space}Building-PoE2.exe`).
+Dev Mode **saves the open build to its file when the build is closed or replaced**. When trying the server this way, use
+copies of your builds in the repository's own builds folder (`src/Builds`), never your real builds folder.
+
+## Troubleshooting
+
+- **The status shows an error about the port:** another program uses it. Choose another port and update the client.
+- **The client gets 401:** the token in the client does not match; copy the configuration again.
+- **The client cannot connect:** Path of Building is not running, or the server is off. Start it, then reconnect the client.
+- **Requests are slow while the window is idle:** nothing to do. While nobody uses the window the server waits up to 90 ms
+  for a request between frames, so Path of Building uses little CPU in the background (measured: about 0.8% of one core
+  minimised, about 3% visible on another screen); a request is still answered at once.
+- **Responses arrive broken:** security software that inspects local web traffic can rewrite responses. The server answers
+  HTTP/1.1 requests in the framing such software was seen to pass through intact; HTTP/1.0 replies were seen being
+  corrupted by it, so use a client that speaks HTTP/1.1, or allow local connections to Path of Building in that software.
+
+## For developers
+
+| File | Purpose |
+|---|---|
+| `src/Modules/McpHttp.lua` | Parses HTTP/1.1 requests and composes responses. No sockets. |
+| `src/Modules/McpProtocol.lua` | MCP over Streamable HTTP: protocol versions, Host/Origin/token checks, argument validation. No sockets. |
+| `src/Modules/McpServer.lua` | The LuaSocket listener polled from `main:OnFrame`, its settings, the idle wait. |
+| `src/Modules/McpSettingsDialog.lua` | The *Local MCP server* dialog. |
+| `src/Modules/McpTools.lua` | The tool framework: registration, calls, dialogs, deferred results, size limits, paging. |
+| `src/Modules/McpTools/*.lua` | The tools, one file per area of the window. |
+
+**Protocol.** One endpoint, `POST /mcp`, answered with `application/json` (no event stream; `GET` and `DELETE` get 405). It
+serves protocol version 2026-07-28 (no `initialize`; version and client capabilities in every request's `_meta`, mirrored
+in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers; `server/discover`) and, for clients that start with
+`initialize`, version 2025-11-25. No session ids are issued.
+
+**Frames.** Everything runs on the main thread between frames, on the objects the UI uses. SimpleGraphic skips `OnFrame`
+for an unfocused window unless a coroutine is yielded, so while the server runs it keeps one yielded and `McpServer:Poll`
+waits in `socket.select` (at most 90 ms) while nobody uses the window. Changes to Path of Building's own files are
+kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, and `buildMode:ProcessBuildFlag` and
+`buildMode:HasUnsavedChanges` in `Build.lua`.
+
+**Adding a tool.** Register it in the matching `McpTools/*.lua` with `T.Tool { name, title, description, input, required,
+readOnly/destructive/idempotent/openWorld, modifies/usesDialog/replacesBuild, needsBuild, maxBytes, run }`. Call the same
+functions the window's controls call, so behaviour stays identical. Fail with `T.Fail(message)` and say what to do instead.
+Call `ctx:Changed()` after changing the build: the framework marks it unsaved, recalculates it and reports the side bar
+stats that changed. Measure the tool's results on real builds before setting `maxBytes`, and page long lists with `T.Page`.
+
+**Tests.** `spec/System/TestMcp*_spec.lua` drive the protocol, the server (with a stand-in socket library) and the tools
+headless: `docker-compose up`, or `busted --lua=luajit -p TestMcp`. Headless, `Deflate`/`Inflate` and file searches are
+stubs and nothing downloads, so the specs stand in for them (on `_G`: busted gives each spec file its own environment).
+Lua changes need Path of Building restarted, and the client reconnected, to take effect.
