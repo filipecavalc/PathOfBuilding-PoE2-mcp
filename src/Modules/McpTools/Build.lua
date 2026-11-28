@@ -365,7 +365,7 @@ T.Tool {
 
 -- Output fields build_stats reports when no list is given: PoB-PoE2's main side bar stats.
 local DEFAULT_FIELDS = {
-	"CombinedDPS", "TotalDPS", "TotalDot", "AverageHit", "Speed", "CritChance", "CritMultiplier", "HitChance",
+	"CombinedDPS", "TotalDPS", "TotalDot", "TotalDotDPS", "AverageHit", "Speed", "CritChance", "CritMultiplier", "HitChance",
 	"Life", "LifeUnreserved", "EnergyShield", "Mana", "ManaUnreserved", "Spirit", "SpiritUnreserved",
 	"Armour", "Evasion", "EvadeChance", "DeflectionRating", "DeflectChance", "EffectiveBlockChance",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist", "TotalEHP",
@@ -567,8 +567,13 @@ T.Tool {
 	run = function(args, ctx)
 		local build = T.Build()
 		local result = { }
+		local ascendancyBefore = build.spec.curAscendClassId ~= 0 and build.spec.curAscendClassName or nil
 		if args.class and selectClass(build, args.class, args.class_change) then
 			ctx:Changed()
+			if ascendancyBefore and not args.ascendancy then
+				-- Choosing a class clears the ascendancy, as the class dropdown does.
+				result.note = s_format("The ascendancy %s was cleared with the class change; choose one of %s's with ascendancy.", ascendancyBefore, build.spec.curClassName)
+			end
 		end
 		if args.ascendancy and selectAscendancy(build, args.ascendancy) then
 			ctx:Changed()
