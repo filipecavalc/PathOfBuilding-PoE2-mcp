@@ -105,8 +105,9 @@ in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers; `server/disc
 **Frames.** Everything runs on the main thread between frames, on the objects the UI uses. SimpleGraphic skips `OnFrame`
 for an unfocused window unless a coroutine is yielded, so while the server runs it keeps one yielded and `McpServer:Poll`
 waits in `socket.select` (at most 90 ms) while nobody uses the window. Changes to Path of Building's own files are
-kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, and `buildMode:ProcessBuildFlag` and
-`buildMode:HasUnsavedChanges` in `Build.lua`.
+kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, `buildMode:ProcessBuildFlag` and
+`buildMode:HasUnsavedChanges` in `Build.lua`, and each Configuration option control's `eligible` in `ConfigTab.lua`
+(whether the build shows the option, whatever the search box and *Show All* say).
 
 **Adding a tool.** Register it in the matching `McpTools/*.lua` with `T.Tool { name, title, description, input, required,
 readOnly/destructive/idempotent/openWorld, modifies/usesDialog/replacesBuild, needsBuild, maxBytes, run }`. Call the same

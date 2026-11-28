@@ -426,7 +426,7 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build" }
+local TOOL_FILES = { "Build", "Config" }
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()

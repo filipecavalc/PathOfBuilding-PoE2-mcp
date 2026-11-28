@@ -372,6 +372,15 @@ function ConfigTabClass:ConfigTab(build)
 				end
 				return true
 			end
+			-- Whether this build makes the option eligible, whatever the search box and "Show All" say (read by the MCP server)
+			control.eligible = function()
+				for _, shownFunc in ipairs(shownFuncs) do
+					if not shownFunc() then
+						return false
+					end
+				end
+				return true
+			end
 
 			local tooltipFuncs = {}
 			control.tooltipText = function()
