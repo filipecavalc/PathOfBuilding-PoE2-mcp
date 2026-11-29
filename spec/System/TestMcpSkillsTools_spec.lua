@@ -30,6 +30,12 @@ local function fails(name, args)
 	return message
 end
 
+-- Clear the unsaved flags, as saving the build does.
+local function markSaved()
+	build.modFlag = false
+	build.skillsTab.modFlag = false
+end
+
 -- Add a group the way the Skills tab's paste does, and let the build recalculate as a frame does.
 local function paste(text)
 	build.skillsTab:PasteSocketGroup(text)
@@ -224,6 +230,169 @@ describe("MCP skills tools", function()
 			assert.are.equals(2, ok("skills_get", { details = "spark" }).details.group)
 			assert.is_truthy(fails("skills_get", { details = "Nope" }):find("1 'Fireball', 2 'Spark'", 1, true))
 			assert.is_nil(ok("skills_get").details)
+		end)
+	end)
+
+	describe("skills_set, groups and gems", function()
+		local function group(index)
+			return build.skillsTab.socketGroupList[index]
+		end
+
+		it("adds a group as the New button does, with its label and gems through the gem slots", function()
+			local result = ok("skills_set", { groups = { McpProtocol.Object({ action = "add", label = "Boss", gems = {
+				McpProtocol.Object({ name = "fireball", level = 18, quality = 10 }),
+				McpProtocol.Object({ name = "Magnified Area I" }),
+			} }) } })
+			local added = group(1)
+			assert.are.equals("Boss", added.label)
+			assert.are.equals("Boss", build.skillsTab.controls.groupLabel.buf)
+			assert.are.equals("Fireball", added.gemList[1].nameSpec)
+			assert.are.equals(18, added.gemList[1].level)
+			assert.are.equals(10, added.gemList[1].quality)
+			assert.are.equals("Magnified Area I", added.gemList[2].nameSpec)
+			assert.is_true(build:HasUnsavedChanges())
+			assert.are.equals("Boss", result.groups[1].label)
+			assert.are.equals("Fireball", result.groups[1].gems[1].name)
+			assert.is_table(result.statChanges)
+		end)
+
+		local function change(...)
+			local list = { }
+			for _, item in ipairs({ ... }) do
+				table.insert(list, McpProtocol.Object(item))
+			end
+			return { groups = list }
+		end
+
+		it("edits a group with its own controls: label, enabled, Full DPS, weapon sets", function()
+			paste("Fireball 20/0  1")
+			paste("Spark 20/0  1")
+			ok("skills_set", change({ action = "edit", group = "fireball", label = "Main", groupEnabled = false, includeInFullDPS = true, weaponSets = { 2 } }))
+			local edited = group(1)
+			assert.are.equals("Main", edited.label)
+			assert.is_false(edited.enabled)
+			assert.is_true(edited.includeInFullDPS)
+			assert.is_false(edited.set1)
+			assert.is_true(edited.set2)
+			-- The window shows the group it changed
+			assert.are.equals(edited, build.skillsTab.displayGroup)
+		end)
+
+		it("refuses weapon sets the window's checkboxes do not allow", function()
+			local bow = new("Item"):Item("New Item\nCrude Bow")
+			build.itemsTab:AddItem(bow, true)
+			build.itemsTab.slots["Weapon 1"]:SetSelItemId(bow.id)
+			build.buildFlag = true
+			runCallback("OnFrame")
+			assert.is_truthy(fails("skills_set", change({ action = "edit", group = 1, weaponSets = { 2 } })):find("weapon set", 1, true))
+		end)
+
+		it("moves a group as dragging it does, and the main skill follows it", function()
+			paste("Fireball 20/0  1")
+			paste("Spark 20/0  1")
+			paste("Arc 20/0  1")
+			build.mainSocketGroup = 1
+			ok("skills_set", change({ action = "edit", group = "Fireball", moveTo = 3 }))
+			assert.are.equals("Fireball", group(3).gemList[1].nameSpec)
+			assert.are.equals("Spark", group(1).gemList[1].nameSpec)
+			assert.are.equals(3, build.mainSocketGroup)
+		end)
+
+		it("deletes a group, answering the window's confirmation, and never one Path of Building adds itself", function()
+			paste("Fireball 20/0  1")
+			paste("Spark 20/0  1")
+			build.mainSocketGroup = 2
+			ok("skills_set", change({ action = "delete", group = 1 }))
+			assert.are.equals(1, #build.skillsTab.socketGroupList)
+			assert.are.equals("Spark", group(1).gemList[1].nameSpec)
+			assert.are.equals(1, build.mainSocketGroup)
+			assert.is_nil(main.popups[1])
+			local bow = new("Item"):Item("New Item\nCrude Bow")
+			build.itemsTab:AddItem(bow, true)
+			build.itemsTab.slots["Weapon 1"]:SetSelItemId(bow.id)
+			build.buildFlag = true
+			runCallback("OnFrame")
+			local generated
+			for index, socketGroup in ipairs(build.skillsTab.socketGroupList) do
+				if socketGroup.source then
+					generated = index
+				end
+			end
+			local message = fails("skills_set", change({ action = "delete", group = generated }))
+			assert.is_truthy(message:find("adds this group itself", 1, true), message)
+		end)
+
+		it("adds, changes and deletes gems with their slot's controls", function()
+			paste("Fireball 20/0  1\nMagnified Area I 1/0  1")
+			ok("skills_set", change(
+				{ action = "add_gem", group = 1, name = "Pierce I", enabled = false },
+				{ action = "edit_gem", group = 1, gem = "fireball", level = 15, quality = 5, count = 2, corruption = "+1 to Gem Level" },
+				{ action = "edit_gem", group = 1, gem = 2, name = "Magnified Area II" },
+				{ action = "delete_gem", group = 1, gem = 3 }
+			))
+			local gems = group(1).gemList
+			assert.are.equals(2, #gems)
+			assert.are.equals(15, gems[1].level)
+			assert.are.equals(5, gems[1].quality)
+			assert.are.equals(2, gems[1].count)
+			assert.are.equals(1, gems[1].corruptLevel)
+			assert.are.equals("Magnified Area II", gems[2].nameSpec)
+		end)
+
+		it("asks which gem an ambiguous name means, and suggests names for an unknown one", function()
+			paste("Fireball 20/0  1")
+			local ambiguous = fails("skills_set", change({ action = "add_gem", group = 1, name = "Magnified Area" }))
+			assert.is_truthy(ambiguous:find("Magnified Area I", 1, true), ambiguous)
+			local unknown = fails("skills_set", change({ action = "add_gem", group = 1, name = "Magnifyed Area" }))
+			assert.is_truthy(unknown:find("Unrecognised", 1, true), unknown)
+		end)
+
+		it("refuses what the window's controls do not allow on gems", function()
+			local staff = new("Item"):Item("New Item\nRazor Quarterstaff\nGrants Skill: Level 1 Fireball")
+			build.itemsTab:AddItem(staff, true)
+			build.itemsTab.slots["Weapon 1"]:SetSelItemId(staff.id)
+			paste("Spark 20/0  1\nMagnified Area I 1/0  1")
+			local granted
+			for index, socketGroup in ipairs(build.skillsTab.socketGroupList) do
+				if socketGroup.sourceItem then
+					granted = index
+				end
+			end
+			assert.is_truthy(fails("skills_set", change({ action = "edit_gem", group = granted, gem = 1, level = 5 })):find("adds this gem itself", 1, true))
+			assert.is_truthy(fails("skills_set", change({ action = "delete_gem", group = granted, gem = 1 })):find("adds this gem itself", 1, true))
+			-- Supports can still go into it
+			ok("skills_set", change({ action = "add_gem", group = granted, name = "Magnified Area I" }))
+			assert.is_truthy(fails("skills_set", change({ action = "edit_gem", group = "spark", gem = 2, count = 2 })):find("support gem has no count", 1, true))
+		end)
+
+		it("checks every change before making any", function()
+			paste("Fireball 20/0  1")
+			markSaved()
+			local message = fails("skills_set", change(
+				{ action = "edit", group = 1, label = "Renamed" },
+				{ action = "add", label = "New" },
+				{ action = "add_gem", group = "New", name = "Spark" },
+				{ action = "edit_gem", group = 3, gem = 1, level = 2 }
+			))
+			assert.is_truthy(message:find("groups[3]", 1, true), message)
+			assert.are.equals("", group(1).label)
+			assert.are.equals(1, #build.skillsTab.socketGroupList)
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("leaves the build saved when nothing changes", function()
+			paste("Fireball 20/0  1")
+			markSaved()
+			ok("skills_set", change({ action = "edit", group = 1, groupEnabled = true, weaponSets = { 1, 2 } }, { action = "edit_gem", group = 1, gem = 1, level = 20 }))
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("reports the limits Path of Building only warns about after the change", function()
+			local result = ok("skills_set", change({ action = "add", gems = {
+				{ name = "Fireball" }, { name = "Adhesive Grenades I" }, { name = "Aftershock I" }, { name = "Alignment I" },
+				{ name = "Ammo Conservation I" }, { name = "Ancestral Call I" }, { name = "Armour Break I" },
+			} }))
+			assert.are.same({ "Fireball" }, result.warnings.tooManySupports)
 		end)
 	end)
 end)
