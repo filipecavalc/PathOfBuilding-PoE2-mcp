@@ -422,19 +422,7 @@ local function targetSet(tab, request, verb, activeByDefault)
 end
 
 -- The Manage dialog's name box takes at most this many bytes.
-local SET_NAME_LIMIT = 100
-
--- A set title as the Manage dialog would take it, or fail saying why not.
-local function checkSetName(name)
-	if type(name) ~= "string" or not name:match("%S") then
-		T.Fail("Give the set a name ('name'); it cannot be blank.")
-	elseif #name > SET_NAME_LIMIT then
-		T.Fail("The name is %d bytes long; the name box takes %d (characters outside ASCII take 2 to 4 bytes each). Give a shorter one.", #name, SET_NAME_LIMIT)
-	elseif name:find("%c") then
-		T.Fail("The name cannot contain line breaks, tabs or other control characters; give it without them.")
-	end
-	return name
-end
+local SET_NAME_LIMIT = T.SET_TITLE_LIMIT
 
 -- Check a configuration set request, before anything changes. Returns its plan: the custom modifier
 -- groups of the set it will leave active, and run(), which acts as the set selector and the Manage
@@ -443,7 +431,7 @@ local function planSetAction(tab, request)
 	local service = new("ConfigSetService"):ConfigSetService(tab)
 	local activeGroups = activeSet(tab).customModsList
 	if request.action == "new" then
-		local name = checkSetName(request.name)
+		local name = T.CheckSetTitle(request.name)
 		-- A new set starts with one empty group (ConfigTab:CreateConfigSet).
 		return { groups = { { title = UNTITLED, text = "" } }, run = function()
 			service:NewConfigSet(name)
@@ -460,7 +448,7 @@ local function planSetAction(tab, request)
 				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, SET_NAME_LIMIT)
 			end
 		end
-		checkSetName(name)
+		T.CheckSetTitle(name)
 		return { groups = tab.configSets[id].customModsList, run = function()
 			service:CopyConfigSet(id, name)
 			return s_format("Copied '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeConfigSetId)
@@ -468,7 +456,7 @@ local function planSetAction(tab, request)
 	elseif request.action == "rename" then
 		local id = targetSet(tab, request, "rename", true)
 		local old = titleOf(tab, id)
-		local name = checkSetName(request.name)
+		local name = T.CheckSetTitle(request.name)
 		return { groups = activeGroups, run = function()
 			if tab.configSets[id].title == name then
 				return nil

@@ -201,6 +201,21 @@ function Registry:Helpers()
 	--- The text Path of Building writes into a tooltip, as lines: fill(tooltip) writes it.
 	T.TooltipLines = tooltipLines
 
+	--- The set managers' name boxes (configuration, skill and item sets) take at most this many bytes.
+	T.SET_TITLE_LIMIT = 100
+
+	--- A set title as the set managers' name box would take it, or fail saying why not.
+	function T.CheckSetTitle(name)
+		if type(name) ~= "string" or not name:match("%S") then
+			T.Fail("Give the set a name ('name'); it cannot be blank.")
+		elseif #name > T.SET_TITLE_LIMIT then
+			T.Fail("The name is %d bytes long; the name box takes %d (characters outside ASCII take 2 to 4 bytes each). Give a shorter one.", #name, T.SET_TITLE_LIMIT)
+		elseif name:find("%c") then
+			T.Fail("The name cannot contain line breaks, tabs or other control characters; give it without them.")
+		end
+		return name
+	end
+
 	--- The entry a client names: by its number (a position or an id) or by its label, ignoring
 	--- case, colour codes and spaces at either end. Fails saying which to give.
 	--- entries: list of { key = number, label = string }; what: "skill group";

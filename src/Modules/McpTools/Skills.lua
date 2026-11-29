@@ -369,9 +369,9 @@ end
 
 -- A planned copy of the active skill set's groups, so every change is checked, one after another,
 -- before anything changes.
-local function plannedGroups(tab)
+local function plannedGroups(groupList)
 	local groups = { }
-	for _, group in ipairs(tab.socketGroupList) do
+	for _, group in ipairs(groupList) do
 		local planned = {
 			label = group.displayLabel or group.label or "",
 			real = group,
@@ -712,8 +712,8 @@ groupChangeProperties.gems = { type = "array", maxItems = 12, items = { type = "
 
 -- Check every group and gem change, one after another, against a planned copy of the groups.
 -- Returns the steps to run. Fails, before anything changes, at the first wrong one.
-local function planGroupChanges(tab, requests)
-	local groups = plannedGroups(tab)
+local function planGroupChanges(tab, requests, groupList)
+	local groups = plannedGroups(groupList)
 	local steps = { }
 	for n, request in ipairs(requests) do
 		local where = s_format("groups[%d] (%s)", n - 1, request.action)
@@ -857,6 +857,109 @@ local function setMainSkill(build, fields, groupIndex)
 	return changed
 end
 
+local function skillSetTitle(tab, id)
+	return setTitle(tab.skillSets[id])
+end
+
+-- The skill set a client names, by id or title (or the active one, where that is the default).
+-- Fails saying which to give.
+local function findSkillSet(tab, ref, verb, activeByDefault)
+	if ref == nil then
+		if activeByDefault then
+			return tab.activeSkillSetId
+		end
+		T.Fail("Say which skill set to %s ('set.target': its id or title).", verb)
+	end
+	local entries = { }
+	for _, id in ipairs(tab.skillSetOrderList) do
+		t_insert(entries, { key = id, label = skillSetTitle(tab, id) })
+	end
+	return T.FindEntry(entries, ref, "skill set", "id", "set: ")
+end
+
+-- Check a skill set request before anything changes. Returns its plan: the groups of the set it will
+-- leave active, and run(), which acts as the set selector and the Manage dialog do and returns what
+-- was done, or nil when nothing changed.
+local function planSkillSetAction(tab, request)
+	local service = new("SkillsSetService"):SkillsSetService(tab)
+	local action = request.action
+	if action == "new" then
+		local name = T.CheckSetTitle(request.name)
+		return { groups = { }, run = function()
+			service:NewSkillSet(name)
+			return s_format("Created skill set '%s' (id %d); it is now the active set.", name, tab.activeSkillSetId)
+		end }
+	elseif action == "copy" then
+		local id = findSkillSet(tab, request.target, "copy", true)
+		local source = skillSetTitle(tab, id)
+		local name = request.name
+		if name == nil then
+			-- The title the tab gives a copy
+			name = source .. " (Copy)"
+			if #name > T.SET_TITLE_LIMIT then
+				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, T.SET_TITLE_LIMIT)
+			end
+		end
+		T.CheckSetTitle(name)
+		return { groups = tab.skillSets[id].socketGroupList, run = function()
+			service:CopySkillSet(id, name)
+			return s_format("Copied skill set '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeSkillSetId)
+		end }
+	elseif action == "rename" then
+		local id = findSkillSet(tab, request.target, "rename", true)
+		local old = skillSetTitle(tab, id)
+		local name = T.CheckSetTitle(request.name)
+		return { groups = tab.socketGroupList, run = function()
+			if tab.skillSets[id].title == name then
+				return nil
+			end
+			service:RenameSkillSet(id, name)
+			return s_format("Renamed skill set '%s' to '%s'.", old, name)
+		end }
+	elseif action == "delete" then
+		local id = findSkillSet(tab, request.target, "delete")
+		local title = skillSetTitle(tab, id)
+		if #tab.skillSetOrderList == 1 then
+			T.Fail("'%s' is the last skill set and a build always keeps one; create or copy another set first.", title)
+		end
+		local orderIndex = isValueInArray(tab.skillSetOrderList, id)
+		-- Deleting the active set makes the one before it active (SkillsSetService:DeleteSkillSet).
+		local nextActive = tab.activeSkillSetId
+		if id == nextActive then
+			local order = copyTable(tab.skillSetOrderList, true)
+			t_remove(order, orderIndex)
+			nextActive = order[math.max(1, orderIndex - 1)]
+		end
+		return { groups = tab.skillSets[nextActive].socketGroupList, run = function()
+			service:DeleteSkillSet(id, orderIndex)
+			return s_format("Deleted skill set '%s'; '%s' is the active set.", title, skillSetTitle(tab, tab.activeSkillSetId))
+		end }
+	elseif action == "switch" then
+		local id = findSkillSet(tab, request.target, "switch to")
+		return { groups = tab.skillSets[id].socketGroupList, run = function()
+			if id == tab.activeSkillSetId then
+				return nil
+			end
+			-- As the set selector does
+			tab:SetActiveSkillSet(id)
+			tab:AddUndoState()
+			return s_format("'%s' is now the active skill set.", skillSetTitle(tab, id))
+		end }
+	end
+end
+
+local SET_INPUT = {
+	type = "object",
+	description = "A skill set action, run first, so the group and main skill changes apply to the set it leaves active.",
+	properties = {
+		action = { type = "string", enum = { "switch", "new", "copy", "rename", "delete" }, description = "What to do." },
+		target = { type = { "integer", "string" }, description = "The set, by id or title (skills_get lists them); copy and rename default to the active set." },
+		name = { type = "string", description = "The title for a new, copied or renamed set." },
+	},
+	required = { "action" },
+	additionalProperties = false,
+}
+
 local MAIN_SKILL_INPUT = {
 	type = "object",
 	description = "The main skill, as the side bar's lists choose it (each by position or the label shown; the lists depend on the "
@@ -880,7 +983,12 @@ local MAIN_SKILL_INPUT = {
 T.Tool {
 	name = "skills_set",
 	title = "Change skill groups and gems",
-	description = "Changes the skill groups and gems of the open build's active skill set with the Skills tab's own controls, "
+	description = "Skill sets: 'set' switches the active set, creates one, copies one with its groups (both make the new set "
+		.. "active), renames or deletes one (never the last), as the set selector and the Manage dialog do; name a set by id or "
+		.. "title, and give the id when two share a title. Titles are not blank and at most 100 bytes. The set action runs first, "
+		.. "so the group and main skill changes apply to the set it leaves active, and it is checked with them before anything "
+		.. "changes. "
+		.. "Groups: changes the skill groups and gems of the open build's active skill set with the Skills tab's own controls, "
 		.. "one change after another ('groups'): add a group (as the New button, with a label, weapon sets and its gems), edit "
 		.. "one (label, Enabled, Include in Full DPS, weapon sets, move to a position as dragging it), delete one (answering the "
 		.. "window's confirmation), add, edit (gem, level, quality, count, enabled, corruption, the Vaal effect checkboxes) or "
@@ -895,7 +1003,7 @@ T.Tool {
 		.. "as the side bar's lists do (group, active skill, stat set, part, stages, mines, minion, minion skill and its stat "
 		.. "set; each by position or the label shown, as skills_get lists the choices), after the group changes; a choice the "
 		.. "side bar does not offer (or two with the same label) refuses it, and the earlier main skill choices are put back. In a "
-		.. "call that changes groups, only the main group can be chosen, by its position. The result is the Skills tab as skills_get reads it, with the side bar stats "
+		.. "call that changes groups, only the main group can be chosen, by its position; the same in a call with a set action. The result is the Skills tab as skills_get reads it, with the side bar stats "
 		.. "that moved.",
 	destructive = true,
 	modifies = true,
@@ -904,6 +1012,7 @@ T.Tool {
 		groups = { type = "array", maxItems = 30, items = { type = "object", properties = groupChangeProperties, required = { "action" }, additionalProperties = false },
 			description = "Changes to make, one after another." },
 		mainSkill = MAIN_SKILL_INPUT,
+		set = SET_INPUT,
 	},
 	run = function(args, ctx)
 		local build = T.Build()
@@ -911,23 +1020,30 @@ T.Tool {
 		local tab = build.skillsTab
 		local requests = args.groups or { }
 		local mainRequest = args.mainSkill
-		if not requests[1] and not mainRequest then
-			T.Fail("Give the changes to make ('groups' or 'mainSkill'); skills_get lists the groups and the main skill's choices.")
+		if not requests[1] and not mainRequest and not args.set then
+			T.Fail("Give the changes to make ('set', 'groups' or 'mainSkill'); skills_get lists the sets, the groups and the main skill's choices.")
 		end
-		if requests[1] and mainRequest then
+		if (requests[1] or args.set) and mainRequest then
 			for key in pairs(mainRequest) do
 				if key ~= "group" then
-					T.Fail("In a call that changes groups, only the main group can be chosen ('mainSkill.group'): the side bar's other "
-						.. "lists follow the changed groups. Choose '%s' in a second call.", key)
+					T.Fail("In a call that changes skill sets or groups, only the main group can be chosen ('mainSkill.group'): the "
+						.. "side bar's other lists follow the changed groups. Choose '%s' in a second call.", key)
 				end
 			end
 			-- The side bar names a group by the label the calculation gives it, which a changed group only gets then
 			if type(mainRequest.group) == "string" then
-				T.Fail("In a call that changes groups, give the main group by its position ('mainSkill.group').")
+				T.Fail("In a call that changes skill sets or groups, give the main group by its position ('mainSkill.group').")
 			end
 		end
-		local steps, groupsAfter = planGroupChanges(tab, requests)
+		-- Everything is checked before anything changes: the set action, then the group changes against
+		-- the groups of the set it leaves active, then the main group.
+		local setPlan = args.set and planSkillSetAction(tab, args.set)
+		local steps, groupsAfter = planGroupChanges(tab, requests, setPlan and setPlan.groups or tab.socketGroupList)
 		local mainGroup = mainRequest and mainRequest.group ~= nil and findPlanned(groupsAfter, mainRequest.group, "skill group", "label", "mainSkill") or nil
+		local setChange = setPlan and setPlan.run()
+		if setChange then
+			ctx:Changed()
+		end
 		for _, step in ipairs(steps) do
 			if step.request.action ~= "add" then
 				selectGroup(tab, step.index)
@@ -942,6 +1058,7 @@ T.Tool {
 		end
 		build:ProcessBuildFlag()
 		local result = skillsState(build)
+		result.setChange = setChange or nil
 		local notes = weaponSetNotes(tab, steps)
 		result.note = notes[1] and t_concat(notes, " ") or nil
 		return result

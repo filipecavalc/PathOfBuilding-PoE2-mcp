@@ -488,4 +488,86 @@ describe("MCP skills tools", function()
 			assert.is_falsy(build:HasUnsavedChanges())
 		end)
 	end)
+
+	describe("skills_set, skill sets", function()
+		local function set(fields, extra)
+			local args = extra or { }
+			args.set = McpProtocol.Object(fields)
+			return args
+		end
+		local function titles()
+			local list = { }
+			for _, skillSet in ipairs(ok("skills_get").skillSets) do
+				table.insert(list, skillSet.title)
+			end
+			return list
+		end
+
+		it("switches the active set as the set selector does, by title or id", function()
+			local tab = build.skillsTab
+			local bossing = tab:NewSkillSet(nil, "Bossing")
+			markSaved()
+			local result = ok("skills_set", set({ action = "switch", target = "bossing" }))
+			assert.are.equals(bossing.id, tab.activeSkillSetId)
+			assert.is_true(build:HasUnsavedChanges())
+			assert.are.same({ id = bossing.id, title = "Bossing" }, result.skillSet)
+			assert.is_truthy(result.setChange:find("Bossing", 1, true))
+			ok("skills_set", set({ action = "switch", target = 1 }))
+			markSaved()
+			ok("skills_set", set({ action = "switch", target = 1 }))
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("creates a set, which becomes active, and makes the group changes in the same call in it", function()
+			paste("Fireball 20/0  1")
+			local result = ok("skills_set", set({ action = "new", name = "Bossing" },
+				{ groups = { McpProtocol.Object({ action = "add", gems = { McpProtocol.Object({ name = "Spark" }) } }) } }))
+			assert.are.equals("Bossing", result.skillSet.title)
+			assert.is_truthy(result.setChange:find("active", 1, true))
+			assert.are.equals(1, #build.skillsTab.socketGroupList)
+			assert.are.equals("Spark", build.skillsTab.socketGroupList[1].gemList[1].nameSpec)
+			assert.are.equals("Fireball", build.skillsTab.skillSets[1].socketGroupList[1].gemList[1].nameSpec)
+		end)
+
+		it("copies a set with its groups, renames and deletes sets, but never the last", function()
+			paste("Fireball 20/0  1")
+			local copy = ok("skills_set", set({ action = "copy", name = "Mapping" })).skillSet
+			assert.are.equals("Mapping", copy.title)
+			assert.are.equals("Fireball", build.skillsTab.socketGroupList[1].gemList[1].nameSpec)
+			-- Without a name: the tab's own title for a copy
+			assert.are.equals("Mapping (Copy)", ok("skills_set", set({ action = "copy" })).skillSet.title)
+			ok("skills_set", set({ action = "rename", target = 1, name = "Leveling" }))
+			assert.are.same({ "Leveling", "Mapping", "Mapping (Copy)" }, titles())
+			ok("skills_set", set({ action = "delete", target = "Mapping (Copy)" }))
+			ok("skills_set", set({ action = "delete", target = "Mapping" }))
+			assert.is_truthy(fails("skills_set", set({ action = "delete", target = "Leveling" })):find("last", 1, true))
+		end)
+
+		it("copies after a delete without replacing another set", function()
+			ok("skills_set", set({ action = "new", name = "A" }))
+			ok("skills_set", set({ action = "new", name = "B" }))
+			ok("skills_set", set({ action = "delete", target = "A" }))
+			ok("skills_set", set({ action = "copy", target = 1, name = "C" }))
+			assert.are.same({ "Default", "B", "C" }, titles())
+		end)
+
+		it("refuses a blank or too long name, and asks for the id when two sets share a title", function()
+			assert.is_truthy(fails("skills_set", set({ action = "new", name = " " })):find("blank", 1, true))
+			assert.is_truthy(fails("skills_set", set({ action = "new", name = string.rep("x", 101) })):find("100", 1, true))
+			ok("skills_set", set({ action = "new", name = "Same" }))
+			ok("skills_set", set({ action = "new", name = "Same" }))
+			assert.is_truthy(fails("skills_set", set({ action = "switch", target = "same" })):find("ids 2, 3", 1, true))
+		end)
+
+		it("checks group changes against the set the action leaves active, and changes nothing when anything is refused", function()
+			paste("Fireball 20/0  1")
+			markSaved()
+			local message = fails("skills_set", set({ action = "new", name = "Bossing" },
+				{ groups = { McpProtocol.Object({ action = "edit", group = 1, label = "x" }) } }))
+			assert.is_truthy(message:find("There are no skill groups", 1, true), message)
+			assert.are.equals(1, #build.skillsTab.skillSetOrderList)
+			assert.is_falsy(build:HasUnsavedChanges())
+			assert.is_truthy(fails("skills_set", set({ action = "switch", target = "Nope" })):find("No skill set is 'Nope'", 1, true))
+		end)
+	end)
 end)
