@@ -431,4 +431,109 @@ describe("MCP config tools", function()
 			assert.is_falsy(build.configTab.varControls.buffOnslaught.state)
 		end)
 	end)
+
+	describe("config_set, configuration sets", function()
+		local function saved()
+			build.modFlag = false
+			build.configTab.modFlag = false
+		end
+
+		it("switches the active set as the set selector does, by title or id", function()
+			local tab = build.configTab
+			local bossing = tab:NewConfigSet(nil, "Bossing")
+			saved()
+			local result = ok("config_set", { set = object({ action = "switch", target = "bossing" }) })
+			assert.are.equals(bossing.id, tab.activeConfigSetId)
+			assert.is_true(build:HasUnsavedChanges())
+			assert.are.same({ { id = 1, title = "Default", active = false }, { id = bossing.id, title = "Bossing", active = true } }, result.configSets)
+			assert.is_truthy(result.setChange:find("Bossing", 1, true))
+			ok("config_set", { set = object({ action = "switch", target = 1 }) })
+			assert.are.equals(1, tab.activeConfigSetId)
+			saved()
+			ok("config_set", { set = object({ action = "switch", target = 1 }) })
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("creates a set, which becomes active, and applies the options in the same call to it", function()
+			local tab = build.configTab
+			local result = ok("config_set", { set = object({ action = "new", name = "Bossing" }), options = object({ buffOnslaught = true }) })
+			local bossing = result.configSet
+			assert.are.equals("Bossing", bossing.title)
+			assert.are.equals(bossing.id, tab.activeConfigSetId)
+			assert.is_truthy(result.setChange:find("active", 1, true))
+			assert.is_true(tab.configSets[bossing.id].input.buffOnslaught)
+			assert.is_falsy(tab.configSets[1].input.buffOnslaught)
+			assert.are.equals("buffOnslaught", result.changed[1].var)
+			assert.are.equals(2, #result.configSets)
+		end)
+
+		it("copies a set with its options, and the copy becomes active", function()
+			local tab = build.configTab
+			ok("config_set", { options = object({ buffOnslaught = true }) })
+			local result = ok("config_set", { set = object({ action = "copy", target = "Default", name = "Mapping" }) })
+			local mapping = result.configSet
+			assert.are.equals("Mapping", mapping.title)
+			assert.are.equals(mapping.id, tab.activeConfigSetId)
+			assert.is_true(tab.configSets[mapping.id].input.buffOnslaught)
+			assert.is_truthy(result.setChange:find("active", 1, true))
+			-- Without a name, or a target: the active set, under the tab's own title for a copy
+			assert.are.equals("Mapping (Copy)", ok("config_set", { set = object({ action = "copy" }) }).configSet.title)
+		end)
+
+		it("renames a set, the active one unless another is named", function()
+			local tab = build.configTab
+			ok("config_set", { set = object({ action = "new", name = "Bossing" }) })
+			ok("config_set", { set = object({ action = "rename", target = 1, name = "Mapping" }) })
+			assert.are.equals("Mapping", tab.configSets[1].title)
+			local result = ok("config_set", { set = object({ action = "rename", name = "Pinnacle" }) })
+			assert.are.same({ { id = 1, title = "Mapping", active = false }, { id = 2, title = "Pinnacle", active = true } }, result.configSets)
+			saved()
+			ok("config_set", { set = object({ action = "rename", name = "Pinnacle" }) })
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("deletes a set, as the Manage dialog does, but never the last one", function()
+			local tab = build.configTab
+			ok("config_set", { set = object({ action = "new", name = "Bossing" }) })
+			ok("config_set", { set = object({ action = "new", name = "Mapping" }) })
+			local result = ok("config_set", { set = object({ action = "delete", target = "Mapping" }) })
+			assert.are.equals("Bossing", result.configSet.title)
+			assert.is_truthy(result.setChange:find("Bossing", 1, true))
+			assert.are.equals(2, #result.configSets)
+			ok("config_set", { set = object({ action = "delete", target = "Default" }) })
+			assert.is_truthy(fails("config_set", { set = object({ action = "delete", target = "Bossing" }) }):find("last", 1, true))
+			assert.are.equals(1, #tab.configSetOrderList)
+			assert.is_truthy(fails("config_set", { set = object({ action = "delete" }) }):find("target", 1, true))
+		end)
+
+		it("copies after a delete without replacing another set", function()
+			local tab = build.configTab
+			ok("config_set", { set = object({ action = "new", name = "A" }) })
+			ok("config_set", { set = object({ action = "new", name = "B" }) })
+			ok("config_set", { set = object({ action = "delete", target = "A" }) })
+			ok("config_set", { set = object({ action = "copy", target = "Default", name = "C" }) })
+			local titles = { }
+			for _, set in ipairs(ok("config_get").configSets) do
+				table.insert(titles, set.title)
+			end
+			assert.are.same({ "Default", "B", "C" }, titles)
+		end)
+
+		it("refuses a blank or too long name, and asks for the id when two sets share a title", function()
+			assert.is_truthy(fails("config_set", { set = object({ action = "new", name = "  " }) }):find("blank", 1, true))
+			assert.is_truthy(fails("config_set", { set = object({ action = "new", name = string.rep("x", 101) }) }):find("100", 1, true))
+			ok("config_set", { set = object({ action = "new", name = string.rep("x", 100) }) })
+			ok("config_set", { set = object({ action = "new", name = "Bossing" }) })
+			ok("config_set", { set = object({ action = "new", name = "Bossing" }) })
+			local message = fails("config_set", { set = object({ action = "switch", target = "bossing" }) })
+			assert.is_truthy(message:find("ids 3, 4", 1, true), message)
+			assert.is_truthy(fails("config_set", { set = object({ action = "switch", target = 9 }) }):find("No configuration set", 1, true))
+		end)
+
+		it("changes nothing when the set action is refused, options included", function()
+			assert.is_truthy(fails("config_set", { set = object({ action = "switch", target = "Nope" }), options = object({ buffOnslaught = true }) }))
+			assert.is_falsy(build.configTab.varControls.buffOnslaught.state)
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+	end)
 end)
