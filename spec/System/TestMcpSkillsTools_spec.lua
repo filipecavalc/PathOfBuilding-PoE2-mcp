@@ -407,4 +407,65 @@ describe("MCP skills tools", function()
 			assert.are.same({ "Fireball" }, result.warnings.tooManySupports)
 		end)
 	end)
+
+	describe("skills_set, main skill", function()
+		local function mainSkill(fields)
+			return { mainSkill = McpProtocol.Object(fields) }
+		end
+
+		before_each(function()
+			paste("Fireball 20/0  1")
+			paste("Skeletal Sniper 20/0  1")
+		end)
+
+		it("picks from the side bar's lists, as a pick there does", function()
+			local choices = ok("skills_get").mainSkill.choices
+			ok("skills_set", mainSkill({ statSet = choices.statSet[2] }))
+			assert.are.equals(2, build.controls.statSet.selIndex)
+			assert.is_true(build:HasUnsavedChanges())
+			local result = ok("skills_set", mainSkill({ group = "skeletal sniper" }))
+			assert.are.equals(2, build.mainSocketGroup)
+			assert.are.equals(2, result.mainSkill.group)
+		end)
+
+		it("takes a choice that only appears after an earlier one in the same call", function()
+			local skills = { }
+			paste("Arc 20/0  1")
+			build.mainSocketGroup = 2
+			build.buildFlag = true
+			runCallback("OnFrame")
+			skills = ok("skills_get").mainSkill.choices.minionSkill
+			build.mainSocketGroup = 1
+			build.buildFlag = true
+			runCallback("OnFrame")
+			local result = ok("skills_set", mainSkill({ group = 2, minionSkill = skills[2] }))
+			assert.are.equals(2, build.mainSocketGroup)
+			assert.are.equals(skills[2], result.mainSkill.minionSkill)
+		end)
+
+		it("refuses a choice the side bar does not offer, listing what it does, and changes nothing", function()
+			markSaved()
+			local message = fails("skills_set", mainSkill({ group = 2, statSet = "Nope" }))
+			assert.is_truthy(message:find("Nope", 1, true), message)
+			assert.are.equals(1, build.mainSocketGroup)
+			assert.is_falsy(build:HasUnsavedChanges())
+			assert.is_truthy(fails("skills_set", mainSkill({ part = "Anything" })):find("does not show", 1, true))
+		end)
+
+		it("picks the main group among groups changed in the same call, and only the group", function()
+			ok("skills_set", { groups = { McpProtocol.Object({ action = "add", label = "Bossing", gems = { McpProtocol.Object({ name = "Spark" }) } }) },
+				mainSkill = McpProtocol.Object({ group = "Bossing" }) })
+			assert.are.equals(3, build.mainSocketGroup)
+			local message = fails("skills_set", { groups = { McpProtocol.Object({ action = "edit", group = 1, label = "Renamed" }) },
+				mainSkill = McpProtocol.Object({ statSet = "Projectile" }) })
+			assert.is_truthy(message:find("second call", 1, true), message)
+			assert.are.equals("", build.skillsTab.socketGroupList[1].label)
+		end)
+
+		it("leaves the build saved when every choice is already made", function()
+			markSaved()
+			ok("skills_set", mainSkill({ group = 1, activeSkill = "Fireball" }))
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+	end)
 end)
