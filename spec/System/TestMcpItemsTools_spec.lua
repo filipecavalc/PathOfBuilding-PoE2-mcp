@@ -79,6 +79,23 @@ local function equip(text, slotName)
 	return item
 end
 
+-- The longest unique in Path of Building's database, with every variant.
+local function megalomaniac()
+	for _, list in pairs(data.uniques) do
+		for _, raw in ipairs(list) do
+			if raw:match("^Megalomaniac\n") then
+				return raw
+			end
+		end
+	end
+end
+
+-- Clear the unsaved flags, as saving the build does.
+local function markSaved()
+	build.modFlag = false
+	build.itemsTab.modFlag = false
+end
+
 local function slotNames(list)
 	local names = { }
 	for _, entry in ipairs(list) do
@@ -329,6 +346,12 @@ describe("MCP items tools", function()
 			assert.are.equals(helmet.id, ok("items_get", { text = "onslaught glance, ancestral tiara" }).text.id)
 			local message = fails("items_get", { text = "Nothing" })
 			assert.is_truthy(message:find("Onslaught Glance", 1, true), message)
+			-- The longest text: a unique with every variant, which items_set takes back
+			local raw = megalomaniac()
+			local jewel = equip(raw)
+			local long = ok("items_get", { text = jewel.id }).text.text
+			assert.is_true(#long > 60000)
+			assert.are.equals("Megalomaniac, Diamond", ok("items_set", { changes = { { action = "add", text = long } } }).changes[1].name)
 		end)
 
 		it("shows the note of a slot", function()
@@ -337,6 +360,216 @@ describe("MCP items tools", function()
 			slot.note = "Swap for a resistance helmet"
 			build.itemsTab:PopulateSlots()
 			assert.are.equals("Swap for a resistance helmet", find(ok("items_get").equipped, "Helmet").note)
+		end)
+	end)
+
+	describe("items_set", function()
+		local function change(...)
+			return { changes = { ... } }
+		end
+
+		it("adds an item from its text without equipping it, and Ctrl+Z takes it back", function()
+			markSaved()
+			-- As loading a build does
+			build.itemsTab:ResetUndo()
+			local result = ok("items_set", change({ action = "add", text = HELMET }))
+			local added = result.changes[1]
+			assert.are.equals("Onslaught Glance, Ancestral Tiara", added.name)
+			assert.is_nil(added.slot)
+			assert.are.equals(0, #result.equipped)
+			assert.are.equals(added.id, result.otherItems[1].id)
+			assert.is_true(build.modFlag)
+			build.itemsTab:Undo()
+			assert.is_nil(build.itemsTab.items[added.id])
+		end)
+
+		it("equips new text into a slot, saying what it replaced, and into the first empty slot that fits", function()
+			local old = equip("New Item\nIron Ring", "Ring 1")
+			local result = ok("items_set", change(
+				{ action = "equip", text = "New Item\nIron Ring", slot = "Ring 1" },
+				{ action = "equip", text = "New Item\nIron Ring" }))
+			assert.are.equals("Ring 1", result.changes[1].slot)
+			assert.are.same({ id = old.id, name = old.name }, result.changes[1].replaced)
+			assert.are.equals("Ring 2", result.changes[2].slot)
+			assert.are.equals(result.changes[1].id, find(result.equipped, "Ring 1").id)
+			assert.are.equals(result.changes[2].id, find(result.equipped, "Ring 2").id)
+			-- The replaced ring stays in the build
+			assert.are.equals(old.id, result.otherItems[1].id)
+		end)
+
+		it("equips a build item by id or name, saying when it is in another slot too", function()
+			local ring = equip("New Item\nIron Ring", "Ring 1")
+			local result = ok("items_set", change({ action = "equip", item = ring.id, slot = "Ring 2" }))
+			assert.are.equals(ring.id, find(result.equipped, "Ring 2").id)
+			assert.are.same({ "Ring 1" }, result.changes[1].alsoIn)
+			local helmet = equip(HELMET)
+			result = ok("items_set", change({ action = "equip", item = "onslaught glance, ancestral tiara" }))
+			assert.are.equals("Helmet", result.changes[1].slot)
+			assert.are.equals(helmet.id, find(result.equipped, "Helmet").id)
+		end)
+
+		it("equips a charm without a slot into the first charm slot", function()
+			local result = ok("items_set", change({ action = "equip", text = "New Item\nSilver Charm" }))
+			assert.are.equals("Charm 1", result.changes[1].slot)
+		end)
+
+		it("refuses a slot that does not take the item, or that the window hides, naming where it goes", function()
+			local message = fails("items_set", change({ action = "equip", text = "New Item\nIron Ring", slot = "Helmet" }))
+			assert.is_truthy(message:find("does not go in Helmet", 1, true), message)
+			assert.is_truthy(message:find("Ring 1, Ring 2", 1, true), message)
+			message = fails("items_set", change({ action = "equip", text = "New Item\nIron Ring", slot = "Ring 3" }))
+			assert.is_truthy(message:find("extra ring slot", 1, true), message)
+			assert.is_truthy(message:find("second call", 1, true), message)
+			message = fails("items_set", change({ action = "equip", text = "New Item\nRazor Quarterstaff", slot = "Weapon 1 Swap" }))
+			assert.is_truthy(message:find("weapon set 2", 1, true), message)
+			message = fails("items_set", change({ action = "equip", text = "Rarity: NORMAL\nEmerald", slot = "Jewel 60735" }))
+			assert.is_truthy(message:find("not allocated", 1, true), message)
+			message = fails("items_set", change({ action = "equip", text = "New Item\nNo Such Base" }))
+			assert.is_truthy(message:find("base type", 1, true), message)
+			message = fails("items_set", change({ action = "equip", text = "New Item\nIron Ring", slot = "Nowhere" }))
+			assert.is_truthy(message:find("Ring 2", 1, true), message)
+		end)
+
+		it("checks each change against the ones before it, and one wrong change leaves the build as it was", function()
+			local staff = equip("New Item\nRazor Quarterstaff", "Weapon 1")
+			-- An item's jewel sockets follow the item planned before them
+			local result = ok("items_set", change(
+				{ action = "equip", text = "New Item\nIron Ring\nSockets: J", slot = "Ring 1" },
+				{ action = "equip", text = "Rarity: NORMAL\nEmerald", slot = "Ring 1 Jewel Socket 1" }))
+			assert.are.equals(result.changes[2].id, find(result.equipped, "Ring 1 Jewel Socket 1").id)
+			markSaved()
+			local before = McpProtocol.Encode(ok("items_get"))
+			local message = fails("items_set", change(
+				{ action = "equip", text = "New Item\nIron Ring", slot = "Ring 1" },
+				{ action = "unequip", slot = "Weapon 1" },
+				{ action = "equip", text = "New Item\nIron Ring", slot = "Amulet" }))
+			assert.is_truthy(message:find("changes[2]", 1, true), message)
+			assert.are.equals(before, McpProtocol.Encode(ok("items_get")))
+			assert.is_false(build.modFlag)
+			assert.are.equals(staff.id, build.itemsTab.slots["Weapon 1"].selItemId)
+		end)
+
+		it("unequips a slot, keeping the item in the build", function()
+			local ring = equip("New Item\nIron Ring", "Ring 1")
+			local result = ok("items_set", change({ action = "unequip", slot = "Ring 1" }))
+			assert.are.same({ action = "unequip", slot = "Ring 1", id = ring.id, name = ring.name }, result.changes[1])
+			assert.is_true(contains(result.emptySlots, "Ring 1"))
+			assert.are.equals(ring.id, result.otherItems[1].id)
+		end)
+
+		it("copies the anoint and runes of the item in the slot as pasting does, says so, and can keep the text's own", function()
+			equip(HELMET, "Helmet")
+			local plain = "Rarity: RARE\nGrim Visage\nAncestral Tiara\nSockets: S\nImplicits: 0\n+20 to maximum Life"
+			local result = ok("items_set", change({ action = "equip", text = plain, slot = "Helmet" }))
+			assert.are.same({ runes = { "Idol of Eeshta" } }, result.changes[1].copied)
+			assert.are.same({ "Idol of Eeshta" }, find(result.equipped, "Helmet").runes)
+			result = ok("items_set", change({ action = "equip", text = plain, slot = "Helmet", copyAugments = false }))
+			assert.is_nil(result.changes[1].copied)
+			assert.is_nil(find(result.equipped, "Helmet").runes)
+			equip("Rarity: RARE\nTest Pendant\nCrimson Amulet\nImplicits: 1\n{enchant}+5 to Strength\n+10 to maximum Life", "Amulet")
+			-- Without a slot, from the one Path of Building picks by the item's type, as Ctrl+V does
+			result = ok("items_set", change({ action = "add", text = "Rarity: RARE\nOther Pendant\nCrimson Amulet\nImplicits: 0\n+20 to maximum Life" }))
+			assert.are.same({ anoint = { "+5 to Strength" } }, result.changes[1].copied)
+			local added = result.otherItems[#result.otherItems]
+			assert.are.equals(result.changes[1].id, added.id)
+			assert.are.same({ "+5 to Strength" }, added.enchantMods)
+		end)
+
+		it("says which requirements the build does not meet, and what Path of Building took out on its own", function()
+			equip("New Item\nTwig Focus", "Weapon 2")
+			local result = ok("items_set", change({ action = "equip", text = "New Item\nRazor Quarterstaff\nLevelReq: 90", slot = "Weapon 1" }))
+			assert.is_truthy(result.changes[1].unmetRequirements[1]:find("Level 90", 1, true), result.changes[1].unmetRequirements[1])
+			assert.is_truthy(result.notes[1]:find("out of Weapon 2", 1, true), result.notes[1])
+			assert.is_nil(find(result.equipped, "Weapon 2"))
+		end)
+
+		it("deletes an item from the build as the item list's Delete does, saying where it was used", function()
+			local ring = equip("New Item\nIron Ring", "Ring 1")
+			build.itemsTab:CopyItemSet(1, "Spare")
+			build.spec:AllocNode(build.spec.nodes[60735])
+			frame()
+			local ruby = equip("New Item\nRuby", "Jewel 60735")
+			local spare = build.treeTab:CopyTree(1, "Spare tree")
+			local result = ok("items_set", change({ action = "delete", item = ring.id }, { action = "delete", item = ruby.id }))
+			assert.is_nil(build.itemsTab.items[ring.id])
+			assert.is_nil(build.itemsTab.items[ruby.id])
+			assert.are.same({ "Ring 1", "Ring 1 in item set 'Spare'" }, result.changes[1].wasIn)
+			assert.are.same({ "Jewel 60735", "socket 60735 of passive tree 'Spare tree'" }, result.changes[2].wasIn)
+			-- The window takes back the socket the jewel was in in the other passive tree, not in the active one
+			assert.are.equals("Path of Building took back socket 60735 of passive tree 'Spare tree', which held the jewel, as deleting it in the window does.",
+				result.changes[2].note)
+			assert.is_nil(spare.allocNodes[60735])
+			assert.is_truthy(build.spec.allocNodes[60735])
+			assert.is_true(contains(result.emptySlots, "Jewel 60735"))
+			assert.is_nil(main.popups[1])
+			assert.is_truthy(fails("items_set", change({ action = "delete", item = ring.id })):find("There are no items", 1, true))
+		end)
+
+		it("turns flasks and charms on and off with their check box", function()
+			equip("New Item\nLesser Life Flask", "Flask 1")
+			equip("New Item\nSilver Charm", "Charm 1")
+			local result = ok("items_set", change({ action = "activate", slot = "Flask 1", active = true }, { action = "activate", slot = "Charm 1", active = true }))
+			assert.is_true(find(result.equipped, "Flask 1").active)
+			assert.is_true(find(result.equipped, "Charm 1").active)
+			assert.is_true(build.itemsTab.slots["Flask 1"].controls.activate.state)
+			result = ok("items_set", change({ action = "activate", slot = "Flask 1", active = false }))
+			assert.is_false(find(result.equipped, "Flask 1").active)
+			assert.is_truthy(fails("items_set", change({ action = "activate", slot = "Flask 2", active = true })):find("no item", 1, true))
+			assert.is_truthy(fails("items_set", change({ action = "activate", slot = "Helmet", active = true })):find("flask or charm", 1, true))
+		end)
+
+		it("chooses a rune in the character's rune slots, among those the slot's list offers", function()
+			local tattoo = "New Item\nCrimson Amulet\nImplicits: 0\nCan tattoo Runes onto your body, gaining"
+			assert.is_truthy(fails("items_set", change({ action = "character_rune", slot = "Helmet Rune #1", rune = "None" })):find("tattoo", 1, true))
+			equip(tattoo, "Amulet")
+			local control = build.itemsTab.runeSlots["Helmet Rune #1"]
+			local rune = control.list[2].name
+			local result = ok("items_set", change({ action = "character_rune", slot = "helmet rune #1", rune = rune:lower() }))
+			assert.are.equals(rune, result.characterRunes[1].rune)
+			assert.are.equals(rune, build.itemsTab.activeItemSet["Helmet Rune #1"].runeName)
+			local message = fails("items_set", change({ action = "character_rune", slot = "Helmet Rune #1", rune = "Rune of Nothing" }))
+			assert.is_truthy(message:find("Rune of Nothing", 1, true), message)
+		end)
+
+		it("leaves the item open in the editor as it was", function()
+			local open = new("Item"):Item(HELMET)
+			build.itemsTab:SetDisplayItem(open)
+			ok("items_set", change({ action = "equip", text = "New Item\nIron Ring" }, { action = "add", text = BELT }))
+			assert.are.equals(open, build.itemsTab.displayItem)
+		end)
+
+		it("uses an item an earlier change in the call adds", function()
+			local result = ok("items_set", change(
+				{ action = "add", text = "New Item\nLesser Life Flask" },
+				{ action = "equip", item = "New Item, Lesser Life Flask", slot = "Flask 1" },
+				{ action = "activate", slot = "Flask 1", active = true },
+				{ action = "add", text = "New Item\nIron Ring" },
+				{ action = "delete", item = "New Item, Iron Ring" }))
+			assert.are.equals(result.changes[1].id, find(result.equipped, "Flask 1").id)
+			assert.is_true(find(result.equipped, "Flask 1").active)
+			assert.are.equals(0, #result.otherItems)
+		end)
+
+		it("leaves Ring 3 and the character's rune slots to a second call when an earlier change in the call changes the items", function()
+			local amulet = "New Item\nCrimson Amulet\nImplicits: 0\n+1 Ring Slot\nCan tattoo Runes onto your body, gaining"
+			equip(amulet, "Amulet")
+			assert.is_truthy(find(ok("items_set", change({ action = "equip", text = "New Item\nIron Ring", slot = "Ring 3" })).equipped, "Ring 3"))
+			local message = fails("items_set", change({ action = "unequip", slot = "Amulet" }, { action = "equip", text = "New Item\nIron Ring", slot = "Ring 3" }))
+			assert.is_truthy(message:find("second call", 1, true), message)
+			message = fails("items_set", change({ action = "unequip", slot = "Amulet" }, { action = "character_rune", slot = "Helmet Rune #1", rune = "None" }))
+			assert.is_truthy(message:find("second call", 1, true), message)
+			-- Without a slot, the first empty one that fits leaves Ring 3 out too
+			equip("New Item\nIron Ring", "Ring 1")
+			equip("New Item\nIron Ring", "Ring 2")
+			message = fails("items_set", change({ action = "unequip", slot = "Ring 3" }, { action = "equip", text = "New Item\nIron Ring" }))
+			assert.is_truthy(message:find("no empty slot", 1, true), message)
+		end)
+
+		it("leaves the build saved when nothing changes", function()
+			local ring = equip("New Item\nIron Ring", "Ring 1")
+			markSaved()
+			ok("items_set", change({ action = "equip", item = ring.id, slot = "Ring 1" }, { action = "unequip", slot = "Ring 2" }))
+			assert.is_false(build.modFlag)
 		end)
 	end)
 end)

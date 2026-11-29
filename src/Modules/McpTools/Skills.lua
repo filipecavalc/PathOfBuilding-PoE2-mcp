@@ -439,15 +439,7 @@ local function checkGemFields(gem, fields, where)
 	end
 end
 
--- Tick or untick a checkbox as a click does; returns whether it changed.
-local function tick(control, state)
-	if (control.state and true or false) == state then
-		return false
-	end
-	control.state = state
-	control.changeFunc(state)
-	return true
-end
+local tick = T.Tick
 
 -- Change a gem the way its slot's controls do. Returns whether anything changed.
 local function setGemFields(tab, index, fields)

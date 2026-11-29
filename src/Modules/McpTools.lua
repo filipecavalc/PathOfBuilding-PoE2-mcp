@@ -256,6 +256,18 @@ function Registry:Helpers()
 		T.Fail("%sNo %s is '%s'. The %ss are: %s.", prefix, what, tostring(ref), what, t_concat(names, ", "))
 	end
 	T.DIALOG_OPEN = DIALOG_OPEN
+	--- The largest result a tool returns unless it sets its own maxBytes.
+	T.DEFAULT_MAX_BYTES = M.DEFAULT_MAX_BYTES
+
+	--- Tick or untick a check box as a click does; returns whether it changed.
+	function T.Tick(control, state)
+		if (control.state and true or false) == state then
+			return false
+		end
+		control.state = state
+		control.changeFunc(state)
+		return true
+	end
 
 	--- Register a tool.
 	--- def: name, title, description, input (properties), required (list),
