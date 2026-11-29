@@ -76,6 +76,7 @@ local INSTRUCTIONS = t_concat({
 	"Changes made here show in the window and mark the build as unsaved; the server never saves on its own.",
 	"Never discard the user's unsaved work unless they agreed.",
 	"For the Configuration tab (enemy, buffs, conditions, configuration sets, custom modifiers), read it with config_get first and give config_set the var names it lists.",
+	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
 
@@ -171,6 +172,23 @@ function Registry:Load(name, chunk)
 	return true
 end
 
+-- The text Path of Building writes into a tooltip, as lines without colour codes or blank lines.
+-- fill(tooltip) is given a stand-in that takes AddLine and AddSeparator.
+local function tooltipLines(fill)
+	local collector = { lines = { } }
+	function collector:AddLine(_, text)
+		for line in tostring(text):gmatch("[^\n]+") do
+			local clean = line:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if clean ~= "" then
+				t_insert(self.lines, clean)
+			end
+		end
+	end
+	function collector:AddSeparator() end
+	fill(collector)
+	return McpProtocol.Array(collector.lines)
+end
+
 -- The helpers tool files receive as T.
 function Registry:Helpers()
 	local registry = self
@@ -180,6 +198,61 @@ function Registry:Helpers()
 	--- The size of a value in a result, in bytes as it is sent.
 	function T.EncodedSize(value)
 		return #McpProtocol.Encode(value)
+	end
+	--- The text Path of Building writes into a tooltip, as lines: fill(tooltip) writes it.
+	T.TooltipLines = tooltipLines
+
+	--- The set managers' name boxes (configuration, skill and item sets) take at most this many bytes.
+	T.SET_TITLE_LIMIT = 100
+
+	--- A set title as the set managers' name box would take it, or fail saying why not.
+	function T.CheckSetTitle(name)
+		if type(name) ~= "string" or not name:match("%S") then
+			T.Fail("Give the set a name ('name'); it cannot be blank.")
+		elseif #name > T.SET_TITLE_LIMIT then
+			T.Fail("The name is %d bytes long; the name box takes %d (characters outside ASCII take 2 to 4 bytes each). Give a shorter one.", #name, T.SET_TITLE_LIMIT)
+		elseif name:find("%c") then
+			T.Fail("The name cannot contain line breaks, tabs or other control characters; give it without them.")
+		end
+		return name
+	end
+
+	--- The entry a client names: by its number (a position or an id) or by its label, ignoring
+	--- case, colour codes and spaces at either end. Fails saying which to give.
+	--- entries: list of { key = number, label = string }; what: "skill group";
+	--- keyName: "position" or "id"; prefix: put before a failure message (optional).
+	function T.FindEntry(entries, ref, what, keyName, prefix)
+		prefix = prefix or ""
+		local function plain(text)
+			return StripEscapes(tostring(text)):lower():match("^%s*(.-)%s*$")
+		end
+		if type(ref) == "number" then
+			for _, entry in ipairs(entries) do
+				if entry.key == ref then
+					return entry.key
+				end
+			end
+		elseif ref ~= nil then
+			local found = { }
+			for _, entry in ipairs(entries) do
+				if plain(entry.label) == plain(ref) then
+					t_insert(found, entry.key)
+				end
+			end
+			if #found == 1 then
+				return found[1]
+			elseif found[1] then
+				T.Fail("%sSeveral %ss are called '%s' (%ss %s); give the %s of the one meant.", prefix, what, ref, keyName, t_concat(found, ", "), keyName)
+			end
+		end
+		if not entries[1] then
+			T.Fail("%sThere are no %ss.", prefix, what)
+		end
+		local names = { }
+		for _, entry in ipairs(entries) do
+			t_insert(names, s_format("%d '%s'", entry.key, StripEscapes(tostring(entry.label))))
+		end
+		T.Fail("%sNo %s is '%s'. The %ss are: %s.", prefix, what, tostring(ref), what, t_concat(names, ", "))
 	end
 	T.DIALOG_OPEN = DIALOG_OPEN
 
@@ -256,7 +329,8 @@ function Registry:Helpers()
 
 	--- A tool result that arrives later, for example when a download PoB runs finishes.
 	--- starter(resolve) must eventually call resolve(result) or resolve(nil, message);
-	--- work done in a callback goes through T.Settle.
+	--- work done in a callback goes through T.Settle. starter may return work(), which then
+	--- gets a turn every frame until the call is answered (a failure in it answers the call).
 	function T.Defer(starter, timeoutSeconds)
 		return { mcpDeferred = starter, timeout = timeoutSeconds or 60 }
 	end
@@ -288,18 +362,13 @@ end
 
 -- Measure what a change did, as the side bar's comparison tooltip would show it.
 local function statChanges(build, outputBefore)
-	local collector = { lines = { } }
-	function collector:AddLine(_, text)
-		for line in tostring(text):gmatch("[^\n]+") do
-			local clean = line:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""):gsub("^%s+", ""):gsub("%s+$", "")
-			if clean ~= "" and clean ~= "Changes:" then
-				t_insert(self.lines, clean)
-			end
-		end
+	local lines = tooltipLines(function(tooltip)
+		build:AddStatComparesToTooltip(tooltip, outputBefore, build.calcsTab.mainOutput, "Changes:")
+	end)
+	if lines[1] == "Changes:" then
+		table.remove(lines, 1)
 	end
-	function collector:AddSeparator() end
-	build:AddStatComparesToTooltip(collector, outputBefore, build.calcsTab.mainOutput, "Changes:")
-	return McpProtocol.Array(collector.lines)
+	return lines
 end
 
 --- Run a tool with the shared guards and report through finish(result) or finish(nil, message).
@@ -397,14 +466,26 @@ function Registry:StartDeferred(def, deferred, complete)
 	end
 	self.pendingByResolver[resolver] = entry
 	t_insert(self.pending, entry)
-	local started, startErr = pcall(deferred.mcpDeferred, resolver)
+	local started, workOrError = pcall(deferred.mcpDeferred, resolver)
 	if not started then
-		entry.resolve(nil, failureMessage(startErr))
+		entry.resolve(nil, failureMessage(workOrError))
+	elseif type(workOrError) == "function" then
+		entry.work = workOrError
 	end
 end
 
---- Called every frame by the server: fails deferred calls that took too long.
+--- Called every frame by the server: gives deferred calls' work its turn, and fails
+--- deferred calls that took too long.
 function Registry:OnFrame()
+	for i = #self.pending, 1, -1 do
+		local entry = self.pending[i]
+		if entry and entry.work and not entry.done then
+			local ok, err = runClosingDialogs(entry.work)
+			if not ok then
+				entry.resolve(nil, failureMessage(err))
+			end
+		end
+	end
 	local now = self:Now()
 	for i = #self.pending, 1, -1 do
 		local entry = self.pending[i]
@@ -431,7 +512,7 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build", "Config" }
+local TOOL_FILES = { "Build", "Config", "Skills" }
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()

@@ -61,8 +61,30 @@ requests, so you can see what a client did.
 | `build_notes` | A build's notes: the open build, a saved build, a code or a link, without opening it |
 | `build_stats` | The side bar as shown (Spirit and Deflection included), Path of Building's warnings, raw output values |
 | `build_edit` | Level and level mode, class and ascendancy, notes |
+| `skills_get` | Skill groups and their gems in the active skill set, as the Skills tab shows them (weapon sets, groups Path of Building adds itself, why a gem does nothing), the skill sets, the main skill as the side bar shows it, and the limits Path of Building only warns about; one group's tooltip text on request |
+| `skills_set` | Add, edit (label, enabled, Full DPS, weapon sets, position) and delete skill groups; add, edit and delete their gems; pick the main skill as the side bar does; switch, create, copy, rename and delete skill sets; set, group and gem changes are all checked before any is made |
+| `skills_rank_supports` | The gems that would most improve a skill group, as the gem selector's Sort by DPS works them out, by any of its stats; spread over frames so the window keeps responding |
 | `config_get` | Configuration options that differ from their default, a search, or every option; whether the window shows each one for this build; configuration sets and custom modifier groups |
 | `config_set` | Change Configuration options, by var or label, or put them back to their default; wrong values are rejected one by one, with the reason. Switch, create, copy, rename and delete configuration sets. Add, edit, enable or disable, rename and delete custom modifier groups, with the lines Path of Building does not recognise |
+
+The Skills tools work on the active skill set, through the Skills tab's own controls (the group list, the group's and
+each gem slot's controls, the side bar's main skill lists, the set selector and the Manage dialog), so every change shows
+in the window and marks the build unsaved. Group, gem and skill set changes can be undone with Ctrl+Z in the Skills tab, as
+changes made by hand; the main skill, as in the side bar, has no undo.
+
+- Gem names go through the gem selector's own search (exact names, and abbreviations), among the gems it offers; an
+  ambiguous or unknown name is refused with close names.
+- What the window does not allow is refused: deleting a group Path of Building adds itself (from an item, a passive or the
+  default attack) or changing its first gem, the weapon sets of a group that follows its weapon. Where Path of Building puts
+  a group in other weapon sets than asked (a skill that reserves Spirit goes in both), the result says so.
+- Limits Path of Building only warns about (more than 5 supports in a group, lineage supports, more skill groups than
+  allowed) are allowed, as in the window, and listed in the result.
+- The set action and every group and gem change are checked before any is made. The main skill choices follow each other
+  (each list depends on the ones above it), so they are made one by one and put back if one is not offered. In a call that
+  also changes skill sets or groups, only the main group can be chosen, by its position.
+- `skills_rank_supports` calculates the build once per candidate (100 to 300 of them), a few per frame, so the window keeps
+  responding; it takes a few seconds. If the build changes meanwhile, it stops and says to run it again. It leaves the
+  build as it was.
 
 The Configuration tools work on the active configuration set, through the tab's own controls, so every change shows in the
 tab and marks the build unsaved. Option and custom modifier changes can be undone with Ctrl+Z in that tab, as changes made
@@ -85,7 +107,7 @@ Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are
 them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
-characters at a time, and `config_get` lists every option 50 at a time (up to 200).
+characters at a time, `config_get` lists every option 50 at a time (up to 200), and `skills_rank_supports` its candidates 25 at a time.
 
 ## Running from the repository
 
@@ -123,7 +145,8 @@ in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers; `server/disc
 
 **Frames.** Everything runs on the main thread between frames, on the objects the UI uses. SimpleGraphic skips `OnFrame`
 for an unfocused window unless a coroutine is yielded, so while the server runs it keeps one yielded and `McpServer:Poll`
-waits in `socket.select` (at most 90 ms) while nobody uses the window. Changes to Path of Building's own files are
+waits in `socket.select` (at most 90 ms) while nobody uses the window. A deferred tool call (a download, a support ranking) can do some work every frame until it answers; the
+window does not wait idle while one is pending. Changes to Path of Building's own files are
 kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, `buildMode:ProcessBuildFlag` and
 `buildMode:HasUnsavedChanges` in `Build.lua`, and each Configuration option control's `eligible` in `ConfigTab.lua`
 (whether the build shows the option, whatever the search box and *Show All* say).

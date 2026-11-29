@@ -404,33 +404,11 @@ end
 -- The configuration set a client names, by id or by title (ignoring case, colour codes and spaces
 -- at either end), or fail saying which to give.
 local function findSet(tab, target)
-	if type(target) == "number" then
-		if tab.configSets[target] then
-			return target
-		end
-	else
-		local wanted = plain(target):lower()
-		local found = { }
-		for _, id in ipairs(tab.configSetOrderList) do
-			if plain(titleOf(tab, id)):lower() == wanted then
-				t_insert(found, id)
-			end
-		end
-		if #found == 1 then
-			return found[1]
-		elseif found[1] then
-			local ids = { }
-			for _, id in ipairs(found) do
-				t_insert(ids, tostring(id))
-			end
-			T.Fail("Several configuration sets are called '%s' (ids %s); give the id of the one meant.", target, t_concat(ids, ", "))
-		end
+	local entries = { }
+	for _, id in ipairs(tab.configSetOrderList) do
+		t_insert(entries, { key = id, label = titleOf(tab, id) })
 	end
-	local sets = { }
-	for _, set in ipairs(configSets(tab)) do
-		t_insert(sets, s_format("%d '%s'", set.id, set.title))
-	end
-	T.Fail("No configuration set is '%s'. The sets are: %s.", tostring(target), t_concat(sets, ", "))
+	return T.FindEntry(entries, target, "configuration set", "id")
 end
 
 -- The set a request names, or the active one when it names none and that is allowed.
@@ -443,21 +421,6 @@ local function targetSet(tab, request, verb, activeByDefault)
 	T.Fail("Say which set to %s ('target': its id or title).", verb)
 end
 
--- The Manage dialog's name box takes at most this many bytes.
-local SET_NAME_LIMIT = 100
-
--- A set title as the Manage dialog would take it, or fail saying why not.
-local function checkSetName(name)
-	if type(name) ~= "string" or not name:match("%S") then
-		T.Fail("Give the set a name ('name'); it cannot be blank.")
-	elseif #name > SET_NAME_LIMIT then
-		T.Fail("The name is %d bytes long; the name box takes %d (characters outside ASCII take 2 to 4 bytes each). Give a shorter one.", #name, SET_NAME_LIMIT)
-	elseif name:find("%c") then
-		T.Fail("The name cannot contain line breaks, tabs or other control characters; give it without them.")
-	end
-	return name
-end
-
 -- Check a configuration set request, before anything changes. Returns its plan: the custom modifier
 -- groups of the set it will leave active, and run(), which acts as the set selector and the Manage
 -- dialog do and returns what was done, or nil when nothing changed.
@@ -465,7 +428,7 @@ local function planSetAction(tab, request)
 	local service = new("ConfigSetService"):ConfigSetService(tab)
 	local activeGroups = activeSet(tab).customModsList
 	if request.action == "new" then
-		local name = checkSetName(request.name)
+		local name = T.CheckSetTitle(request.name)
 		-- A new set starts with one empty group (ConfigTab:CreateConfigSet).
 		return { groups = { { title = UNTITLED, text = "" } }, run = function()
 			service:NewConfigSet(name)
@@ -478,11 +441,11 @@ local function planSetAction(tab, request)
 		if name == nil then
 			-- The title the tab gives a copy
 			name = source .. " (Copy)"
-			if #name > SET_NAME_LIMIT then
-				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, SET_NAME_LIMIT)
+			if #name > T.SET_TITLE_LIMIT then
+				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, T.SET_TITLE_LIMIT)
 			end
 		end
-		checkSetName(name)
+		T.CheckSetTitle(name)
 		return { groups = tab.configSets[id].customModsList, run = function()
 			service:CopyConfigSet(id, name)
 			return s_format("Copied '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeConfigSetId)
@@ -490,7 +453,7 @@ local function planSetAction(tab, request)
 	elseif request.action == "rename" then
 		local id = targetSet(tab, request, "rename", true)
 		local old = titleOf(tab, id)
-		local name = checkSetName(request.name)
+		local name = T.CheckSetTitle(request.name)
 		return { groups = activeGroups, run = function()
 			if tab.configSets[id].title == name then
 				return nil
@@ -548,29 +511,11 @@ local function findGroup(groups, ref, where)
 	if ref == nil then
 		T.Fail("%s: say which group ('group': its position or title).", where)
 	end
-	if type(ref) == "number" then
-		if groups[ref] then
-			return ref
-		end
-	else
-		local wanted = plain(ref):lower()
-		local found = { }
-		for index, group in ipairs(groups) do
-			if plain(group.title):lower() == wanted then
-				t_insert(found, tostring(index))
-			end
-		end
-		if #found == 1 then
-			return tonumber(found[1])
-		elseif found[1] then
-			T.Fail("%s: several groups are called '%s' (positions %s); give the position of the one meant.", where, ref, t_concat(found, ", "))
-		end
-	end
-	local names = { }
+	local entries = { }
 	for index, group in ipairs(groups) do
-		t_insert(names, s_format("%d '%s'", index, group.title))
+		t_insert(entries, { key = index, label = group.title })
 	end
-	T.Fail("%s: no custom modifier group is '%s'. The groups are: %s.", where, tostring(ref), t_concat(names, ", "))
+	return T.FindEntry(entries, ref, "custom modifier group", "position", where .. ": ")
 end
 
 -- Text as a group's text box takes it: no control characters but tabs and line breaks. Also says
@@ -782,7 +727,7 @@ T.Tool {
 		.. "with the reason (and the choices, or the options a name could mean) while the others still apply; the call fails "
 		.. "when something was rejected and nothing changed. Options that already have the value, an automatic one "
 		.. "included, are listed as unchanged and leave the build as it was. The result lists each changed option as "
-		.. "config_get does, with its previous value, and the side bar stats that moved.", SET_NAME_LIMIT, MODIFIER_GROUPS_LIMIT,
+		.. "config_get does, with its previous value, and the side bar stats that moved.", T.SET_TITLE_LIMIT, MODIFIER_GROUPS_LIMIT,
 		NUMBER_BOX_LIMIT, MAX_OPTIONS_PER_CALL),
 	destructive = true,
 	modifies = true,

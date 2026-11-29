@@ -286,6 +286,45 @@ describe("MCP tools", function()
 			assert.is_false(registry:HasPending())
 		end)
 
+		it("gives a deferred tool's work a turn every frame until it answers, and fails it if the work fails", function()
+			local turns = 0
+			load({
+				tool({ name = "worker", run = function()
+					return T.Defer(function(resolve)
+						return function()
+							turns = turns + 1
+							if turns == 3 then
+								T.Settle(resolve, function() return { turns = turns } end)
+							end
+						end
+					end, 5)
+				end }),
+				tool({ name = "broken", run = function()
+					return T.Defer(function(resolve)
+						return function() error("boom") end
+					end, 5)
+				end }),
+			})
+			local answers = { }
+			registry.tools.call(registry.tools.find("worker"), { }, function(result, message)
+				table.insert(answers, { result = result, message = message })
+			end)
+			registry:OnFrame()
+			registry:OnFrame()
+			assert.are.equals(0, #answers)
+			registry:OnFrame()
+			registry:OnFrame()
+			assert.are.same({ { result = { turns = 3 } } }, answers)
+			assert.are.equals(3, turns)
+			local failed
+			registry.tools.call(registry.tools.find("broken"), { }, function(result, message)
+				failed = message
+			end)
+			registry:OnFrame()
+			assert.is_truthy(failed and failed:find("boom", 1, true), failed)
+			assert.is_false(registry:HasPending())
+		end)
+
 		it("refuses results larger than the tool's limit and says how to get less", function()
 			load({
 				tool({ name = "big", maxBytes = 1000, run = function() return { text = string.rep("a", 2000) } end }),
