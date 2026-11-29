@@ -70,7 +70,7 @@ describe("MCP tools", function()
 		it("loads the tool files the server serves", function()
 			local registry = McpTools.Default()
 			assert.are.same({ }, registry.loadErrors)
-			for _, name in ipairs({ "app_status", "builds_list", "build_open", "build_save", "build_export", "build_notes", "build_stats", "build_edit" }) do
+			for _, name in ipairs({ "app_status", "builds_list", "build_open", "build_save", "build_export", "build_notes", "build_stats", "build_edit", "items_get" }) do
 				assert.is_truthy(registry.tools.find(name), name)
 			end
 		end)
