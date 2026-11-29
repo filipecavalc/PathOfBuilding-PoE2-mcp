@@ -11,7 +11,6 @@ local t_remove = table.remove
 local t_concat = table.concat
 local m_floor = math.floor
 local m_min = math.min
-local m_max = math.max
 local s_format = string.format
 
 -- The same list the Configuration tab builds its controls from (require caches it).
@@ -404,11 +403,9 @@ end
 -- The configuration set a client names, by id or by title (ignoring case, colour codes and spaces
 -- at either end), or fail saying which to give.
 local function findSet(tab, target)
-	local entries = { }
-	for _, id in ipairs(tab.configSetOrderList) do
-		t_insert(entries, { key = id, label = titleOf(tab, id) })
-	end
-	return T.FindEntry(entries, target, "configuration set", "id")
+	return T.FindSetId(tab.configSetOrderList, function(id)
+		return titleOf(tab, id)
+	end, target, "configuration set")
 end
 
 -- The set a request names, or the active one when it names none and that is allowed.
@@ -437,15 +434,7 @@ local function planSetAction(tab, request)
 	elseif request.action == "copy" then
 		local id = targetSet(tab, request, "copy", true)
 		local source = titleOf(tab, id)
-		local name = request.name
-		if name == nil then
-			-- The title the tab gives a copy
-			name = source .. " (Copy)"
-			if #name > T.SET_TITLE_LIMIT then
-				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, T.SET_TITLE_LIMIT)
-			end
-		end
-		T.CheckSetTitle(name)
+		local name = T.CopyTitle(source, request.name)
 		return { groups = tab.configSets[id].customModsList, run = function()
 			service:CopyConfigSet(id, name)
 			return s_format("Copied '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeConfigSetId)
@@ -467,20 +456,7 @@ local function planSetAction(tab, request)
 		if #tab.configSetOrderList == 1 then
 			T.Fail("'%s' is the last configuration set and a build always keeps one; create or copy another set first.", title)
 		end
-		local orderIndex
-		for index, setId in ipairs(tab.configSetOrderList) do
-			if setId == id then
-				orderIndex = index
-				break
-			end
-		end
-		-- Deleting the active set makes the one before it active (ConfigSetService:DeleteConfigSet).
-		local nextActive = tab.activeConfigSetId
-		if id == nextActive then
-			local order = copyTable(tab.configSetOrderList, true)
-			t_remove(order, orderIndex)
-			nextActive = order[m_max(1, orderIndex - 1)]
-		end
+		local orderIndex, nextActive = T.AfterDelete(tab.configSetOrderList, id, tab.activeConfigSetId)
 		return { groups = tab.configSets[nextActive].customModsList, run = function()
 			service:DeleteConfigSet(id, orderIndex)
 			return s_format("Deleted '%s'; '%s' is the active set.", title, titleOf(tab, tab.activeConfigSetId))

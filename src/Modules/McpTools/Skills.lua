@@ -10,7 +10,6 @@ local t_remove = table.remove
 local t_sort = table.sort
 local t_concat = table.concat
 local m_min = math.min
-local m_max = math.max
 local m_floor = math.floor
 local s_format = string.format
 
@@ -870,11 +869,9 @@ local function findSkillSet(tab, ref, verb, activeByDefault)
 		end
 		T.Fail("Say which skill set to %s ('set.target': its id or title).", verb)
 	end
-	local entries = { }
-	for _, id in ipairs(tab.skillSetOrderList) do
-		t_insert(entries, { key = id, label = skillSetTitle(tab, id) })
-	end
-	return T.FindEntry(entries, ref, "skill set", "id", "set: ")
+	return T.FindSetId(tab.skillSetOrderList, function(id)
+		return skillSetTitle(tab, id)
+	end, ref, "skill set", "set: ")
 end
 
 -- Check a skill set request before anything changes. Returns its plan: the groups of the set it will
@@ -892,15 +889,7 @@ local function planSkillSetAction(tab, request)
 	elseif action == "copy" then
 		local id = findSkillSet(tab, request.target, "copy", true)
 		local source = skillSetTitle(tab, id)
-		local name = request.name
-		if name == nil then
-			-- The title the tab gives a copy
-			name = source .. " (Copy)"
-			if #name > T.SET_TITLE_LIMIT then
-				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, T.SET_TITLE_LIMIT)
-			end
-		end
-		T.CheckSetTitle(name)
+		local name = T.CopyTitle(source, request.name)
 		return { groups = tab.skillSets[id].socketGroupList, changesActive = true, run = function()
 			service:CopySkillSet(id, name)
 			return s_format("Copied skill set '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeSkillSetId)
@@ -922,14 +911,7 @@ local function planSkillSetAction(tab, request)
 		if #tab.skillSetOrderList == 1 then
 			T.Fail("'%s' is the last skill set and a build always keeps one; create or copy another set first.", title)
 		end
-		local orderIndex = isValueInArray(tab.skillSetOrderList, id)
-		-- Deleting the active set makes the one before it active (SkillsSetService:DeleteSkillSet).
-		local nextActive = tab.activeSkillSetId
-		if id == nextActive then
-			local order = copyTable(tab.skillSetOrderList, true)
-			t_remove(order, orderIndex)
-			nextActive = order[m_max(1, orderIndex - 1)]
-		end
+		local orderIndex, nextActive = T.AfterDelete(tab.skillSetOrderList, id, tab.activeSkillSetId)
 		return { groups = tab.skillSets[nextActive].socketGroupList, changesActive = nextActive ~= tab.activeSkillSetId, run = function()
 			service:DeleteSkillSet(id, orderIndex)
 			return s_format("Deleted skill set '%s'; '%s' is the active set.", title, skillSetTitle(tab, tab.activeSkillSetId))

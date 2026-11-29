@@ -218,6 +218,40 @@ function Registry:Helpers()
 		return name
 	end
 
+	--- The id of the set a client names among the set ids in order (configuration, skill or item sets), by
+	--- id or title (titleOf(id)); fails saying which to give. what: "item set"; prefix as T.FindEntry's.
+	function T.FindSetId(order, titleOf, ref, what, prefix)
+		local entries = { }
+		for _, id in ipairs(order) do
+			t_insert(entries, { key = id, label = titleOf(id) })
+		end
+		return T.FindEntry(entries, ref, what, "id", prefix)
+	end
+
+	--- The title for a copy of a set: the one given, or the source's with " (Copy)", as the tabs name a
+	--- copy; fails if it is not one the set managers' name box would take.
+	function T.CopyTitle(source, name)
+		if name == nil then
+			name = source .. " (Copy)"
+			if #name > T.SET_TITLE_LIMIT then
+				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, T.SET_TITLE_LIMIT)
+			end
+		end
+		return T.CheckSetTitle(name)
+	end
+
+	--- Where a set is in the order list, and the set left active once it is deleted: the active one,
+	--- or, when it is the one deleted, the one before it (the set services' Delete).
+	function T.AfterDelete(order, id, activeId)
+		local orderIndex = isValueInArray(order, id)
+		if id ~= activeId then
+			return orderIndex, activeId
+		end
+		local rest = copyTable(order, true)
+		t_remove(rest, orderIndex)
+		return orderIndex, rest[m_max(1, orderIndex - 1)]
+	end
+
 	--- The entry a client names: by its number (a position or an id) or by its label, ignoring
 	--- case, colour codes and spaces at either end. Fails saying which to give.
 	--- entries: list of { key = number, label = string }; what: "skill group";

@@ -307,11 +307,13 @@ T.Tool {
 	end,
 }
 
--- A plan of the Items tab: the build's items and the active item set's slots as the changes checked so
--- far leave them, so that each change is checked against what the ones before it do. itemsChanged says
--- whether a change so far equips, unequips or deletes an item.
-local function newPlan(tab)
-	local plan = { items = { }, order = { }, set = { }, itemsChanged = false }
+-- A plan of the Items tab: the build's items and the slots of the item set the changes apply to (itemSet,
+-- or false for a new, empty one), as the changes checked so far leave them, so that each change is
+-- checked against what the ones before it do. weaponSet is the weapon set the window will show.
+-- itemsChangedBy says why what the calculation finds may change before a change (the set action, the
+-- weapon set, a change that equips, unequips, edits or deletes an item), or is nil.
+local function newPlan(tab, itemSet, weaponSet, itemsChangedBy)
+	local plan = { items = { }, order = { }, set = { }, weaponSet = weaponSet, itemsChangedBy = itemsChangedBy }
 	for id, item in pairs(tab.items) do
 		plan.items[id] = item
 	end
@@ -319,7 +321,12 @@ local function newPlan(tab)
 		t_insert(plan.order, id)
 	end
 	for _, slot in ipairs(tab.orderedSlots) do
-		plan.set[slot.slotName] = { selItemId = slot.selItemId }
+		local selItemId = slot.selItemId
+		-- Another set's slots are in its table; the passive tree's sockets are the same for every set
+		if itemSet ~= tab.activeItemSet and not slot.nodeId then
+			selItemId = itemSet and itemSet[slot.slotName] and itemSet[slot.slotName].selItemId or 0
+		end
+		plan.set[slot.slotName] = { selItemId = selItemId }
 	end
 	-- What IsItemValidForSlot reads: the build's items and the item set, as planned
 	plan.tab = setmetatable({ items = plan.items, activeItemSet = plan.set }, { __index = tab })
@@ -348,8 +355,8 @@ local function hiddenReason(tab, plan, slot)
 		end
 		return nil
 	end
-	if slot.weaponSet and slot.weaponSet ~= shownWeaponSet(tab) then
-		return s_format("it is in weapon set %d, and the window shows weapon set %d", slot.weaponSet, shownWeaponSet(tab))
+	if slot.weaponSet and slot.weaponSet ~= plan.weaponSet then
+		return s_format("it is in weapon set %d, and the window shows weapon set %d ('weaponSet' switches)", slot.weaponSet, plan.weaponSet)
 	end
 	if slot.parentSlot then
 		local parentName = slot.parentSlot.slotName
@@ -363,6 +370,10 @@ local function hiddenReason(tab, plan, slot)
 			return parent and s_format("the item in %s has %d jewel socket%s", parentName, count, count == 1 and "" or "s")
 				or s_format("there is no item in %s", parentName)
 		end
+		return nil
+	end
+	-- A weapon slot shows with its weapon set, as planned
+	if slot.weaponSet then
 		return nil
 	end
 	if not slot:IsShown() then
@@ -379,7 +390,7 @@ end
 
 -- Whether a change can use a slot: the window shows it, and nothing earlier in the call may change that.
 local function usable(tab, plan, slot)
-	return not hiddenReason(tab, plan, slot) and not (plan.itemsChanged and shownAfterCalculation(slot))
+	return not hiddenReason(tab, plan, slot) and not (plan.itemsChangedBy and shownAfterCalculation(slot))
 end
 
 -- A name as a client may write it: without colour codes, case or spaces at either end.
@@ -416,9 +427,9 @@ local function shownSlot(tab, plan, ref, where)
 	local reason = hiddenReason(tab, plan, slot)
 	if reason then
 		T.Fail("%s: the window hides %s: %s.", where, slot.slotName, reason)
-	elseif plan.itemsChanged and shownAfterCalculation(slot) then
-		T.Fail("%s: whether the window shows %s depends on the items, and an earlier change in this call changes them; "
-			.. "make this change in a second call.", where, slot.slotName)
+	elseif plan.itemsChangedBy and shownAfterCalculation(slot) then
+		T.Fail("%s: whether the window shows %s depends on the items, and %s; make this change in a second call.",
+			where, slot.slotName, plan.itemsChangedBy)
 	end
 	return slot
 end
@@ -832,7 +843,7 @@ local ITEM_ACTIONS = {
 			step.item, step.id = item, id
 			step.slot = planSlot(tab, plan, item, request.slot, where)
 			plan.set[step.slot.slotName].selItemId = id
-			plan.itemsChanged = true
+			plan.itemsChangedBy = plan.itemsChangedBy or "an earlier change in this call changes them"
 		end,
 		apply = function(tab, step)
 			local slot = step.slot
@@ -861,7 +872,7 @@ local ITEM_ACTIONS = {
 		plan = function(tab, plan, step, where)
 			step.slot = shownSlot(tab, plan, step.request.slot, where)
 			plan.set[step.slot.slotName].selItemId = 0
-			plan.itemsChanged = true
+			plan.itemsChangedBy = plan.itemsChangedBy or "an earlier change in this call changes them"
 		end,
 		apply = function(tab, step)
 			local slot = step.slot
@@ -888,7 +899,7 @@ local ITEM_ACTIONS = {
 					slotState.selItemId = 0
 				end
 			end
-			plan.itemsChanged = true
+			plan.itemsChangedBy = plan.itemsChangedBy or "an earlier change in this call changes them"
 		end,
 		apply = function(tab, step)
 			local item = tab.items[step.id]
@@ -965,7 +976,7 @@ local ITEM_ACTIONS = {
 				return tab.displayItem
 			end)
 			plan.items[id] = edited
-			plan.itemsChanged = true
+			plan.itemsChangedBy = plan.itemsChangedBy or "an earlier change in this call changes them"
 			-- Path of Building takes the item out of the slots it no longer fits once saved
 			step.leaves = { }
 			for _, slot in ipairs(tab.orderedSlots) do
@@ -1021,9 +1032,9 @@ local ITEM_ACTIONS = {
 			if not step.control:IsShown() then
 				T.Fail("%s: the window shows the character's rune slots only when something in the build lets it tattoo runes onto "
 					.. "its body; equip that first, then choose the rune in a second call.", where)
-			elseif plan.itemsChanged then
-				T.Fail("%s: whether the window shows the character's rune slots depends on the items, and an earlier change in "
-					.. "this call changes them; choose the rune in a second call.", where)
+			elseif plan.itemsChangedBy then
+				T.Fail("%s: whether the window shows the character's rune slots depends on the items, and %s; choose the rune "
+					.. "in a second call.", where, plan.itemsChangedBy)
 			end
 			step.index = findInDropdown(step.control, step.request.rune, "rune", where, { labelOf = runeName, owner = step.slotName })
 		end,
@@ -1086,6 +1097,106 @@ local function windowNotes(tab, plan)
 	return notes[1] and T.Array(notes) or nil
 end
 
+-- The item set a client names, by id or title (or the active one, where that is the default). Fails
+-- saying which to give.
+local function findItemSet(tab, ref, verb, activeByDefault)
+	if ref == nil then
+		if activeByDefault then
+			return tab.activeItemSetId
+		end
+		T.Fail("Say which item set to %s ('set.target': its id or title).", verb)
+	end
+	return T.FindSetId(tab.itemSetOrderList, function(id)
+		return setTitle(tab.itemSets[id])
+	end, ref, "item set", "set: ")
+end
+
+-- What each set action takes besides 'action'.
+local SET_ACTION_FIELDS = {
+	new = { name = true },
+	copy = { target = true, name = true },
+	rename = { target = true, name = true },
+	delete = { target = true },
+	switch = { target = true },
+}
+
+-- Check an item set request before anything changes. Returns its plan: the set it leaves active (false
+-- for a new, empty one), whether that is another set than the active one, and run(), which acts as the
+-- set selector and the Manage dialog do (ItemSetService) and returns what was done, or nil when nothing
+-- changed.
+local function planItemSetAction(tab, request)
+	local service = new("ItemSetService"):ItemSetService(tab)
+	local action = request.action
+	for key in pairs(request) do
+		if key ~= "action" and not SET_ACTION_FIELDS[action][key] then
+			T.Fail("set (%s): '%s' is not used by this action.", action, key)
+		end
+	end
+	local function title(id)
+		return setTitle(tab.itemSets[id])
+	end
+	if action == "new" then
+		local name = T.CheckSetTitle(request.name)
+		return { set = false, changesActive = true, run = function()
+			service:NewItemSet(name)
+			return s_format("Created item set '%s' (id %d); it is now the active set.", name, tab.activeItemSetId)
+		end }
+	elseif action == "copy" then
+		local id = findItemSet(tab, request.target, "copy", true)
+		local source = title(id)
+		local name = T.CopyTitle(source, request.name)
+		return { set = tab.itemSets[id], changesActive = true, run = function()
+			service:CopyItemSet(id, name)
+			return s_format("Copied item set '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeItemSetId)
+		end }
+	elseif action == "rename" then
+		local id = findItemSet(tab, request.target, "rename", true)
+		local old = title(id)
+		local name = T.CheckSetTitle(request.name)
+		return { set = tab.activeItemSet, changesActive = false, run = function()
+			-- An untitled set already shows as "Default"
+			if title(id) == name then
+				return nil
+			end
+			service:RenameItemSet(id, name)
+			return s_format("Renamed item set '%s' to '%s'.", old, name)
+		end }
+	elseif action == "delete" then
+		local id = findItemSet(tab, request.target, "delete")
+		local deleted = title(id)
+		if #tab.itemSetOrderList == 1 then
+			T.Fail("set: '%s' is the last item set and a build always keeps one; create or copy another set first.", deleted)
+		end
+		local orderIndex, nextActive = T.AfterDelete(tab.itemSetOrderList, id, tab.activeItemSetId)
+		return { set = tab.itemSets[nextActive], changesActive = nextActive ~= tab.activeItemSetId, run = function()
+			service:DeleteItemSet(id, orderIndex)
+			return s_format("Deleted item set '%s'; '%s' is the active set.", deleted, title(tab.activeItemSetId))
+		end }
+	elseif action == "switch" then
+		local id = findItemSet(tab, request.target, "switch to")
+		return { set = tab.itemSets[id], changesActive = id ~= tab.activeItemSetId, run = function()
+			if id == tab.activeItemSetId then
+				return nil
+			end
+			-- As choosing it in the set selector
+			tab.controls.setSelect.selFunc(isValueInArray(tab.itemSetOrderList, id))
+			return s_format("'%s' is now the active item set.", title(id))
+		end }
+	end
+end
+
+local SET_INPUT = {
+	type = "object",
+	description = "An item set action, run first, so the other changes apply to the set it leaves active.",
+	properties = {
+		action = { type = "string", enum = { "switch", "new", "copy", "rename", "delete" }, description = "What to do." },
+		target = { type = { "integer", "string" }, description = "The set, by id or title (items_get lists them); copy and rename default to the active set." },
+		name = { type = "string", description = "The title for a new, copied or renamed set; a copy without one is titled as the source with ' (Copy)'." },
+	},
+	required = { "action" },
+	additionalProperties = false,
+}
+
 local CHANGE_PROPERTIES = {
 	action = { type = "string", enum = { "add", "equip", "unequip", "delete", "edit", "activate", "character_rune" }, description = "What to do." },
 	text = { type = "string", maxLength = ITEM_TEXT_LONGEST, description = "add, equip: a new item's text, as copying it in the game (Ctrl+C) or in "
@@ -1117,8 +1228,15 @@ local CHANGE_PROPERTIES = {
 -- the 30 changes' lines, so the default size limit holds.
 T.Tool {
 	name = "items_set",
-	title = "Add, equip, edit and delete items",
-	description = "Changes the open build's items in the active item set with the Items tab's own paths, one change after "
+	title = "Change items, item sets and weapon sets",
+	description = "Item sets: 'set' switches the active set, creates one, copies one with its items (both make the new set "
+		.. "active), renames or deletes one (never the last), as the set selector and the Manage dialog do; name a set by id or "
+		.. "title, and give the id when two share a title. Titles are not blank and at most " .. T.SET_TITLE_LIMIT .. " bytes; "
+		.. "as in the window, the build's loadouts list follows the sets. 'weaponSet' shows Weapon Set I or II, as its buttons "
+		.. "do; Path of Building calculates with the main skill's weapon set, so the stats follow the switch when the main skill "
+		.. "is in both sets, and the side bar stats that moved say so. The set action runs first, then "
+		.. "the weapon set, then the changes, in the set left active; all are checked together before anything changes. "
+		.. "Changes the open build's items in that item set with the Items tab's own paths, one change after "
 		.. "another ('changes', at most 30): 'add' a new item from its text (as pasting it does, without equipping it); 'equip' a "
 		.. "build item (by id or name) or a new item's text into a slot, or into the first empty slot that takes it outside the "
 		.. "passive tree (as 'Add to build'); 'unequip' a slot; 'delete' a build item, as the item list's Delete (it leaves every "
@@ -1134,7 +1252,8 @@ T.Tool {
 		.. "the result's 'copied' says what). Only slots the window shows and lets the item into are used: a slot it hides (Ring 3 "
 		.. "without the extra ring slot, a jewel socket whose passive or item is not there, the other weapon set) or that does "
 		.. "not take the item is refused, naming the slots it goes in. Ring 3 and the character's rune slots show only as the "
-		.. "calculation finds them, so a call that equips, unequips or deletes items before them refuses them: use a second call. The item a slot held stays in the build ('replaced'); the "
+		.. "calculation finds them, so a call that equips, unequips, edits or deletes items before them, changes the active "
+		.. "set or switches the weapon set refuses them: use a second call. The item a slot held stays in the build ('replaced'); the "
 		.. "window lets one item be in several slots ('alsoIn'). Requirements the build does not meet are allowed and listed "
 		.. "('unmetRequirements'). Every change is checked first: one wrong change refuses the whole call before anything "
 		.. "changes. Each change can be undone with Ctrl+Z in the window. 'notes' says what Path of Building did on its own "
@@ -1144,24 +1263,48 @@ T.Tool {
 	modifies = true,
 	usesDialog = true,
 	input = {
+		set = SET_INPUT,
+		weaponSet = { type = "integer", minimum = 1, maximum = 2, description = "The weapon set the window shows, as the Weapon Set I and II buttons; "
+			.. "switched after the set action, before the changes." },
 		changes = { type = "array", minItems = 1, maxItems = 30, items = { type = "object", properties = CHANGE_PROPERTIES, required = { "action" }, additionalProperties = false },
-			description = "Changes to make, one after another." },
+			description = "Changes to make in the set left active, one after another." },
 	},
-	required = { "changes" },
 	run = function(args, ctx)
 		local build = T.Build()
 		build:ProcessBuildFlag()
 		local tab = build.itemsTab
 		tab:UpdateSockets()
-		-- Everything is checked before anything changes, each change against the plan the ones before it leave.
-		local plan = newPlan(tab)
+		if not args.set and not args.weaponSet and not args.changes then
+			T.Fail("Give the changes to make ('set', 'weaponSet' or 'changes'); items_get lists the item sets, the slots and the items.")
+		end
+		-- Everything is checked before anything changes: the set action, then each change against the set it
+		-- leaves active and the changes before it.
+		local setPlan = args.set and planItemSetAction(tab, args.set)
+		local itemSet = tab.activeItemSet
+		if setPlan then
+			itemSet = setPlan.set
+		end
+		local setsWeaponSet = itemSet and itemSet.useSecondWeaponSet and 2 or 1
+		local weaponSet = args.weaponSet or setsWeaponSet
+		local changedBy = setPlan and setPlan.changesActive and "the set action changes the active set"
+			or weaponSet ~= setsWeaponSet and "the call switches the weapon set" or nil
+		local plan = newPlan(tab, itemSet, weaponSet, changedBy)
 		local steps = { }
-		for n, request in ipairs(args.changes) do
+		for n, request in ipairs(args.changes or { }) do
 			local where = s_format("changes[%d] (%s)", n - 1, request.action)
 			checkFields(request, where)
 			local step = { request = request, action = ITEM_ACTIONS[request.action] }
 			step.action.plan(tab, plan, step, where)
 			t_insert(steps, step)
+		end
+		local setChange = setPlan and setPlan.run()
+		if setChange then
+			ctx:Changed()
+		end
+		if args.weaponSet and shownWeaponSet(tab) ~= args.weaponSet then
+			-- As clicking the Weapon Set I or II button
+			tab.controls["weaponSwap" .. args.weaponSet].onClick()
+			ctx:Changed()
 		end
 		local reports = { }
 		for _, step in ipairs(steps) do
@@ -1179,7 +1322,8 @@ T.Tool {
 			end
 		end
 		local result = itemsState(build, { })
-		result.changes = T.Array(reports)
+		result.setChange = setChange or nil
+		result.changes = reports[1] and T.Array(reports) or nil
 		result.notes = windowNotes(tab, plan)
 		return result
 	end,
