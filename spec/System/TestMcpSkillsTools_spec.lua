@@ -621,6 +621,19 @@ describe("MCP skills tools", function()
 			return answer.result, answer.message
 		end
 
+		-- A clock that moves 60 ms on every reading, so the selector stops after each candidate.
+		local function slowClock()
+			local realGetTime = _G.GetTime
+			local now = 0
+			finally(function()
+				_G.GetTime = realGetTime
+			end)
+			_G.GetTime = function()
+				now = now + 60
+				return now
+			end
+		end
+
 		local function ranked(args)
 			local result, message = rank(args)
 			assert.is_truthy(result, tostring(message))
@@ -679,16 +692,7 @@ describe("MCP skills tools", function()
 			paste("Fireball 20/0  1")
 			paste("Spark 20/0  1")
 			local inOneFrame = ranked({ group = 1, search = "fire" })
-			-- A clock that moves 60 ms on every reading makes the selector stop after each candidate
-			local realGetTime = _G.GetTime
-			local now = 0
-			finally(function()
-				_G.GetTime = realGetTime
-			end)
-			_G.GetTime = function()
-				now = now + 60
-				return now
-			end
+			slowClock()
 			local shown = build.skillsTab.displayGroup
 			local frames = 0
 			local result = assert(rank({ group = 1, search = "fire" }, function(frame)
@@ -697,6 +701,65 @@ describe("MCP skills tools", function()
 			end))
 			assert.is_true(frames > 3, "frames: " .. frames)
 			assert.are.same(inOneFrame.gems, result.gems)
+		end)
+
+		it("keeps a change made to the group while it runs, and stops", function()
+			paste("Fireball 20/0  1\nMagnified Area I 1/0  1")
+			slowClock()
+			local result, message = rank({ group = 1 }, function(frame)
+				if frame == 2 then
+					local tab = build.skillsTab
+					tab:SetDisplayGroup(tab.socketGroupList[1])
+					tab.gemSlots[1].level:SetText("15", true)
+				end
+			end)
+			assert.is_nil(result)
+			assert.is_truthy(message:find("changed", 1, true), message)
+			assert.are.equals(15, build.skillsTab.socketGroupList[1].gemList[1].level)
+		end)
+
+		it("leaves the build as it was when it stops part-way, replacing a gem", function()
+			paste("Fireball 20/0  1\nMagnified Area I 1/0  1")
+			markSaved()
+			local xml = build:SaveDB("code")
+			slowClock()
+			local result = rank({ group = 1, gem = 1 }, function(frame)
+				if frame == 3 then
+					build.buildFlag = true
+				end
+			end)
+			assert.is_nil(result)
+			build.buildFlag = false
+			assert.are.equals(xml, build:SaveDB("code"))
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("stops when another build is opened while it runs", function()
+			paste("Fireball 20/0  1")
+			slowClock()
+			local result, message = rank({ group = 1 }, function(frame)
+				if frame == 1 then
+					build.abortSave = true
+					newBuild()
+				end
+			end)
+			assert.is_nil(result)
+			assert.is_truthy(message:find("changed", 1, true), message)
+		end)
+
+		it("puts the supports that apply first, as the selector does, and takes only what its search box takes", function()
+			paste("Fireball 20/0  1")
+			local result = ranked({ group = 1, limit = 200 })
+			local seenOther = false
+			for _, gem in ipairs(result.gems) do
+				if not gem.canSupport then
+					seenOther = true
+				else
+					assert.is_false(seenOther, gem.name)
+				end
+			end
+			local odd = ranked({ group = 1, search = "fire(%" })
+			assert.are.equals("fire", odd.search)
 		end)
 
 		it("pages the ranking", function()

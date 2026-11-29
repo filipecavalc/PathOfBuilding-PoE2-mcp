@@ -1,7 +1,7 @@
 -- Path of Building
 --
 -- Module: MCP Tools - Skills
--- The Skills tab: skill groups and their gems, skill sets, and the main skill.
+-- The Skills tab: skill groups and their gems, skill sets, the main skill, and the gem selector's ranking.
 --
 local T = ...
 
@@ -1078,8 +1078,9 @@ T.Tool {
 	end,
 }
 
--- A group's gems as they are, to put back after the gem selector's calculation, which places each
--- candidate in the slot in turn and writes on the gems while calculating.
+-- A group's gems as they are, to put back after each turn of the gem selector's calculation, which
+-- places each candidate in the slot in turn and writes on the gems while calculating (a replaced
+-- gem's skill part, minion, stages).
 local function saveGroupGems(group)
 	local saved = { count = #group.gemList, gems = { }, displayGemList = group.displayGemList }
 	for index, gem in ipairs(group.gemList) do
@@ -1120,7 +1121,7 @@ local function rankStat(tab, ref)
 	end
 	local entries = { }
 	for index, entry in ipairs(list) do
-		if type(ref) == "string" and entry.type:lower() == ref:lower() then
+		if entry.type:lower() == ref:lower() then
 			return entry
 		end
 		t_insert(entries, { key = index, label = entry.label })
@@ -1128,9 +1129,21 @@ local function rankStat(tab, ref)
 	return list[T.FindEntry(entries, ref, "stat", "position", "stat: ")]
 end
 
--- Measured on 8 real builds, headless: 115 to 323 candidates take 0.3 to 2.1 s of calculation, and a page of 25 is
--- at most 2.8 KB. In the window it is spread over frames, 50 ms at a time, so it takes longer; the time limit
--- leaves room for that.
+-- The gem slot a client names in a group: by position or name.
+local function findGem(group, ref)
+	local entries = { }
+	for index, gem in ipairs(group.gemList) do
+		t_insert(entries, { key = index, label = gem.nameSpec })
+	end
+	return T.FindEntry(entries, ref, "gem", "position", "gem: ")
+end
+
+-- The gem selector's search box takes only these characters.
+local SEARCH_CHARACTERS = "[^ %a':%-]"
+
+-- Measured on 8 real builds, headless: 115 to 323 candidates take 0.3 to 2.1 s of calculation, and a
+-- page of 25 is at most 2.8 KB. In the window the calculation is spread over frames, 50 ms at a time,
+-- so it takes longer; the time limit leaves room for that.
 local RANK_TIMEOUT_SECONDS = 120
 
 T.Tool {
@@ -1138,14 +1151,16 @@ T.Tool {
 	title = "Rank gems for a skill group",
 	description = "Ranks the gems that would most improve a skill group, as the Skills tab's gem selector does with \"Sort gems "
 		.. "by DPS\": each candidate (the supports that can apply to the group's skills, and skill gems with effects on the whole "
-		.. "build) is placed in a new gem slot of the group, or in place of 'gem', and the build calculated with it. 'stat' is "
-		.. "one of the selector's sort choices (Full DPS, Combined DPS, Hit DPS, Average Hit, DoT DPS, Bleed DPS, Ignite DPS, "
-		.. "Poison DPS, Effective Hit Pool; default the one the Skills tab has selected). 'search' narrows the candidates as "
-		.. "the selector's search box does (part of a name, or tags such as ':fire' or ':-aura'). The calculation runs a few "
-		.. "candidates per frame, so the window keeps responding; it can take some seconds on a big build. If the build changes "
-		.. "meanwhile, the ranking stops and says to run it again. The build is left as it was. The result: the group, the "
-		.. "gem replaced, the stat and its current value, and the candidates best first, with the value each would give and the "
-		.. "change, in pages.",
+		.. "build) is placed in a new gem slot of the group, or in place of 'gem', and the build calculated with it. The order is "
+		.. "the selector's: supports that apply first, then by value. 'stat' is one of the selector's sort choices (Full DPS, "
+		.. "Combined DPS, Hit DPS, Average Hit, DoT DPS, Bleed DPS, Ignite DPS, Poison DPS, Effective Hit Pool; default the one "
+		.. "the Skills tab has selected); in a build with a minion, every choice but Full DPS ranks by the minion's Combined DPS, "
+		.. "as the selector does. 'search' narrows the candidates as the selector's search box does (part of a name, or tags "
+		.. "such as ':fire' or ':-aura'). The calculation runs a few candidates per frame, so the window keeps responding: about "
+		.. "0.3 to 2 seconds of calculation for 100 to 300 candidates, longer in the window. If the build changes meanwhile (in "
+		.. "the window or through this server), the ranking stops and says to run it again. The build is left as it was. The "
+		.. "result: the group, the gem replaced, the stat and its current value, and the candidates with the value each would "
+		.. "give and the change, in pages.",
 	readOnly = true,
 	idempotent = true,
 	input = {
@@ -1160,44 +1175,47 @@ T.Tool {
 		local build = T.Build()
 		build:ProcessBuildFlag()
 		local tab = build.skillsTab
+		if not tab.socketGroupList[1] then
+			T.Fail("The active skill set has no skill groups; add one with skills_set first.")
+		end
 		local groupIndex = args.group ~= nil and findGroup(tab, args.group) or build.mainSocketGroup
 		local group = tab.socketGroupList[groupIndex]
 		if not group then
-			T.Fail("The active skill set has no skill groups.")
+			T.Fail("The main skill points at no group; give 'group' (skills_get lists them).")
 		end
-		local slot, replaces = #group.gemList + 1, nil
+		local slot, replaces = #group.gemList + 1
 		if args.gem ~= nil then
-			local entries = { }
-			for index, gem in ipairs(group.gemList) do
-				t_insert(entries, { key = index, label = gem.nameSpec })
-			end
-			slot = T.FindEntry(entries, args.gem, "gem", "position", "gem: ")
+			slot = findGem(group, args.gem)
 			if slot == 1 and group.source then
-				T.Fail("gem: Path of Building adds this gem itself; the window does not let it be replaced.")
+				T.Fail("gem: Path of Building adds this gem itself; the window does not let it be replaced. Rank for a new slot instead.")
 			end
 			replaces = group.gemList[slot].nameSpec
 		end
 		local stat = rankStat(tab, args.stat)
+		-- As the search box filters what is typed
+		local search = (args.search or ""):gsub(SEARCH_CHARACTERS, "")
+		local skillSetId = tab.activeSkillSetId
 		return T.Defer(function(resolve)
 			local revision = build.outputRevision
 			local saved = saveGroupGems(group)
 			local selector = new("GemSelectControl"):GemSelectControl(nil, { 0, 0, 0, 0 }, tab, slot, function() end)
 			-- The selector works on the group the Skills tab shows and the stat it sorts by: they are
-			-- set for each of its turns only, so the window stays as it was.
+			-- set for each of its turns only, and the group's gems are put back at the end of every
+			-- turn, so between frames the window and the build are as they were.
 			local function asSelector(fn)
 				local shown, field = tab.displayGroup, tab.sortGemsByDPSField
 				tab.displayGroup, tab.sortGemsByDPSField = group, stat.type
 				local ok, err = pcall(fn)
 				tab.displayGroup, tab.sortGemsByDPSField = shown, field
+				restoreGroupGems(group, saved)
 				if not ok then
-					restoreGroupGems(group, saved)
 					error(err, 0)
 				end
 			end
 			local candidates = { }
 			asSelector(function()
 				selector:UpdateSortCache()
-				selector:BuildList(args.search or "")
+				selector:BuildList(search)
 				local listed = { }
 				for _, gemId in ipairs(selector.list) do
 					listed[gemId] = true
@@ -1213,8 +1231,10 @@ T.Tool {
 				selector:DPSBuilder()
 			end)
 			return function()
-				if build.outputRevision ~= revision then
-					restoreGroupGems(group, saved)
+				-- Another build opened (the build object is reused), the set or group changed, or a
+				-- change waiting for the next frame's calculation: the numbers would not hold.
+				if main.mode ~= "BUILD" or build.skillsTab ~= tab or tab.activeSkillSetId ~= skillSetId
+					or not isValueInArray(tab.socketGroupList, group) or build.buildFlag or build.outputRevision ~= revision then
 					T.Fail("The build changed while the ranking ran; run it again.")
 				end
 				asSelector(function()
@@ -1226,7 +1246,6 @@ T.Tool {
 				if coroutine.status(builder) ~= "dead" then
 					return
 				end
-				restoreGroupGems(group, saved)
 				T.Settle(resolve, function()
 					local sortCache = selector.sortCache
 					local base = sortCache.baseDPS
@@ -1236,21 +1255,28 @@ T.Tool {
 						local value = sortCache.dps[gemId]
 						t_insert(gems, {
 							name = gemData.name,
-							support = gemData.grantedEffect.support and true or nil,
+							canSupport = sortCache.canSupport[gemId] or nil,
 							value = value,
 							change = value - base,
 							percent = base ~= 0 and m_floor((value - base) / base * 10000 + 0.5) / 100 or nil,
 						})
 					end
+					-- The selector's order: supports that apply first, then by value, then by name
 					t_sort(gems, function(a, b)
+						if (a.canSupport or false) ~= (b.canSupport or false) then
+							return a.canSupport or false
+						end
 						return a.value > b.value or (a.value == b.value and a.name < b.name)
 					end)
 					local page, paging = T.Page(gems, args, 25)
+					local minion = stat.type ~= "FullDPS" and build.calcsTab.mainOutput.Minion ~= nil
 					return {
 						group = groupIndex,
 						groupLabel = group.displayLabel,
 						replaces = replaces,
 						stat = { label = stat.label, field = stat.type, current = base },
+						note = minion and "The build has a minion: as the gem selector does, the values are the minion's Combined DPS." or nil,
+						search = search ~= "" and search or nil,
 						gems = page,
 						page = paging,
 					}

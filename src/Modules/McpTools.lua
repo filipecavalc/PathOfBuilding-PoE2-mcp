@@ -465,11 +465,11 @@ function Registry:StartDeferred(def, deferred, complete)
 	end
 	self.pendingByResolver[resolver] = entry
 	t_insert(self.pending, entry)
-	local started, work = pcall(deferred.mcpDeferred, resolver)
+	local started, workOrError = pcall(deferred.mcpDeferred, resolver)
 	if not started then
-		entry.resolve(nil, failureMessage(work))
-	elseif type(work) == "function" then
-		entry.work = work
+		entry.resolve(nil, failureMessage(workOrError))
+	elseif type(workOrError) == "function" then
+		entry.work = workOrError
 	end
 end
 

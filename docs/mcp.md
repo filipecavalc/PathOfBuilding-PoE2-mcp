@@ -126,7 +126,8 @@ in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers; `server/disc
 
 **Frames.** Everything runs on the main thread between frames, on the objects the UI uses. SimpleGraphic skips `OnFrame`
 for an unfocused window unless a coroutine is yielded, so while the server runs it keeps one yielded and `McpServer:Poll`
-waits in `socket.select` (at most 90 ms) while nobody uses the window. Changes to Path of Building's own files are
+waits in `socket.select` (at most 90 ms) while nobody uses the window. A deferred tool call (a download, a support ranking) can do some work every frame until it answers; the
+window does not wait idle while one is pending. Changes to Path of Building's own files are
 kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, `buildMode:ProcessBuildFlag` and
 `buildMode:HasUnsavedChanges` in `Build.lua`, and each Configuration option control's `eligible` in `ConfigTab.lua`
 (whether the build shows the option, whatever the search box and *Show All* say).
