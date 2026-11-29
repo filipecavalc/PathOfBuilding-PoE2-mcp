@@ -76,6 +76,7 @@ local INSTRUCTIONS = t_concat({
 	"Changes made here show in the window and mark the build as unsaved; the server never saves on its own.",
 	"Never discard the user's unsaved work unless they agreed.",
 	"For the Configuration tab (enemy, buffs, conditions, configuration sets, custom modifiers), read it with config_get first and give config_set the var names it lists.",
+	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
 

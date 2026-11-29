@@ -67,6 +67,25 @@ requests, so you can see what a client did.
 | `config_get` | Configuration options that differ from their default, a search, or every option; whether the window shows each one for this build; configuration sets and custom modifier groups |
 | `config_set` | Change Configuration options, by var or label, or put them back to their default; wrong values are rejected one by one, with the reason. Switch, create, copy, rename and delete configuration sets. Add, edit, enable or disable, rename and delete custom modifier groups, with the lines Path of Building does not recognise |
 
+The Skills tools work on the active skill set, through the Skills tab's own controls (the group list, the group's and
+each gem slot's controls, the side bar's main skill lists, the set selector and the Manage dialog), so every change shows
+in the window and marks the build unsaved. Group, gem and skill set changes can be undone with Ctrl+Z in the Skills tab, as
+changes made by hand; the main skill, as in the side bar, has no undo.
+
+- Gem names go through the gem selector's own search (exact names, and abbreviations), among the gems it offers; an
+  ambiguous or unknown name is refused with close names.
+- What the window does not allow is refused: deleting a group Path of Building adds itself (from an item, a passive or the
+  default attack) or changing its first gem, the weapon sets of a group that follows its weapon. Where Path of Building puts
+  a group in other weapon sets than asked (a skill that reserves Spirit goes in both), the result says so.
+- Limits Path of Building only warns about (more than 5 supports in a group, lineage supports, more skill groups than
+  allowed) are allowed, as in the window, and listed in the result.
+- The set action and every group and gem change are checked before any is made. The main skill choices follow each other
+  (each list depends on the ones above it), so they are made one by one and put back if one is not offered. In a call that
+  also changes skill sets or groups, only the main group can be chosen, by its position.
+- `skills_rank_supports` calculates the build once per candidate (100 to 300 of them), a few per frame, so the window keeps
+  responding; it takes a few seconds. If the build changes meanwhile, it stops and says to run it again. It leaves the
+  build as it was.
+
 The Configuration tools work on the active configuration set, through the tab's own controls, so every change shows in the
 tab and marks the build unsaved. Option and custom modifier changes can be undone with Ctrl+Z in that tab, as changes made
 by hand; as in the window, its undo does not bring back a deleted configuration set.
@@ -88,7 +107,7 @@ Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are
 them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
-characters at a time, and `config_get` lists every option 50 at a time (up to 200).
+characters at a time, `config_get` lists every option 50 at a time (up to 200), and `skills_rank_supports` its candidates 25 at a time.
 
 ## Running from the repository
 

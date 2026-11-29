@@ -1155,7 +1155,8 @@ T.Tool {
 		.. "the selector's: supports that apply first, then by value. 'stat' is one of the selector's sort choices (Full DPS, "
 		.. "Combined DPS, Hit DPS, Average Hit, DoT DPS, Bleed DPS, Ignite DPS, Poison DPS, Effective Hit Pool; default the one "
 		.. "the Skills tab has selected); in a build with a minion, every choice but Full DPS ranks by the minion's Combined DPS, "
-		.. "as the selector does. 'search' narrows the candidates as the selector's search box does (part of a name, or tags "
+		.. "as the selector does; the values are the build's, so for a group that is not the main skill (nor counted in Full "
+		.. "DPS) they only show its effects on the build, and the result's 'note' says so. 'search' narrows the candidates as the selector's search box does (part of a name, or tags "
 		.. "such as ':fire' or ':-aura'). The calculation runs a few candidates per frame, so the window keeps responding: about "
 		.. "0.3 to 2 seconds of calculation for 100 to 300 candidates, longer in the window. If the build changes meanwhile (in "
 		.. "the window or through this server), the ranking stops and says to run it again. The build is left as it was. The "
@@ -1269,13 +1270,24 @@ T.Tool {
 						return a.value > b.value or (a.value == b.value and a.name < b.name)
 					end)
 					local page, paging = T.Page(gems, args, 25)
-					local minion = stat.type ~= "FullDPS" and build.calcsTab.mainOutput.Minion ~= nil
+					local notes = { }
+					-- As the selector does, the values are the build's: those of the main skill, or of the groups
+					-- counted in Full DPS.
+					local counted = groupIndex == build.mainSocketGroup or (stat.type == "FullDPS" and group.includeInFullDPS)
+					if not counted then
+						t_insert(notes, s_format("This group is not the main skill%s, so a gem in it changes the values only "
+							.. "through its effects on the build; make the group the main skill (skills_set mainSkill.group) to "
+							.. "rank for its own damage.", stat.type == "FullDPS" and " nor counted in Full DPS" or ""))
+					end
+					if stat.type ~= "FullDPS" and build.calcsTab.mainOutput.Minion ~= nil then
+						t_insert(notes, "The build has a minion: as the gem selector does, the values are the minion's Combined DPS.")
+					end
 					return {
 						group = groupIndex,
 						groupLabel = group.displayLabel,
 						replaces = replaces,
 						stat = { label = stat.label, field = stat.type, current = base },
-						note = minion and "The build has a minion: as the gem selector does, the values are the minion's Combined DPS." or nil,
+						note = notes[1] and t_concat(notes, " ") or nil,
 						search = search ~= "" and search or nil,
 						gems = page,
 						page = paging,
