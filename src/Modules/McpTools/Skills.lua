@@ -41,28 +41,31 @@ local function gemsInUse(group)
 	return used
 end
 
--- Why a gem PoB does not use does nothing, in the words of the group's tooltip ("Inactive Gems").
+-- The skill a gem grants: the gem's, or the one an item or passive grants without a gem.
+local function grantedEffectOf(gem)
+	return gem.gemData and gem.gemData.grantedEffect or gem.grantedEffect
+end
+
+-- Why the group's tooltip lists a gem among its "Inactive Gems", as SkillsTab:AddSocketGroupTooltip
+-- words it, or nil where the tooltip gives no reason.
 local function inactiveReason(group, gem)
-	local grantedEffect = gem.gemData and gem.gemData.grantedEffect or gem.grantedEffect
+	local grantedEffect = grantedEffectOf(gem)
 	local effect = gem.displayEffect or gem
 	if not grantedEffect then
 		return "Unsupported"
 	elseif not gem.enabled then
 		return "Disabled"
-	elseif not group.enabled then
-		return "Group disabled"
-	elseif grantedEffect.support then
+	elseif group.enabled and grantedEffect.support then
 		if effect.superseded then
 			return "Superseded"
 		elseif (not effect.isSupporting or not next(effect.isSupporting)) and #group.displaySkillList > 0 then
 			return "Cannot apply to any of the active skills"
 		end
 	end
-	return "Inactive"
 end
 
 local function describeGem(group, gem, index, used)
-	local grantedEffect = gem.gemData and gem.gemData.grantedEffect or gem.grantedEffect
+	local grantedEffect = grantedEffectOf(gem)
 	local described = {
 		index = index,
 		name = (gem.grantedEffect and gem.grantedEffect.name) or (gem.gemData and gem.gemData.name) or gem.nameSpec,
@@ -73,25 +76,27 @@ local function describeGem(group, gem, index, used)
 		support = grantedEffect and grantedEffect.support and true or nil,
 		error = gem.errMsg,
 	}
-	if group.displaySkillList and not used[gem] then
-		described.inactive = inactiveReason(group, gem)
+	-- The tooltip of an explode group lists only its sources
+	if group.displaySkillList and not group.explodeSources and not used[gem] then
+		described.inactive = true
+		described.inactiveReason = inactiveReason(group, gem)
 	end
 	return described
 end
 
--- Where a group Path of Building adds itself comes from (an item, a passive, the default attack),
--- or nil for a group the user made.
+-- Where a group Path of Building adds itself comes from: an item, a passive or the default attack.
+-- nil for a group the user made.
 local function grantedBy(group)
 	if not group.source then
 		return nil
 	elseif group.sourceItem then
-		return "item: " .. group.sourceItem.name
+		return { kind = "item", name = group.sourceItem.name }
 	elseif group.sourceNode then
-		return "passive tree: " .. group.sourceNode.dn
+		return { kind = "passive", name = group.sourceNode.dn }
 	elseif group.source == "Default Attack" then
-		return "Default Attack"
+		return { kind = "default attack" }
 	end
-	return tostring(group.source)
+	return { kind = "other", name = tostring(group.source) }
 end
 
 local function describeGroup(build, group, index)
@@ -107,12 +112,15 @@ local function describeGroup(build, group, index)
 	for gemIndex, gem in ipairs(group.gemList) do
 		t_insert(gems, describeGem(group, gem, gemIndex, used))
 	end
+	local isMain = build.mainSocketGroup == index
 	return {
 		index = index,
 		label = group.displayLabel,
 		enabled = group.enabled and true or false,
 		includeInFullDPS = group.includeInFullDPS and true or false,
-		main = build.mainSocketGroup == index or nil,
+		main = isMain or nil,
+		-- The main group counts even when disabled; the group list says "Forced Active".
+		forcedActive = (isMain and not group.enabled) or nil,
 		grantedBy = grantedBy(group),
 		weaponSets = T.Array(weaponSets),
 		-- The weapon sets of a group from a weapon's slot follow that slot; Spirit skills that
@@ -182,15 +190,15 @@ local function mainSkill(build)
 	-- What every frame does before drawing the side bar
 	build:RefreshSkillSelectControls(controls, build.mainSocketGroup, "")
 	local groupList = controls.mainSocketGroup
-	local main = { group = groupList.selIndex, groupLabel = entryLabel(groupList.list[groupList.selIndex]) }
+	local selected = { group = groupList.selIndex, groupLabel = entryLabel(groupList.list[groupList.selIndex]) }
 	local choices = { }
 	for _, shown in ipairs(MAIN_SKILL_CONTROLS) do
 		local control = controls[shown.control]
 		if control.shown == true then
 			if shown.number then
-				main[shown.field] = tonumber(control.buf)
+				selected[shown.field] = tonumber(control.buf)
 			else
-				main[shown.field] = entryLabel(control.list[control.selIndex])
+				selected[shown.field] = entryLabel(control.list[control.selIndex])
 				if #control.list > 1 then
 					local labels = { }
 					for _, entry in ipairs(control.list) do
@@ -201,40 +209,18 @@ local function mainSkill(build)
 			end
 		end
 	end
-	main.choices = T.Object(choices)
-	return main
+	selected.choices = T.Object(choices)
+	return selected
 end
 
 -- The group a client names in the active skill set: by position, or by the label the group list
--- shows (ignoring case and colour codes). Fails saying which to give.
+-- shows. Fails saying which to give.
 local function findGroup(tab, ref)
-	local groups = tab.socketGroupList
-	if type(ref) == "number" then
-		if groups[ref] then
-			return ref
-		end
-	else
-		local wanted = StripEscapes(ref):lower():match("^%s*(.-)%s*$")
-		local found = { }
-		for index, group in ipairs(groups) do
-			if StripEscapes(group.displayLabel or ""):lower() == wanted then
-				t_insert(found, tostring(index))
-			end
-		end
-		if #found == 1 then
-			return tonumber(found[1])
-		elseif found[1] then
-			T.Fail("Several skill groups are labelled '%s' (positions %s); give the position of the one meant.", ref, table.concat(found, ", "))
-		end
+	local entries = { }
+	for index, group in ipairs(tab.socketGroupList) do
+		t_insert(entries, { key = index, label = group.displayLabel or "" })
 	end
-	local names = { }
-	for index, group in ipairs(groups) do
-		t_insert(names, string.format("%d '%s'", index, StripEscapes(group.displayLabel or "")))
-	end
-	if not names[1] then
-		T.Fail("The active skill set has no skill groups.")
-	end
-	T.Fail("No skill group is '%s'. The groups are: %s.", tostring(ref), table.concat(names, ", "))
+	return T.FindEntry(entries, ref, "skill group", "position")
 end
 
 -- Measured on 8 real builds: the result is 2.5 to 8.4 KB (the largest, 18 groups with 64 gems), and
@@ -245,10 +231,11 @@ T.Tool {
 	description = "Reads the Skills tab of the open build, in the active skill set: every skill group in order (position, the "
 		.. "label the group list shows, enabled, included in Full DPS, weapon sets 1 and 2, whether Path of Building adds it itself "
 		.. "from an item, a passive or the default attack, and whether it is the main skill) with its gems (name, level, quality, "
-		.. "enabled, count, support, Path of Building's error for a name it cannot place, and why a gem does nothing: "
-		.. "'inactive'). Also the skill sets, the main skill as the side bar shows it (with the choices of each list that "
+		.. "enabled, count, support, Path of Building's error for a name it cannot place, and 'inactive' for a gem that "
+		.. "does nothing, with the reason the group's tooltip gives, if any). Also the skill sets, the main skill as the side bar shows it (with the choices of each list that "
 		.. "offers more than one), and the limits Path of Building only warns about (more than 5 supports in a group, lineage "
-		.. "supports, more skill groups than allowed). 'details' adds one group's tooltip text.",
+		.. "supports, more skill groups than allowed; a support superseded by another of its family or a better version shows "
+		.. "on the gem, as 'inactive' with that reason). 'details' adds one group's tooltip text.",
 	readOnly = true,
 	idempotent = true,
 	input = {
@@ -256,6 +243,9 @@ T.Tool {
 	},
 	run = function(args)
 		local build = T.Build()
+		-- A change not yet calculated (a group just pasted or deleted) would leave the groups and the
+		-- side bar out of step until the next frame.
+		build:ProcessBuildFlag()
 		local tab = build.skillsTab
 		local details
 		if args.details ~= nil then

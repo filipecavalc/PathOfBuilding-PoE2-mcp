@@ -78,11 +78,50 @@ describe("MCP skills tools", function()
 			assert.are.same({ 1, 2 }, group.weaponSets)
 			assert.are.same({ index = 1, name = "Fireball", level = 20, quality = 0, enabled = true, count = 1 }, group.gems[1])
 			assert.are.same({ index = 2, name = "Magnified Area I", level = 1, quality = 0, enabled = true, count = 1, support = true }, group.gems[2])
-			assert.are.equals("Disabled", group.gems[3].inactive)
+			assert.is_true(group.gems[3].inactive)
+			assert.are.equals("Disabled", group.gems[3].inactiveReason)
 			assert.is_false(group.gems[3].enabled)
 			-- A name PoB cannot place: its own message
 			assert.is_truthy(group.gems[4].error:find("Ambiguous gem name 'Magnified Area'", 1, true))
-			assert.are.equals("Unsupported", group.gems[4].inactive)
+			assert.are.equals("Unsupported", group.gems[4].inactiveReason)
+		end)
+
+		it("says why a support does nothing as the group's tooltip does, and nothing where the tooltip gives no reason", function()
+			paste("Fireball 20/0  1\nMagnified Area I 1/0  1\nMagnified Area II 1/0  1")
+			local gems = ok("skills_get").groups[1].gems
+			assert.is_true(gems[2].inactive)
+			assert.are.equals("Superseded", gems[2].inactiveReason)
+			assert.is_nil(gems[3].inactive)
+			-- In a disabled group that is not the main one, the tooltip lists the gems without a reason
+			paste("Spark 20/0  1\nMagnified Area I 1/0  1")
+			build.skillsTab.controls.groupEnabled.changeFunc(false)
+			build.buildFlag = true
+			runCallback("OnFrame")
+			local spark = ok("skills_get").groups[2]
+			assert.is_false(spark.enabled)
+			assert.is_true(spark.gems[2].inactive)
+			assert.is_nil(spark.gems[2].inactiveReason)
+		end)
+
+		it("says when the main group counts although it is disabled, as the group list does", function()
+			paste("Fireball 20/0  1")
+			build.skillsTab.controls.groupEnabled.changeFunc(false)
+			build.buildFlag = true
+			runCallback("OnFrame")
+			local group = ok("skills_get").groups[1]
+			assert.is_false(group.enabled)
+			assert.is_true(group.forcedActive)
+		end)
+
+		it("answers right after a change the next frame has not calculated yet", function()
+			paste("Fireball 20/0  1")
+			paste("Spark 20/0  1")
+			build.mainSocketGroup = 2
+			build.skillsTab.socketGroupList[2] = nil
+			build.buildFlag = true
+			local result = ok("skills_get")
+			assert.are.equals(1, #result.groups)
+			assert.are.equals("Fireball", result.mainSkill.groupLabel)
 		end)
 
 		it("says which groups Path of Building adds itself, and which weapon sets each group is in", function()
@@ -102,11 +141,23 @@ describe("MCP skills tools", function()
 					spark = group
 				end
 			end
-			assert.is_truthy(granted.grantedBy:find("Razor Quarterstaff", 1, true), granted.grantedBy)
+			assert.are.equals("item", granted.grantedBy.kind)
+			assert.is_truthy(granted.grantedBy.name:find("Razor Quarterstaff", 1, true), granted.grantedBy.name)
 			assert.is_true(granted.weaponSetsLocked)
 			assert.are.same({ 1 }, spark.weaponSets)
 			assert.is_nil(spark.grantedBy)
 			assert.is_nil(spark.weaponSetsLocked)
+		end)
+
+		it("says which group is the default attack of a weapon", function()
+			local bow = new("Item"):Item("New Item\nCrude Bow")
+			build.itemsTab:AddItem(bow, true)
+			build.itemsTab.slots["Weapon 1"]:SetSelItemId(bow.id)
+			build.buildFlag = true
+			runCallback("OnFrame")
+			local group = ok("skills_get").groups[1]
+			assert.are.same({ kind = "default attack" }, group.grantedBy)
+			assert.is_true(group.weaponSetsLocked)
 		end)
 
 		it("reports the limits Path of Building only warns about", function()
@@ -118,6 +169,15 @@ describe("MCP skills tools", function()
 			local warnings = ok("skills_get").warnings
 			assert.are.same({ "Fireball" }, warnings.tooManySupports)
 			assert.are.same({ allowed = 9, groups = 11 }, warnings.tooManyGroups)
+		end)
+
+		it("reports lineage supports past the limit", function()
+			paste("Fireball 20/0  1\nAhn's Citadel 1/0  1")
+			paste("Spark 20/0  1\nAhn's Citadel 1/0  1")
+			local lineage = ok("skills_get").warnings.tooManyLineageSupports
+			assert.are.equals(1, #lineage)
+			assert.are.equals(1, lineage[1].allowed)
+			assert.is_truthy(lineage[1].gem:find("Ahn's Citadel", 1, true), lineage[1].gem)
 		end)
 
 		it("reads the main skill as the side bar shows it, with the choices each list offers", function()

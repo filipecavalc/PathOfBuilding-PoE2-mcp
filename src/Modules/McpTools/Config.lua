@@ -404,33 +404,11 @@ end
 -- The configuration set a client names, by id or by title (ignoring case, colour codes and spaces
 -- at either end), or fail saying which to give.
 local function findSet(tab, target)
-	if type(target) == "number" then
-		if tab.configSets[target] then
-			return target
-		end
-	else
-		local wanted = plain(target):lower()
-		local found = { }
-		for _, id in ipairs(tab.configSetOrderList) do
-			if plain(titleOf(tab, id)):lower() == wanted then
-				t_insert(found, id)
-			end
-		end
-		if #found == 1 then
-			return found[1]
-		elseif found[1] then
-			local ids = { }
-			for _, id in ipairs(found) do
-				t_insert(ids, tostring(id))
-			end
-			T.Fail("Several configuration sets are called '%s' (ids %s); give the id of the one meant.", target, t_concat(ids, ", "))
-		end
+	local entries = { }
+	for _, id in ipairs(tab.configSetOrderList) do
+		t_insert(entries, { key = id, label = titleOf(tab, id) })
 	end
-	local sets = { }
-	for _, set in ipairs(configSets(tab)) do
-		t_insert(sets, s_format("%d '%s'", set.id, set.title))
-	end
-	T.Fail("No configuration set is '%s'. The sets are: %s.", tostring(target), t_concat(sets, ", "))
+	return T.FindEntry(entries, target, "configuration set", "id")
 end
 
 -- The set a request names, or the active one when it names none and that is allowed.
@@ -548,29 +526,11 @@ local function findGroup(groups, ref, where)
 	if ref == nil then
 		T.Fail("%s: say which group ('group': its position or title).", where)
 	end
-	if type(ref) == "number" then
-		if groups[ref] then
-			return ref
-		end
-	else
-		local wanted = plain(ref):lower()
-		local found = { }
-		for index, group in ipairs(groups) do
-			if plain(group.title):lower() == wanted then
-				t_insert(found, tostring(index))
-			end
-		end
-		if #found == 1 then
-			return tonumber(found[1])
-		elseif found[1] then
-			T.Fail("%s: several groups are called '%s' (positions %s); give the position of the one meant.", where, ref, t_concat(found, ", "))
-		end
-	end
-	local names = { }
+	local entries = { }
 	for index, group in ipairs(groups) do
-		t_insert(names, s_format("%d '%s'", index, group.title))
+		t_insert(entries, { key = index, label = group.title })
 	end
-	T.Fail("%s: no custom modifier group is '%s'. The groups are: %s.", where, tostring(ref), t_concat(names, ", "))
+	return T.FindEntry(entries, ref, "custom modifier group", "position", where .. ": ")
 end
 
 -- Text as a group's text box takes it: no control characters but tabs and line breaks. Also says

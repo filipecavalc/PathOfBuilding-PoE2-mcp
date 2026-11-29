@@ -200,6 +200,44 @@ function Registry:Helpers()
 	end
 	--- The text Path of Building writes into a tooltip, as lines: fill(tooltip) writes it.
 	T.TooltipLines = tooltipLines
+
+	--- The entry a client names: by its number (a position or an id) or by its label, ignoring
+	--- case, colour codes and spaces at either end. Fails saying which to give.
+	--- entries: list of { key = number, label = string }; what: "skill group";
+	--- keyName: "position" or "id"; prefix: put before a failure message (optional).
+	function T.FindEntry(entries, ref, what, keyName, prefix)
+		prefix = prefix or ""
+		local function plain(text)
+			return StripEscapes(tostring(text)):lower():match("^%s*(.-)%s*$")
+		end
+		if type(ref) == "number" then
+			for _, entry in ipairs(entries) do
+				if entry.key == ref then
+					return entry.key
+				end
+			end
+		elseif ref ~= nil then
+			local found = { }
+			for _, entry in ipairs(entries) do
+				if plain(entry.label) == plain(ref) then
+					t_insert(found, entry.key)
+				end
+			end
+			if #found == 1 then
+				return found[1]
+			elseif found[1] then
+				T.Fail("%sSeveral %ss are called '%s' (%ss %s); give the %s of the one meant.", prefix, what, ref, keyName, t_concat(found, ", "), keyName)
+			end
+		end
+		if not entries[1] then
+			T.Fail("%sThere are no %ss.", prefix, what)
+		end
+		local names = { }
+		for _, entry in ipairs(entries) do
+			t_insert(names, s_format("%d '%s'", entry.key, StripEscapes(tostring(entry.label))))
+		end
+		T.Fail("%sNo %s is '%s'. The %ss are: %s.", prefix, what, tostring(ref), what, t_concat(names, ", "))
+	end
 	T.DIALOG_OPEN = DIALOG_OPEN
 
 	--- Register a tool.
