@@ -179,11 +179,6 @@ local MAIN_SKILL_CONTROLS = {
 	{ field = "minionSkillStatSet", control = "mainSkillMinionSkillStatSet" },
 }
 
--- Text to compare names by: without colour codes, case or spaces at either end.
-local function plain(text)
-	return StripEscapes(tostring(text)):lower():match("^%s*(.-)%s*$")
-end
-
 -- A dropdown entry as the window shows it (some lists hold plain text).
 local function entryLabel(entry)
 	local label = type(entry) == "table" and entry.label or entry
@@ -758,12 +753,6 @@ local function weaponSetNotes(tab, steps)
 	return notes
 end
 
--- The side bar's main skill choices, in the order it shows them: the group first, then the lists
--- below it, each of which depends on the choices above.
-local MAIN_SKILL_FIELDS = { { field = "group", control = "mainSocketGroup" } }
-for _, shown in ipairs(MAIN_SKILL_CONTROLS) do
-	t_insert(MAIN_SKILL_FIELDS, shown)
-end
 
 -- What the side bar's choices write on the main skill's gem.
 local MAIN_SKILL_GEM_KEYS = { "statSet", "skillPart", "skillStageCount", "skillMineCount", "skillMinion", "skillMinionCalcs",
@@ -801,17 +790,17 @@ local function restoreMainSkill(build, saved)
 	build.modFlag = saved.modFlag
 end
 
--- The entry of a side bar list a client names: by position, or by the label shown.
+-- The entry of a side bar list a client names: by position, or by the label shown. A list's
+-- placeholder (such as "<No spectres in build>") is not a choice.
 local function findChoice(control, ref, field)
-	local labels = { }
+	local entries = { }
 	for index, entry in ipairs(control.list) do
 		local label = entryLabel(entry)
-		t_insert(labels, label)
-		if index == ref or (type(ref) == "string" and plain(label) == plain(ref)) then
-			return index
+		if not (type(entry) == "string" and label:match("^<.*>$")) then
+			t_insert(entries, { key = index, label = label })
 		end
 	end
-	T.Fail("The side bar offers no %s '%s'. It offers: %s.", field, tostring(ref), t_concat(labels, ", "))
+	return T.FindEntry(entries, ref, field .. " choice", "position", "mainSkill." .. field .. ": ")
 end
 
 -- Make the main skill choices as picks in the side bar do, top to bottom; each list is refreshed as
@@ -821,15 +810,30 @@ local function setMainSkill(build, fields, groupIndex)
 	local controls = build.controls
 	local saved = saveMainSkill(build)
 	local changed = false
+	-- A pick in a list, as the side bar's dropdown does it
+	local function pick(control, index)
+		if control.selIndex ~= index then
+			control.selIndex = index
+			control.selFunc(index, control.list[index])
+			changed = true
+		end
+	end
+	local function refresh()
+		build:ProcessBuildFlag()
+		build:RefreshSkillSelectControls(controls, build.mainSocketGroup, "")
+	end
 	local ok, err = pcall(function()
-		for _, shown in ipairs(MAIN_SKILL_FIELDS) do
-			local value = shown.field == "group" and groupIndex or fields[shown.field]
+		if groupIndex then
+			refresh()
+			pick(controls.mainSocketGroup, groupIndex)
+		end
+		for _, shown in ipairs(MAIN_SKILL_CONTROLS) do
+			local value = fields[shown.field]
 			if value ~= nil then
-				build:ProcessBuildFlag()
-				build:RefreshSkillSelectControls(controls, build.mainSocketGroup, "")
+				refresh()
 				local control = controls[shown.control]
-				if shown.field ~= "group" and control.shown ~= true then
-					T.Fail("The side bar does not show %s for this skill.", shown.field)
+				if control.shown ~= true then
+					T.Fail("mainSkill.%s: the side bar does not show it for this skill.", shown.field)
 				end
 				if shown.number then
 					if tonumber(control.buf) ~= value then
@@ -837,12 +841,11 @@ local function setMainSkill(build, fields, groupIndex)
 						changed = true
 					end
 				else
-					local index = shown.field == "group" and value or findChoice(control, value, shown.field)
-					if control.selIndex ~= index then
-						control.selIndex = index
-						control.selFunc(index, control.list[index])
-						changed = true
+					local index = findChoice(control, value, shown.field)
+					if control.enabled == false and index ~= control.selIndex then
+						T.Fail("mainSkill.%s: the side bar does not let it change.", shown.field)
 					end
+					pick(control, index)
 				end
 			end
 		end
@@ -885,14 +888,14 @@ T.Tool {
 		.. "own search, which also takes abbreviations, among the gems it offers; an ambiguous or unknown name is refused with "
 		.. "close names. What the window does not allow is refused too: deleting or changing the first gem of a group Path of "
 		.. "Building adds itself (from an item, a passive or the default attack), weapon sets of a group that follows its "
-		.. "weapon. Every change is checked first: one wrong change refuses the whole call before anything changes. Where Path "
+		.. "weapon. Every group and gem change is checked first: one wrong change refuses the whole call before anything changes. Where Path "
 		.. "of Building puts a group in other weapon sets than asked (a skill that reserves Spirit goes in both; a set whose "
 		.. "weapons cannot use the skill is left out) the result's 'note' says so. Limits Path of Building only warns about "
 		.. "(5 supports, lineage supports, skill groups) are allowed and listed in 'warnings'. 'mainSkill' picks the main skill "
 		.. "as the side bar's lists do (group, active skill, stat set, part, stages, mines, minion, minion skill and its stat "
 		.. "set; each by position or the label shown, as skills_get lists the choices), after the group changes; a choice the "
-		.. "side bar does not offer refuses it, and the earlier main skill choices are put back. In a call that changes groups, "
-		.. "only the main group can be chosen. The result is the Skills tab as skills_get reads it, with the side bar stats "
+		.. "side bar does not offer (or two with the same label) refuses it, and the earlier main skill choices are put back. In a "
+		.. "call that changes groups, only the main group can be chosen, by its position. The result is the Skills tab as skills_get reads it, with the side bar stats "
 		.. "that moved.",
 	destructive = true,
 	modifies = true,
@@ -907,20 +910,24 @@ T.Tool {
 		build:ProcessBuildFlag()
 		local tab = build.skillsTab
 		local requests = args.groups or { }
-		local main = args.mainSkill
-		if not requests[1] and not main then
+		local mainRequest = args.mainSkill
+		if not requests[1] and not mainRequest then
 			T.Fail("Give the changes to make ('groups' or 'mainSkill'); skills_get lists the groups and the main skill's choices.")
 		end
-		if requests[1] and main then
-			for key in pairs(main) do
+		if requests[1] and mainRequest then
+			for key in pairs(mainRequest) do
 				if key ~= "group" then
 					T.Fail("In a call that changes groups, only the main group can be chosen ('mainSkill.group'): the side bar's other "
 						.. "lists follow the changed groups. Choose '%s' in a second call.", key)
 				end
 			end
+			-- The side bar names a group by the label the calculation gives it, which a changed group only gets then
+			if type(mainRequest.group) == "string" then
+				T.Fail("In a call that changes groups, give the main group by its position ('mainSkill.group').")
+			end
 		end
-		local steps, plannedGroupList = planGroupChanges(tab, requests)
-		local mainGroup = main and main.group ~= nil and findPlanned(plannedGroupList, main.group, "skill group", "label", "mainSkill") or nil
+		local steps, groupsAfter = planGroupChanges(tab, requests)
+		local mainGroup = mainRequest and mainRequest.group ~= nil and findPlanned(groupsAfter, mainRequest.group, "skill group", "label", "mainSkill") or nil
 		for _, step in ipairs(steps) do
 			if step.request.action ~= "add" then
 				selectGroup(tab, step.index)
@@ -930,7 +937,7 @@ T.Tool {
 			end
 			step.group = tab.displayGroup
 		end
-		if main and setMainSkill(build, main, mainGroup) then
+		if mainRequest and setMainSkill(build, mainRequest, mainGroup) then
 			ctx:Changed()
 		end
 		build:ProcessBuildFlag()

@@ -413,49 +413,69 @@ describe("MCP skills tools", function()
 			return { mainSkill = McpProtocol.Object(fields) }
 		end
 
+		-- Make a group the main one as the side bar's group list does, and let a frame pass.
+		local function makeMain(index)
+			build.controls.mainSocketGroup.selFunc(index)
+			build.buildFlag = true
+			runCallback("OnFrame")
+		end
+
 		before_each(function()
 			paste("Fireball 20/0  1")
 			paste("Skeletal Sniper 20/0  1")
 		end)
 
-		it("picks from the side bar's lists, as a pick there does", function()
-			local choices = ok("skills_get").mainSkill.choices
-			ok("skills_set", mainSkill({ statSet = choices.statSet[2] }))
-			assert.are.equals(2, build.controls.statSet.selIndex)
-			assert.is_true(build:HasUnsavedChanges())
+		it("picks the main group as the side bar's group list does", function()
 			local result = ok("skills_set", mainSkill({ group = "skeletal sniper" }))
 			assert.are.equals(2, build.mainSocketGroup)
 			assert.are.equals(2, result.mainSkill.group)
+			assert.is_true(build:HasUnsavedChanges())
+		end)
+
+		it("picks the stat set and the active skill as their lists do", function()
+			local choices = ok("skills_get").mainSkill.choices
+			ok("skills_set", mainSkill({ statSet = choices.statSet[2] }))
+			assert.are.equals(2, build.controls.statSet.selIndex)
+			paste("Arc 20/0  1\nSpark 20/0  1")
+			ok("skills_set", mainSkill({ group = 3, activeSkill = "Spark" }))
+			assert.are.equals(2, build.skillsTab.socketGroupList[3].mainActiveSkill)
 		end)
 
 		it("takes a choice that only appears after an earlier one in the same call", function()
-			local skills = { }
-			paste("Arc 20/0  1")
-			build.mainSocketGroup = 2
-			build.buildFlag = true
-			runCallback("OnFrame")
-			skills = ok("skills_get").mainSkill.choices.minionSkill
-			build.mainSocketGroup = 1
-			build.buildFlag = true
-			runCallback("OnFrame")
-			local result = ok("skills_set", mainSkill({ group = 2, minionSkill = skills[2] }))
+			makeMain(2)
+			local minionSkills = ok("skills_get").mainSkill.choices.minionSkill
+			makeMain(1)
+			local result = ok("skills_set", mainSkill({ group = 2, minionSkill = minionSkills[2] }))
 			assert.are.equals(2, build.mainSocketGroup)
-			assert.are.equals(skills[2], result.mainSkill.minionSkill)
+			assert.are.equals(minionSkills[2], result.mainSkill.minionSkill)
 		end)
 
 		it("refuses a choice the side bar does not offer, listing what it does, and changes nothing", function()
 			markSaved()
 			local message = fails("skills_set", mainSkill({ group = 2, statSet = "Nope" }))
-			assert.is_truthy(message:find("Nope", 1, true), message)
+			assert.is_truthy(message:find("'Nope'", 1, true), message)
+			assert.is_truthy(message:find("Minion Info", 1, true), message)
 			assert.are.equals(1, build.mainSocketGroup)
 			assert.is_falsy(build:HasUnsavedChanges())
-			assert.is_truthy(fails("skills_set", mainSkill({ part = "Anything" })):find("does not show", 1, true))
+			assert.is_truthy(fails("skills_set", mainSkill({ stages = 3 })):find("does not show", 1, true))
 		end)
 
-		it("picks the main group among groups changed in the same call, and only the group", function()
-			ok("skills_set", { groups = { McpProtocol.Object({ action = "add", label = "Bossing", gems = { McpProtocol.Object({ name = "Spark" }) } }) },
-				mainSkill = McpProtocol.Object({ group = "Bossing" }) })
+		it("never picks a list's placeholder, such as a spectre list without spectres", function()
+			paste("Spectre 20/0  1")
+			makeMain(3)
+			local message = fails("skills_set", mainSkill({ minion = "<No spectres in build>" }))
+			assert.is_truthy(message:find("There are no minion choices", 1, true), message)
+			-- A minion the list offers is fine
+			makeMain(2)
+			ok("skills_set", mainSkill({ minion = "Skeletal Sniper" }))
+		end)
+
+		it("picks the main group by position among groups changed in the same call, and only the group", function()
+			ok("skills_set", { groups = { McpProtocol.Object({ action = "add", gems = { McpProtocol.Object({ name = "Spark" }) } }) },
+				mainSkill = McpProtocol.Object({ group = 3 }) })
 			assert.are.equals(3, build.mainSocketGroup)
+			assert.is_truthy(fails("skills_set", { groups = { McpProtocol.Object({ action = "edit", group = 1, label = "Renamed" }) },
+				mainSkill = McpProtocol.Object({ group = "Renamed" }) }):find("by its position", 1, true))
 			local message = fails("skills_set", { groups = { McpProtocol.Object({ action = "edit", group = 1, label = "Renamed" }) },
 				mainSkill = McpProtocol.Object({ statSet = "Projectile" }) })
 			assert.is_truthy(message:find("second call", 1, true), message)
