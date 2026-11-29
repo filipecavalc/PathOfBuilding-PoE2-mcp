@@ -8,6 +8,7 @@ local T = ...
 local t_insert = table.insert
 local t_concat = table.concat
 local t_remove = table.remove
+local m_min = math.min
 local s_format = string.format
 
 -- The build's other items come in pages of this many (at most OTHER_ITEMS_MAX).
@@ -254,9 +255,15 @@ end
 -- size limit (53 KB), hence the page of 25. A build whose every slot held an item that large would
 -- come near the limit; the client then pages with a smaller limit. An item's text can be much longer
 -- than the rest: Path of Building writes every variant of a unique, 62.5 KB for Megalomaniac, the
--- longest in its database; the limit leaves room for that text with the rest. items_set takes item
+-- longest in its database; the limit leaves room for that text with the rest. Its variant dropdowns,
+-- with every choice, are the largest too: 45.3 KB (then Grip of Kulemak, 15.6 KB). Asking for both at
+-- once for that item goes past the limit, and the client asks for them one at a time. items_set takes item
 -- texts up to this long; an advanced copy of a unique from the game (Ctrl+Alt+C) measured 663 bytes.
 local ITEM_TEXT_LONGEST = 64 * 1024
+
+-- An item's variant dropdowns as the editor shows them; set below, with the editor's helpers.
+local describeVariants
+
 T.Tool {
 	name = "items_get",
 	title = "Read the Items tab",
@@ -270,12 +277,15 @@ T.Tool {
 		.. "('charmNotCounted'), the character's rune slots when the build can tattoo runes, and the item sets. An item in a "
 		.. "slot the window hides (a third ring without the extra ring slot, a jewel in a passive tree socket not allocated or "
 		.. "in a socket its item no longer has) is marked 'hidden': Path of Building leaves it out. The build's other items "
-		.. "come in pages, each with where else it is used (another item set, another passive tree). 'text' adds one item's text.",
+		.. "come in pages, each with where else it is used (another item set, another passive tree). 'text' adds one item's text, "
+		.. "'variants' one item's variant dropdowns.",
 	readOnly = true,
 	idempotent = true,
 	maxBytes = T.DEFAULT_MAX_BYTES + ITEM_TEXT_LONGEST,
 	input = {
 		text = { type = { "integer", "string" }, description = "An item, by id or name: also give its text, as copying it from the item list does." },
+		variants = { type = { "integer", "string" }, description = "An item, by id or name: also give its variant dropdowns as the editor shows "
+			.. "them (position, kind, the choice made and the choices), for items_set's 'edit'." },
 		limit = T.PageArgs(OTHER_ITEMS_PAGE, OTHER_ITEMS_MAX).limit,
 		offset = T.PageArgs(OTHER_ITEMS_PAGE, OTHER_ITEMS_MAX).offset,
 	},
@@ -290,6 +300,9 @@ T.Tool {
 		end
 		local result = itemsState(build, args)
 		result.text = text
+		if args.variants ~= nil then
+			result.variants = describeVariants(build.itemsTab, (findItem(build.itemsTab.items, build.itemsTab.itemOrderList, args.variants)))
+		end
 		return result
 	end,
 }
@@ -478,6 +491,19 @@ local function sameList(a, b)
 	return true
 end
 
+-- What copying the anoint and runes changed on an item, from its augments before.
+local function augmentsCopied(before, item)
+	local after = augments(item)
+	local copied = { }
+	if not sameList(before.anoint, after.anoint) then
+		copied.anoint = T.Array(after.anoint)
+	end
+	if not sameList(before.runes, after.runes) then
+		copied.runes = T.Array(after.runes)
+	end
+	return next(copied) and copied or nil
+end
+
 -- Make a new item as pasting it does (CreateDisplayItemFromRaw): the anoint and runes of the item in
 -- the slot copied (from the slot given, as the trade window does, or the one Path of Building picks by
 -- the item's type, as Ctrl+V does), unless copy is false; quality normalised. Returns what was copied.
@@ -488,15 +514,7 @@ local function prepareNewItem(tab, item, slotName, copy)
 	end
 	item:NormaliseQuality()
 	item:BuildModList()
-	local after = augments(item)
-	local copied = { }
-	if not sameList(before.anoint, after.anoint) then
-		copied.anoint = T.Array(after.anoint)
-	end
-	if not sameList(before.runes, after.runes) then
-		copied.runes = T.Array(after.runes)
-	end
-	return next(copied) and copied or nil
+	return augmentsCopied(before, item)
 end
 
 -- What the window does after an item change: the slots' lists refreshed, an undo state, a calculation.
@@ -585,6 +603,190 @@ local function closeNames(names, wanted)
 	return close
 end
 
+-- The editor's variant dropdowns, in the order the window shows them.
+local VARIANT_CONTROLS = { "displayItemVersion", "displayItemBaseVariant", "displayItemVariant", "displayItemAltVariant",
+	"displayItemAltVariant2", "displayItemAltVariant3", "displayItemAltVariant4", "displayItemAltVariant5" }
+local VARIANT_KINDS = { displayItemVersion = "version", displayItemBaseVariant = "base" }
+
+-- What a dropdown shows for one of its entries.
+local function entryLabel(entry)
+	return type(entry) == "table" and (entry.label or entry.name) or tostring(entry)
+end
+
+-- The variant dropdowns the editor shows for the item open in it.
+local function variantDropdowns(tab)
+	local dropdowns = { }
+	for _, name in ipairs(VARIANT_CONTROLS) do
+		local control = tab.controls[name]
+		if control:IsShown() then
+			t_insert(dropdowns, { control = control, kind = VARIANT_KINDS[name] or "variant" })
+		end
+	end
+	return dropdowns
+end
+
+-- Run fn(copy) with a copy of an item open in the editor, as a double click in the item list opens
+-- it, and put back the item the user had open, whatever fn does.
+local function withItemInEditor(tab, item, id, fn)
+	local saved = tab.displayItem
+	local copy = new("Item"):Item(item:BuildRaw())
+	copy.id = id
+	tab:SetDisplayItem(copy)
+	local done, result = pcall(fn, copy)
+	tab:SetDisplayItem(saved)
+	if not done then
+		error(result, 0)
+	end
+	return result
+end
+
+-- The names a dropdown lists: labelOf(entry), by default what the dropdown shows.
+local function dropdownLabels(control, labelOf)
+	local labels = { }
+	for _, entry in ipairs(control.list) do
+		t_insert(labels, (labelOf or entryLabel)(entry))
+	end
+	return labels
+end
+
+-- A rune dropdown shows a rune's mod line; runes go by their name here, as items_get lists them.
+local function runeName(entry)
+	return entry.name
+end
+
+-- The index of the entry a dropdown lists under a name, or fail saying what it offers: every name when
+-- 'all' (a socket's runes), else close names or the first ones (variants can number hundreds).
+-- owner: what offers the list, for the message ("the editor", "Helmet Rune #1").
+local function findInDropdown(control, wanted, what, where, options)
+	local labels = dropdownLabels(control, options.labelOf)
+	for index, label in ipairs(labels) do
+		if plainName(label) == plainName(wanted) then
+			return index
+		end
+	end
+	local shown, heading = labels, "It offers"
+	if not options.all then
+		shown, heading = closeNames(labels, wanted), "Close names"
+		if not shown[1] then
+			heading = "It offers"
+			for i = 1, m_min(#labels, 20) do
+				shown[i] = labels[i]
+			end
+		end
+	end
+	T.Fail("%s: %s offers no %s '%s'. %s: %s%s.", where, options.owner or "the editor", what, wanted, heading, t_concat(shown, ", "),
+		#labels > #shown and s_format(" (%d in all)", #labels) or "")
+end
+
+-- Choose an entry in a dropdown as a click does (DropDownControl:SetSel): nothing happens when it is
+-- already the one chosen. Returns whether the choice changed.
+local function choose(control, index)
+	if control.selIndex == index then
+		return false
+	end
+	control.selIndex = index
+	control.selFunc(index, control.list[index])
+	return true
+end
+
+-- Edit the item open in the editor with its controls, as the window's editor does; fail on anything the
+-- editor does not offer for it.
+local function editInEditor(tab, request, where)
+	local controls = tab.controls
+	local function offered(control, what)
+		if not control:IsShown() then
+			T.Fail("%s: the editor offers no %s for '%s'.", where, what, tab.displayItem.name)
+		end
+	end
+	for n, variant in ipairs(request.variants or { }) do
+		local variantWhere = s_format("%s variants[%d]", where, n - 1)
+		local dropdowns = variantDropdowns(tab)
+		if not dropdowns[1] then
+			T.Fail("%s: the editor shows no variant dropdown for '%s'.", variantWhere, tab.displayItem.name)
+		end
+		local dropdown = dropdowns[variant.dropdown]
+		if not dropdown then
+			T.Fail("%s: the editor shows %d variant dropdown%s for '%s'.", variantWhere, #dropdowns, #dropdowns == 1 and "" or "s", tab.displayItem.name)
+		elseif not dropdown.control:IsEnabled() then
+			T.Fail("%s: that dropdown offers no other choice now.", variantWhere)
+		end
+		choose(dropdown.control, findInDropdown(dropdown.control, variant.choice, "variant", variantWhere, { }))
+	end
+	if request.runeSockets then
+		offered(controls.displayItemSocketRuneEdit, "rune sockets")
+		controls.displayItemSocketRuneEdit:SetText(request.runeSockets, true)
+	end
+	for n, rune in ipairs(request.runes or { }) do
+		local control = controls["displayItemRune" .. n]
+		if not control:IsShown() then
+			local count = tab.displayItem.itemSocketCount
+			T.Fail("%s: '%s' has %d rune socket%s; give one rune per socket ('runeSockets' adds sockets).", where, tab.displayItem.name,
+				count, count == 1 and "" or "s")
+		end
+		choose(control, findInDropdown(control, rune, "rune", s_format("%s runes[%d]", where, n - 1), { labelOf = runeName, all = true }))
+	end
+	if request.jewelSockets then
+		offered(controls.displayItemSocketJewelEdit, "jewel sockets")
+		controls.displayItemSocketJewelEdit:SetText(request.jewelSockets, true)
+	end
+	if request.quality then
+		offered(controls.displayItemQualityEdit, "quality")
+		controls.displayItemQualityEdit:SetText(request.quality, true)
+	end
+	if request.catalyst then
+		offered(controls.displayItemCatalyst, "catalyst")
+		local wanted = plainName(request.catalyst) == "none" and "Catalyst" or request.catalyst
+		choose(controls.displayItemCatalyst, findInDropdown(controls.displayItemCatalyst, wanted, "catalyst", where, { all = true }))
+	end
+	if request.catalystQuality then
+		offered(controls.displayItemCatalystQualityEdit, "catalyst quality")
+		controls.displayItemCatalystQualityEdit:SetText(request.catalystQuality, true)
+	end
+end
+
+-- Replace the item open in the editor with a whole new text, as the "Edit..." dialog's Save does
+-- (CreateDisplayItemFromRaw, keeping the id). The anoint and runes come from the slots as slotsFrom
+-- holds them: the tab, or the plan's stand-in for it. Returns what was copied.
+local function replaceInEditor(tab, request, where, slotsFrom)
+	local id = tab.displayItem.id
+	local item = itemFromText(request.text, where)
+	local before = augments(item)
+	if request.copyAugments ~= false then
+		tab.CopyAnointsAndAugments(slotsFrom, item, main.migrateAugments, false)
+	end
+	tab:SetDisplayItem(item)
+	item.id = id
+	return augmentsCopied(before, item)
+end
+
+-- Make an edit in the editor: a whole new text, or the editor's controls. Returns what was copied.
+local function runEdit(tab, request, where, slotsFrom)
+	if request.text then
+		return replaceInEditor(tab, request, where, slotsFrom)
+	end
+	editInEditor(tab, request, where)
+end
+
+-- The variant dropdowns of an item, as the editor shows them, with their choices.
+describeVariants = function(tab, item)
+	return withItemInEditor(tab, item, item.id, function()
+		local dropdowns = { }
+		for n, dropdown in ipairs(variantDropdowns(tab)) do
+			local control = dropdown.control
+			local choices = dropdownLabels(control)
+			t_insert(dropdowns, { dropdown = n, kind = dropdown.kind, choice = choices[control.selIndex], choices = T.Array(choices) })
+		end
+		return { id = item.id, name = item.name, dropdowns = T.Array(dropdowns) }
+	end)
+end
+
+-- What an edit changes with the editor's controls, in the order editInEditor makes the changes.
+local EDIT_CONTROLS = { "variants", "runeSockets", "runes", "jewelSockets", "quality", "catalyst", "catalystQuality" }
+local EDIT_FIELDS = { item = true, text = true, copyAugments = true }
+for _, key in ipairs(EDIT_CONTROLS) do
+	EDIT_FIELDS[key] = true
+end
+
 -- How items_set changes the Items tab. plan checks a request against the plan and changes the plan;
 -- apply makes the change with the window's own paths and returns whether anything changed and what
 -- the result says about it.
@@ -627,13 +829,14 @@ local ITEM_ACTIONS = {
 				-- An item an earlier change adds has its id only once it is added
 				item, id = findItem(plan.items, plan.order, request.item, where .. ": ")
 			end
-			step.item = item
+			step.item, step.id = item, id
 			step.slot = planSlot(tab, plan, item, request.slot, where)
 			plan.set[step.slot.slotName].selItemId = id
 			plan.itemsChanged = true
 		end,
 		apply = function(tab, step)
-			local item, slot = step.item, step.slot
+			local slot = step.slot
+			local item = step.new and step.item or tab.items[step.id]
 			local report = { action = "equip", slot = slot.slotName }
 			local replaced = tab.items[slot.selItemId]
 			if step.new then
@@ -676,8 +879,8 @@ local ITEM_ACTIONS = {
 		fields = { item = true },
 		required = { "item" },
 		plan = function(tab, plan, step, where)
-			local item, id = findItem(plan.items, plan.order, step.request.item, where .. ": ")
-			step.item = item
+			local _, id = findItem(plan.items, plan.order, step.request.item, where .. ": ")
+			step.id = id
 			plan.items[id] = nil
 			t_remove(plan.order, isValueInArray(plan.order, id))
 			for _, slotState in pairs(plan.set) do
@@ -688,7 +891,7 @@ local ITEM_ACTIONS = {
 			plan.itemsChanged = true
 		end,
 		apply = function(tab, step)
-			local item = step.item
+			local item = tab.items[step.id]
 			local report = { action = "delete", id = item.id, name = item.name, wasIn = whereUsed(tab.build, item) }
 			local sockets = allocatedSockets(tab.build, item)
 			-- As the item list's Delete, answering its confirmation when the item is in use
@@ -728,6 +931,79 @@ local ITEM_ACTIONS = {
 			return changed, { action = "activate", slot = slot.slotName, id = item.id, name = item.name, active = step.request.active }
 		end,
 	},
+	edit = {
+		fields = EDIT_FIELDS,
+		required = { "item" },
+		plan = function(tab, plan, step, where)
+			local request = step.request
+			for _, key in ipairs(EDIT_CONTROLS) do
+				if request.text and request[key] ~= nil then
+					T.Fail("%s: a whole new text replaces the item; give '%s' in another change.", where, key)
+				end
+			end
+			if not request.text then
+				if request.copyAugments ~= nil then
+					T.Fail("%s: 'copyAugments' is for a whole new text.", where)
+				end
+				local asked = false
+				for _, key in ipairs(EDIT_CONTROLS) do
+					asked = asked or request[key] ~= nil
+				end
+				if not asked then
+					T.Fail("%s: give what to change (%s) or a whole new text ('text').", where, t_concat(EDIT_CONTROLS, ", "))
+				end
+			end
+			local item, id = findItem(plan.items, plan.order, request.item, where .. ": ")
+			-- The window's Save would then keep the user's copy as it is, undoing this edit
+			if tab.displayItem and tab.displayItem.id == id then
+				T.Fail("%s: the user has '%s' open in the editor; ask them to save or cancel it there first.", where, item.name)
+			end
+			step.id = id
+			-- Checked in the editor itself, on a copy that is put away afterwards; later changes see the edited item
+			local edited = withItemInEditor(tab, item, id, function()
+				runEdit(tab, request, where, plan.tab)
+				return tab.displayItem
+			end)
+			plan.items[id] = edited
+			plan.itemsChanged = true
+			-- Path of Building takes the item out of the slots it no longer fits once saved
+			step.leaves = { }
+			for _, slot in ipairs(tab.orderedSlots) do
+				if plan.set[slot.slotName].selItemId == id and not fits(plan, edited, slot) then
+					plan.set[slot.slotName].selItemId = 0
+					t_insert(step.leaves, slot)
+				end
+			end
+		end,
+		apply = function(tab, step)
+			local item = tab.items[step.id]
+			local report = { action = "edit", id = item.id }
+			local changed = withItemInEditor(tab, item, item.id, function()
+				-- Compared with the item as the editor opened it: reading an item's text back can reorder its lines
+				local opened = tab.displayItem:BuildRaw()
+				report.copied = runEdit(tab, step.request, "", tab)
+				if tab.displayItem:BuildRaw() == opened then
+					return false
+				end
+				-- As the editor's Save: the item changes in every item set that uses it
+				tab:AddDisplayItem()
+				return true
+			end)
+			item = tab.items[step.id]
+			report.name = item.name
+			report.usedIn = whereUsed(tab.build, item)
+			local left = { }
+			for _, slot in ipairs(step.leaves) do
+				if slot.selItemId ~= item.id then
+					t_insert(left, slot.slotName)
+				end
+			end
+			if left[1] then
+				report.note = s_format("Path of Building took it out of %s: it no longer fits there.", t_concat(left, " and "))
+			end
+			return changed, report
+		end,
+	},
 	character_rune = {
 		fields = { slot = true, rune = true },
 		required = { "slot", "rune" },
@@ -749,31 +1025,12 @@ local ITEM_ACTIONS = {
 				T.Fail("%s: whether the window shows the character's rune slots depends on the items, and an earlier change in "
 					.. "this call changes them; choose the rune in a second call.", where)
 			end
-			local names = { }
-			local rune = plainName(step.request.rune)
-			for index, value in ipairs(step.control.list) do
-				t_insert(names, value.name)
-				if value.name:lower() == rune then
-					step.index = index
-				end
-			end
-			if not step.index then
-				local close = closeNames(names, step.request.rune)
-				T.Fail("%s: %s offers no rune '%s'.%s", where, step.slotName, step.request.rune,
-					close[1] and s_format(" Close names: %s.", t_concat(close, ", ")) or s_format(" It offers %d runes, and 'None'.", #names - 1))
-			end
+			step.index = findInDropdown(step.control, step.request.rune, "rune", where, { labelOf = runeName, owner = step.slotName })
 		end,
 		apply = function(tab, step)
-			local control = step.control
-			local value = control.list[step.index]
-			local report = { action = "character_rune", slot = step.slotName, rune = value.name }
-			if control:GetSelValue() == value then
-				return false, report
-			end
+			local report = { action = "character_rune", slot = step.slotName, rune = step.control.list[step.index].name }
 			-- As choosing it in the dropdown
-			control.selIndex = step.index
-			control.selFunc(step.index, value)
-			return true, report
+			return choose(step.control, step.index), report
 		end,
 	},
 }
@@ -821,24 +1078,36 @@ end
 local function windowNotes(tab, plan)
 	local notes = { }
 	for _, slot in ipairs(tab.orderedSlots) do
-		local planned = plan.items[plan.set[slot.slotName].selItemId]
-		if planned and slot.selItemId ~= planned.id then
-			t_insert(notes, s_format("Path of Building took '%s' out of %s: it no longer fits there.", planned.name, slot.slotName))
+		local id = plan.set[slot.slotName].selItemId
+		if id ~= 0 and slot.selItemId ~= id then
+			t_insert(notes, s_format("Path of Building took '%s' out of %s: it no longer fits there.", plan.items[id].name, slot.slotName))
 		end
 	end
 	return notes[1] and T.Array(notes) or nil
 end
 
 local CHANGE_PROPERTIES = {
-	action = { type = "string", enum = { "add", "equip", "unequip", "delete", "activate", "character_rune" }, description = "What to do." },
-	text = { type = "string", maxLength = ITEM_TEXT_LONGEST, description = "add, equip: a new item's text, as copying it in the game (Ctrl+C) or in Path of Building gives it." },
-	item = { type = { "integer", "string" }, description = "equip, delete: a build item, by id (as items_get lists them) or name." },
+	action = { type = "string", enum = { "add", "equip", "unequip", "delete", "edit", "activate", "character_rune" }, description = "What to do." },
+	text = { type = "string", maxLength = ITEM_TEXT_LONGEST, description = "add, equip: a new item's text, as copying it in the game (Ctrl+C) or in "
+		.. "Path of Building gives it. edit: the item's whole new text, which replaces it and keeps its id (no other edit field with it)." },
+	item = { type = { "integer", "string" }, description = "equip, delete, edit: a build item, by id (as items_get lists them) or name." },
+	variants = { type = "array", maxItems = 8, items = { type = "object", additionalProperties = false, required = { "dropdown", "choice" }, properties = {
+			dropdown = { type = "integer", minimum = 1, maximum = 8, description = "The variant dropdown, by its position as items_get's 'variants' lists them." },
+			choice = { type = "string", maxLength = 200, description = "The choice, as the dropdown shows it." },
+		} }, description = "edit: choices in the item's variant dropdowns, one after another (a choice can change the dropdowns after it)." },
+	runeSockets = { type = "integer", minimum = 0, maximum = 6, description = "edit: how many rune sockets, as the editor's 'S' box." },
+	runes = { type = "array", maxItems = 6, items = { type = "string", maxLength = 100 }, description = "edit: the rune, soul core or "
+		.. "other augment in each socket from the first, by name as the socket's dropdown offers it for the item, or 'None'." },
+	jewelSockets = { type = "integer", minimum = 0, maximum = 6, description = "edit: how many jewel sockets, as the editor's 'J' box." },
+	quality = { type = "integer", minimum = 0, maximum = 99, description = "edit: the item's quality." },
+	catalyst = { type = "string", maxLength = 50, description = "edit: the catalyst, as its dropdown shows it ('Flesh (Life)'), or 'None'." },
+	catalystQuality = { type = "integer", minimum = 0, maximum = 99, description = "edit: the catalyst's quality." },
 	slot = { type = "string", maxLength = 100, description = "equip (optional: the first empty slot that takes the item, outside the passive tree), "
 		.. "unequip, activate: the slot, by the window's name ('Ring 3', 'Weapon 1 Swap', 'Flask 1', 'Helmet Jewel Socket 1', 'Jewel 26725'); "
 		.. "the passive tree's sockets also by their label ('Socket #2'). character_rune: the character's rune slot ('Helmet Rune #1')." },
 	active = { type = "boolean", description = "activate: turn the flask or charm on (true) or off, as its check box." },
 	rune = { type = "string", maxLength = 100, description = "character_rune: the rune, by name as the slot's list offers it, or 'None'." },
-	copyAugments = { type = "boolean", description = "add, equip with text: false keeps the text's own anoint and runes. Left out (or "
+	copyAugments = { type = "boolean", description = "add, equip, edit with text: false keeps the text's own anoint and runes. Left out (or "
 		.. "true), as pasting does: the anoint of the item in the slot is copied, and its runes when the user's option to migrate augments "
 		.. "is on; from the slot given, else the one Path of Building picks by the item's type, as Ctrl+V does." },
 }
@@ -848,14 +1117,19 @@ local CHANGE_PROPERTIES = {
 -- the 30 changes' lines, so the default size limit holds.
 T.Tool {
 	name = "items_set",
-	title = "Add, equip, unequip and delete items",
+	title = "Add, equip, edit and delete items",
 	description = "Changes the open build's items in the active item set with the Items tab's own paths, one change after "
 		.. "another ('changes', at most 30): 'add' a new item from its text (as pasting it does, without equipping it); 'equip' a "
 		.. "build item (by id or name) or a new item's text into a slot, or into the first empty slot that takes it outside the "
 		.. "passive tree (as 'Add to build'); 'unequip' a slot; 'delete' a build item, as the item list's Delete (it leaves every "
 		.. "item set and passive tree; the window takes back the sockets a jewel was in in the other passive trees, and 'note' "
 		.. "says so; 'wasIn' says where it was used); 'activate' turns a flask or charm on or off; 'character_rune' chooses the rune in "
-		.. "one of the character's rune slots, among those its list offers, when the window shows them. A new item's text goes through what pasting it does: an unknown "
+		.. "one of the character's rune slots, among those its list offers, when the window shows them; 'edit' changes a build "
+		.. "item with the editor's own controls and saves it as its Save does (the item changes in every item set that uses it; "
+		.. "'usedIn' names them): variants by the dropdowns items_get's 'variants' lists, rune and jewel socket counts, the "
+		.. "runes in its sockets (only those the editor offers for the item), quality, catalyst and its quality, each only "
+		.. "where the editor shows it; or a whole new text, as the Edit dialog's Save, keeping the item's id and slots. The "
+		.. "item the user has open in the editor is put back afterwards. A new item's text goes through what pasting it does: an unknown "
 		.. "base is refused, quality is normalised, and the anoint and runes of the item in the slot are copied ('copyAugments'; "
 		.. "the result's 'copied' says what). Only slots the window shows and lets the item into are used: a slot it hides (Ring 3 "
 		.. "without the extra ring slot, a jewel socket whose passive or item is not there, the other weapon set) or that does "

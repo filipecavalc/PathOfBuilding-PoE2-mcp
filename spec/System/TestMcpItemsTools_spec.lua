@@ -79,15 +79,20 @@ local function equip(text, slotName)
 	return item
 end
 
--- The longest unique in Path of Building's database, with every variant.
-local function megalomaniac()
+-- A unique from Path of Building's database, by name.
+local function uniqueText(name)
 	for _, list in pairs(data.uniques) do
 		for _, raw in ipairs(list) do
-			if raw:match("^Megalomaniac\n") then
+			if raw:sub(1, #name + 1) == name .. "\n" then
 				return raw
 			end
 		end
 	end
+end
+
+-- The longest unique in Path of Building's database, with every variant.
+local function megalomaniac()
+	return uniqueText("Megalomaniac")
 end
 
 -- Clear the unsaved flags, as saving the build does.
@@ -570,6 +575,177 @@ describe("MCP items tools", function()
 			markSaved()
 			ok("items_set", change({ action = "equip", item = ring.id, slot = "Ring 1" }, { action = "unequip", slot = "Ring 2" }))
 			assert.is_false(build.modFlag)
+		end)
+	end)
+
+	describe("items_set edit", function()
+		local function change(...)
+			return { changes = { ... } }
+		end
+
+		it("puts runes and soul cores in an item's sockets with the editor's controls, adding sockets, and Ctrl+Z takes it back", function()
+			local helmet = equip(HELMET, "Helmet")
+			build.itemsTab:ResetUndo()
+			local result = ok("items_set", change({ action = "edit", item = helmet.id, runeSockets = 2, runes = { "Iron Rune", "Soul Core of Tacati" } }))
+			assert.are.same({ action = "edit", id = helmet.id, name = helmet.name, usedIn = { "Helmet" } }, result.changes[1])
+			local described = find(result.equipped, "Helmet")
+			assert.are.equals(2, described.runeSockets)
+			assert.are.same({ "Iron Rune", "Soul Core of Tacati" }, described.runes)
+			build.itemsTab:Undo()
+			assert.are.same({ "Idol of Eeshta" }, find(ok("items_get").equipped, "Helmet").runes)
+		end)
+
+		it("refuses a rune the item's sockets do not take, and what the editor does not offer for the item", function()
+			local helmet = equip(HELMET, "Helmet")
+			local message = fails("items_set", change({ action = "edit", item = helmet.id, runes = { "Topotante's Soul Core of Dampening" } }))
+			assert.is_truthy(message:find("Soul Core of Tacati", 1, true), message)
+			message = fails("items_set", change({ action = "edit", item = helmet.id, runes = { "None", "Iron Rune" } }))
+			assert.is_truthy(message:find("1 rune socket", 1, true), message)
+			local ring = equip("New Item\nIron Ring", "Ring 1")
+			message = fails("items_set", change({ action = "edit", item = ring.id, variants = { { dropdown = 1, choice = "Current" } } }))
+			assert.is_truthy(message:find("no variant", 1, true), message)
+			assert.are.same({ "Idol of Eeshta" }, find(ok("items_get").equipped, "Helmet").runes)
+		end)
+
+		it("changes jewel sockets and quality, checking the changes after them against the edited item", function()
+			local helmet = equip(HELMET, "Helmet")
+			local result = ok("items_set", change(
+				{ action = "edit", item = helmet.id, jewelSockets = 1, quality = 10 },
+				{ action = "equip", text = "Rarity: NORMAL\nEmerald", slot = "Helmet Jewel Socket 1" }))
+			local described = find(result.equipped, "Helmet")
+			assert.are.equals(1, described.jewelSockets)
+			assert.are.equals(10, described.quality)
+			assert.are.equals(result.changes[2].id, find(result.equipped, "Helmet Jewel Socket 1").id)
+		end)
+
+		it("lists a unique's variant dropdowns, and chooses in them as the editor does", function()
+			local anvil = equip(uniqueText("The Anvil"), "Amulet")
+			local variants = ok("items_get", { variants = anvil.id }).variants
+			assert.are.equals(anvil.id, variants.id)
+			assert.are.same({ dropdown = 1, kind = "variant", choice = "Current", choices = { "Pre 0.2.0", "Pre 0.4.0", "Current" } }, variants.dropdowns[1])
+			ok("items_set", change({ action = "edit", item = anvil.id, variants = { { dropdown = 1, choice = "pre 0.2.0" } } }))
+			assert.are.equals("Pre 0.2.0", ok("items_get", { variants = anvil.id }).variants.dropdowns[1].choice)
+			assert.is_truthy(contains(find(ok("items_get").equipped, "Amulet").explicitMods, "20% increased Block chance"))
+			local message = fails("items_set", change({ action = "edit", item = anvil.id, variants = { { dropdown = 1, choice = "Future" } } }))
+			assert.is_truthy(message:find("Pre 0.4.0", 1, true), message)
+		end)
+
+		it("chooses in the dropdowns of a unique with variant groups", function()
+			local splendour = equip(uniqueText("Atziri's Splendour"), "Body Armour")
+			local dropdowns = ok("items_get", { variants = splendour.id }).variants.dropdowns
+			assert.is_true(#dropdowns >= 2)
+			assert.is_true(contains(dropdowns[1].choices, "Gloves"))
+			ok("items_set", change({ action = "edit", item = splendour.id, variants = { { dropdown = 1, choice = "Gloves" } } }))
+			assert.are.equals("Gloves", ok("items_get", { variants = splendour.id }).variants.dropdowns[1].choice)
+			assert.is_truthy(contains(find(ok("items_get").equipped, "Body Armour").explicitMods, "This item gains bonuses from Socketed Soul Cores as though it was also Gloves"))
+		end)
+
+		it("sets a catalyst and its quality where the editor offers one", function()
+			local anvil = equip(uniqueText("The Anvil"), "Amulet")
+			ok("items_set", change({ action = "edit", item = anvil.id, catalyst = "Flesh (Life)", catalystQuality = 10 }))
+			assert.are.equals(1, build.itemsTab.items[anvil.id].catalyst)
+			assert.are.equals(10, build.itemsTab.items[anvil.id].catalystQuality)
+			local helmet = equip(HELMET, "Helmet")
+			assert.is_truthy(fails("items_set", change({ action = "edit", item = helmet.id, catalyst = "Flesh (Life)" })):find("no catalyst", 1, true))
+		end)
+
+		it("replaces an item with a whole new text as the Edit dialog's Save does, keeping its id and slot", function()
+			local helmet = equip(HELMET, "Helmet")
+			local text = "Rarity: RARE\nGrim Visage\nAncestral Tiara\nImplicits: 0\n+20 to maximum Life"
+			local result = ok("items_set", change({ action = "edit", item = helmet.id, text = text, copyAugments = false }))
+			local described = find(result.equipped, "Helmet")
+			assert.are.equals(helmet.id, described.id)
+			assert.are.equals("Grim Visage, Ancestral Tiara", described.name)
+			assert.are.equals(helmet.id, result.changes[1].id)
+			assert.is_truthy(fails("items_set", change({ action = "edit", item = helmet.id, text = text, quality = 5 })):find("text", 1, true))
+		end)
+
+		it("changes the item in every item set that uses it, and names them", function()
+			local helmet = equip(HELMET, "Helmet")
+			build.itemsTab:CopyItemSet(1, "Spare")
+			local result = ok("items_set", change({ action = "edit", item = helmet.id, quality = 5 }))
+			assert.are.same({ "Helmet", "Helmet in item set 'Spare'" }, result.changes[1].usedIn)
+		end)
+
+		it("edits a corrupted item's sockets, runes and quality, as the editor lets it", function()
+			local helmet = equip(HELMET .. "\nCorrupted", "Helmet")
+			assert.is_true(helmet.corrupted)
+			ok("items_set", change({ action = "edit", item = helmet.id, runeSockets = 2, runes = { "Iron Rune", "Iron Rune" }, quality = 5 }))
+			local described = find(ok("items_get").equipped, "Helmet")
+			assert.are.same({ "Iron Rune", "Iron Rune" }, described.runes)
+			assert.are.equals(5, described.quality)
+		end)
+
+		it("takes Ctrl+Z one edit at a time", function()
+			local helmet = equip(HELMET, "Helmet")
+			build.itemsTab:ResetUndo()
+			ok("items_set", change({ action = "edit", item = helmet.id, quality = 5 }, { action = "edit", item = helmet.id, runes = { "Iron Rune" } }))
+			build.itemsTab:Undo()
+			local described = find(ok("items_get").equipped, "Helmet")
+			assert.are.same({ "Idol of Eeshta" }, described.runes)
+			assert.are.equals(5, described.quality)
+			build.itemsTab:Undo()
+			assert.are.equals(20, find(ok("items_get").equipped, "Helmet").quality)
+		end)
+
+		it("copies the slot's runes into a whole new text as pasting does, and says when the new item no longer fits its slot", function()
+			local helmet = equip(HELMET, "Helmet")
+			local result = ok("items_set", change({ action = "edit", item = helmet.id, text = "Rarity: RARE\nGrim Visage\nAncestral Tiara\nSockets: S\nImplicits: 0\n+20 to maximum Life" }))
+			assert.are.same({ runes = { "Idol of Eeshta" } }, result.changes[1].copied)
+			-- The slot left empty is checked as such by the changes after
+			result = ok("items_set", change(
+				{ action = "edit", item = helmet.id, text = "Rarity: NORMAL\nIron Ring" },
+				{ action = "equip", text = HELMET }))
+			assert.are.equals("Path of Building took it out of Helmet: it no longer fits there.", result.changes[1].note)
+			assert.are.equals("Helmet", result.changes[2].slot)
+			assert.is_nil(result.notes)
+		end)
+
+		it("leaves Ring 3 and the character's rune slots to a second call after an edit", function()
+			local amulet = equip("New Item\nCrimson Amulet\nImplicits: 0\n+1 Ring Slot\nCan tattoo Runes onto your body, gaining", "Amulet")
+			local message = fails("items_set", change({ action = "edit", item = amulet.id, text = "New Item\nCrimson Amulet" },
+				{ action = "equip", text = "New Item\nIron Ring", slot = "Ring 3" }))
+			assert.is_truthy(message:find("second call", 1, true), message)
+			message = fails("items_set", change({ action = "edit", item = amulet.id, text = amulet:BuildRaw() },
+				{ action = "character_rune", slot = "Helmet Rune #1", rune = "None" }))
+			assert.is_truthy(message:find("second call", 1, true), message)
+		end)
+
+		it("refuses to edit the item the user has open in the editor", function()
+			local helmet = equip(HELMET, "Helmet")
+			local open = new("Item"):Item(helmet:BuildRaw())
+			open.id = helmet.id
+			build.itemsTab:SetDisplayItem(open)
+			local message = fails("items_set", change({ action = "edit", item = helmet.id, quality = 5 }))
+			assert.is_truthy(message:find("open in the editor", 1, true), message)
+			assert.are.equals(open, build.itemsTab.displayItem)
+		end)
+
+		it("refuses a rune not offered with the whole list the socket offers", function()
+			local helmet = equip(HELMET, "Helmet")
+			local message = fails("items_set", change({ action = "edit", item = helmet.id, runes = { "Nothing at all" } }))
+			assert.is_truthy(message:find("Iron Rune", 1, true), message)
+			assert.is_truthy(message:find("Soul Core of Tacati", 1, true), message)
+			assert.is_nil(message:find("in all", 1, true))
+		end)
+
+		it("puts back the item open in the editor, and leaves the build saved when nothing changes", function()
+			local helmet = equip(HELMET, "Helmet")
+			local open = new("Item"):Item(BELT)
+			build.itemsTab:SetDisplayItem(open)
+			markSaved()
+			ok("items_set", change({ action = "edit", item = helmet.id, quality = 20, runes = { "Idol of Eeshta" } }))
+			assert.is_false(build.modFlag)
+			-- Choosing what a dropdown already shows is no change either
+			local anvil = equip(uniqueText("The Anvil"), "Amulet")
+			markSaved()
+			ok("items_set", change({ action = "edit", item = anvil.id, catalyst = "None", variants = { { dropdown = 1, choice = "Current" } } }))
+			assert.is_false(build.modFlag)
+			assert.are.equals(open, build.itemsTab.displayItem)
+			ok("items_set", change({ action = "edit", item = helmet.id, quality = 5 }))
+			assert.are.equals(open, build.itemsTab.displayItem)
+			fails("items_set", change({ action = "edit", item = helmet.id, runes = { "Nothing" } }))
+			assert.are.equals(open, build.itemsTab.displayItem)
 		end)
 	end)
 end)
