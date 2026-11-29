@@ -6,6 +6,10 @@
 local T = ...
 
 local t_insert = table.insert
+local t_sort = table.sort
+local t_concat = table.concat
+local m_floor = math.floor
+local s_format = string.format
 
 -- The same list the Configuration tab builds its controls from (require caches it).
 local varList = require("Modules.ConfigOptions")
@@ -35,7 +39,7 @@ local function allOptions()
 		if data.section then
 			section, heading = plain(data.section), nil
 		elseif data.var then
-			t_insert(optionIndex, { data = data, section = section, heading = heading, label = optionLabel(data.label or data.var) })
+			t_insert(optionIndex, { index = #optionIndex + 1, data = data, section = section, heading = heading, label = optionLabel(data.label or data.var) })
 		elseif data.label then
 			heading = optionLabel(data.label)
 		end
@@ -139,6 +143,310 @@ local function matches(entry, search)
 	end
 	return false
 end
+
+-- Options by var name.
+local optionsByVar
+local function optionByVar(var)
+	if not optionsByVar then
+		optionsByVar = { }
+		for _, entry in ipairs(allOptions()) do
+			optionsByVar[entry.data.var] = entry
+		end
+	end
+	return optionsByVar[var]
+end
+
+local function brief(entry)
+	return { var = entry.data.var, label = entry.label, heading = entry.heading, section = entry.section }
+end
+
+-- Up to five options whose label, var or heading has the most of the words in a name.
+local function closestOptions(name)
+	local words = { }
+	for word in name:lower():gmatch("%w+") do
+		if #word > 2 then
+			t_insert(words, word)
+		end
+	end
+	local scored = { }
+	for index, entry in ipairs(allOptions()) do
+		local text = (entry.label .. " " .. entry.data.var .. " " .. (entry.heading or "")):lower()
+		local score = 0
+		for _, word in ipairs(words) do
+			if text:find(word, 1, true) then
+				score = score + 1
+			end
+		end
+		if score > 0 then
+			t_insert(scored, { entry = entry, score = score, index = index })
+		end
+	end
+	t_sort(scored, function(a, b)
+		return a.score > b.score or (a.score == b.score and a.index < b.index)
+	end)
+	local closest = { }
+	for i = 1, math.min(5, #scored) do
+		t_insert(closest, brief(scored[i].entry))
+	end
+	return closest
+end
+
+-- The option a name gives: its var, or its label as shown (ignoring case, colour codes and the
+-- trailing colon). Otherwise nil, the reason and the rejection's details.
+local function findOption(name)
+	local entry = optionByVar(name)
+	if entry then
+		return entry
+	end
+	local wanted = optionLabel(name):lower()
+	local found = { }
+	for _, entry in ipairs(allOptions()) do
+		if entry.data.var:lower() == wanted or entry.label:lower() == wanted then
+			t_insert(found, entry)
+		end
+	end
+	if #found == 1 then
+		return found[1]
+	elseif found[1] then
+		local matches = { }
+		for _, entry in ipairs(found) do
+			t_insert(matches, brief(entry))
+		end
+		return nil, "several options have this label; give the var of the one meant", { matches = T.Array(matches) }
+	end
+	return nil, "no option has this var or label; the closest are listed", { closest = T.Array(closestOptions(name)) }
+end
+
+-- A rejection as one line of text, for a failure message.
+local function rejectionText(rejection)
+	local text = s_format("'%s': %s", rejection.option, rejection.reason)
+	local names = { }
+	for _, option in ipairs(rejection.matches or rejection.closest or { }) do
+		t_insert(names, option.heading and s_format("%s (%s)", option.var, option.heading) or option.var)
+	end
+	if rejection.choices then
+		names = rejection.choices
+	end
+	if names[1] then
+		text = text .. " (" .. t_concat(names, ", ") .. ")"
+	end
+	return text
+end
+
+-- The list entry a value names: its label as shown (ignoring case), or its value.
+local function findChoice(data, value)
+	if type(value) == "string" then
+		for index, choice in ipairs(data.list) do
+			if plain(choice.label):lower() == plain(value):lower() then
+				return index
+			end
+		end
+	end
+	for index, choice in ipairs(data.list) do
+		if choice.val == value then
+			return index
+		end
+	end
+end
+
+-- What a number option's box would hold for a value.
+local function numberText(value)
+	return value == m_floor(value) and s_format("%d", value) or tostring(value)
+end
+
+-- The Configuration tab's number boxes take at most this many characters.
+local NUMBER_BOX_LIMIT = 7
+
+-- Why the window would not take a value for an option, or nil when it would. A list's
+-- rejection also gives its choices.
+local function rejectValue(data, value)
+	if data.type == "check" then
+		if type(value) ~= "boolean" then
+			return "needs true or false"
+		end
+	elseif NUMBER_TYPES[data.type] then
+		if type(value) ~= "number" then
+			return "needs a number"
+		end
+		if data.type ~= "float" and value ~= m_floor(value) then
+			return "needs a whole number"
+		end
+		-- The box for these takes no minus sign
+		if (data.type == "count" or data.type == "float") and value < 0 then
+			return "cannot be negative"
+		end
+		local text = numberText(value)
+		if #text > NUMBER_BOX_LIMIT or text:find("e", 1, true) then
+			return s_format("does not fit the box, which takes %d characters", NUMBER_BOX_LIMIT)
+		end
+	elseif data.type == "list" then
+		if not findChoice(data, value) then
+			local choices = { }
+			for _, choice in ipairs(data.list) do
+				t_insert(choices, plain(choice.label))
+			end
+			return "is not one of the choices", { choices = T.Array(choices) }
+		end
+	end
+end
+
+-- What an option's control holds for a value: the checkbox's tick, the box's text or the
+-- list's index.
+local function controlState(data, value)
+	if data.type == "check" then
+		return value
+	elseif NUMBER_TYPES[data.type] then
+		return numberText(value)
+	elseif data.type == "list" then
+		return findChoice(data, value)
+	end
+end
+
+-- What an option's control holds at the tab's default: an empty box lets an automatic value back.
+local function defaultControlState(data)
+	if data.type == "check" then
+		return data.defaultState or false
+	elseif NUMBER_TYPES[data.type] then
+		return data.defaultState and numberText(data.defaultState) or ""
+	elseif data.type == "list" then
+		return data.defaultIndex or 1
+	end
+end
+
+-- Whether an option's control already holds a state, so that setting it would change nothing.
+local function controlHolds(control, data, state)
+	if data.type == "check" then
+		return (control.state or false) == state
+	elseif NUMBER_TYPES[data.type] then
+		return control.buf == state or (state ~= "" and tonumber(control.buf) == tonumber(state))
+	elseif data.type == "list" then
+		return control.selIndex == state
+	end
+end
+
+-- Put a control in a state the way the window does: a click on the checkbox, typing into
+-- the box, or picking from the list.
+local function setControl(control, data, state)
+	if data.type == "check" then
+		control.state = state
+		control.changeFunc(state)
+	elseif NUMBER_TYPES[data.type] then
+		control:SetText(state, true)
+	elseif data.type == "list" then
+		control.selIndex = state
+		control.selFunc(state, data.list[state])
+	end
+end
+
+-- Measured: the result for 100 changed options is about 25 KB, for 200 about 47 KB, near the
+-- size limit, which would only be found once the options had changed.
+local MAX_OPTIONS_PER_CALL = 100
+
+T.Tool {
+	name = "config_set",
+	title = "Change Configuration options",
+	description = "Changes Configuration options of the open build, in the active configuration set, as the controls in the "
+		.. "Configuration tab do, or puts them back to their default ('reset'; a number box is emptied, so a value Path of Building "
+		.. "fills in by itself comes back). Name each option by its var (from config_get) or its label as shown. Values: true or "
+		.. "false for checks; numbers as the box takes them (whole numbers except float options; count and float options cannot "
+		.. "be negative; at most 7 characters); list options by the label shown or by value. Options are applied in the order "
+		.. "the tab lists them. Each value the window would not take is rejected with the reason (and the choices, or the "
+		.. "options a name could mean) while the others still apply; the call fails only when nothing changed. At most 100 "
+		.. "options per call. Options that "
+		.. "already have the value are listed as unchanged and leave the build as it was. The result lists each changed option "
+		.. "as config_get does, with its previous value, and the side bar stats that moved.",
+	destructive = true,
+	modifies = true,
+	input = {
+		options = { type = "object", additionalProperties = { type = { "boolean", "number", "string" } },
+			description = "Options to change: var name (from config_get) to the new value." },
+		reset = { type = "array", items = { type = "string" }, description = "Options to put back to their default." },
+	},
+	run = function(args, ctx)
+		local build = T.Build()
+		local tab = build.configTab
+		local active = tab.configSets[tab.activeConfigSetId]
+		local given = { }
+		for name, value in pairs(args.options or { }) do
+			t_insert(given, { name = name, value = value })
+		end
+		t_sort(given, function(a, b)
+			return a.name < b.name
+		end)
+		for _, name in ipairs(args.reset or { }) do
+			t_insert(given, { name = name, reset = true })
+		end
+		if not given[1] then
+			T.Fail("Give the options to change, or to reset; config_get lists them.")
+		elseif #given > MAX_OPTIONS_PER_CALL then
+			T.Fail("Change at most %d options in one call (%d were given); split them over several calls.", MAX_OPTIONS_PER_CALL, #given)
+		end
+		local requests, rejected, givenAs = { }, { }, { }
+		for _, item in ipairs(given) do
+			local entry, reason, details = findOption(item.name)
+			if entry then
+				if givenAs[entry] then
+					reason, details = s_format("is the same option as '%s'", givenAs[entry]), nil
+				elseif not item.reset then
+					reason, details = rejectValue(entry.data, item.value)
+				end
+			end
+			if reason then
+				local rejection = details or { }
+				rejection.option, rejection.reason = item.name, reason
+				t_insert(rejected, rejection)
+			else
+				givenAs[entry] = item.name
+				local state
+				if item.reset then
+					state = defaultControlState(entry.data)
+				else
+					state = controlState(entry.data, item.value)
+				end
+				t_insert(requests, { entry = entry, state = state })
+			end
+		end
+		-- Top to bottom, as the tab lists them: an option others depend on comes first.
+		t_sort(requests, function(a, b)
+			return a.entry.index < b.entry.index
+		end)
+		local changed, unchanged = { }, { }
+		for _, request in ipairs(requests) do
+			local data = request.entry.data
+			local control = tab.varControls[data.var]
+			if controlHolds(control, data, request.state) then
+				t_insert(unchanged, data.var)
+			else
+				local before = describeOption(tab, active, request.entry)
+				setControl(control, data, request.state)
+				ctx:Changed()
+				t_insert(changed, { entry = request.entry, previous = before.value })
+			end
+		end
+		if not changed[1] and rejected[1] then
+			local lines = { }
+			for _, rejection in ipairs(rejected) do
+				t_insert(lines, rejectionText(rejection))
+			end
+			T.Fail("Nothing was changed. %s", t_concat(lines, "; "))
+		end
+		build:ProcessBuildFlag()
+		local result = { configSet = { id = tab.activeConfigSetId, title = setTitle(active) }, changed = T.Array(), unchanged = T.Array(unchanged), rejected = T.Array(rejected) }
+		local unused = { }
+		for _, change in ipairs(changed) do
+			local option = describeOption(tab, active, change.entry)
+			option.previous = change.previous
+			t_insert(result.changed, option)
+			if option.invalid then
+				t_insert(unused, option.var)
+			end
+		end
+		if unused[1] then
+			result.note = s_format("This build does not use %s: the window shows such an option in red, or hides it.", t_concat(unused, ", "))
+		end
+		return result
+	end,
+}
 
 T.Tool {
 	name = "config_get",
