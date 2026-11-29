@@ -58,6 +58,12 @@ local function pick(var, label)
 	error("no choice " .. label)
 end
 
+-- The label of the entry a list option's dropdown shows.
+local function selectedLabel(var)
+	local control = build.configTab.varControls[var]
+	return control.list[control.selIndex].label
+end
+
 local function byVar(options)
 	local found = { }
 	for _, option in ipairs(options) do
@@ -261,10 +267,13 @@ describe("MCP config tools", function()
 
 		it("types numbers into their box, and picks list entries by the label shown or by value", function()
 			local tab = build.configTab
-			local result = ok("config_set", { options = object({ enemyPhysicalReduction = 20, enemyFireResist = -20, resistancePenalty = "act 2 (-10%)" }) })
+			local result = ok("config_set", { options = object({ enemyPhysicalReduction = 20, enemyFireResist = -20, detonateDeadCorpseLife = 3000,
+				linkedSourceRate = 1.5, resistancePenalty = "act 2 (-10%)" }) })
 			assert.are.equals("20", tab.varControls.enemyPhysicalReduction.buf)
 			assert.are.equals("-20", tab.varControls.enemyFireResist.buf)
-			assert.are.equals("Act 2 (-10%)", tab.varControls.resistancePenalty.list[tab.varControls.resistancePenalty.selIndex].label)
+			assert.are.equals("3000", tab.varControls.detonateDeadCorpseLife.buf)
+			assert.are.equals("1.5", tab.varControls.linkedSourceRate.buf)
+			assert.are.equals("Act 2 (-10%)", selectedLabel("resistancePenalty"))
 			local options = byVar(result.changed)
 			assert.are.equals(20, options.enemyPhysicalReduction.value)
 			assert.are.equals(0, options.enemyPhysicalReduction.previous)
@@ -315,12 +324,12 @@ describe("MCP config tools", function()
 			assert.is_truthy(rejected.enemyArmour.reason:find("7 characters", 1, true))
 			assert.are.equals("Act 1 (0%)", rejected.resistancePenalty.choices[1])
 			assert.are.equals("", tab.varControls.enemyArmour.buf)
-			assert.are.equals("Endgame (-60%)", tab.varControls.resistancePenalty.list[tab.varControls.resistancePenalty.selIndex].label)
+			assert.are.equals("Endgame (-60%)", selectedLabel("resistancePenalty"))
 		end)
 
 		it("fails, changing nothing, when every value is rejected", function()
-			local message = fails("config_set", { options = object({ resistancePenalty = "Act 9", conditionLowLife = 1 }) })
-			assert.is_truthy(message:find("Nothing was changed", 1, true))
+			local message = fails("config_set", { options = object({ resistancePenalty = "Act 9", conditionLowLife = 1, buffOnslaught = false }) })
+			assert.is_truthy(message:find("Nothing was changed. Already so: buffOnslaught.", 1, true))
 			assert.is_truthy(message:find("Act 1 (0%)", 1, true))
 			assert.is_truthy(message:find("true or false", 1, true))
 			assert.is_falsy(build:HasUnsavedChanges())
@@ -330,9 +339,12 @@ describe("MCP config tools", function()
 			ok("config_set", { options = object({ enemyPhysicalReduction = 20 }) })
 			build.modFlag = false
 			build.configTab.modFlag = false
-			local result = ok("config_set", { options = object({ buffOnslaught = false, resistancePenalty = "Endgame (-60%)", enemyPhysicalReduction = 20 }) })
+			-- enemyFireResist's box is empty and shows the automatic 50
+			local result = ok("config_set", { options = object({ buffOnslaught = false, resistancePenalty = "Endgame (-60%)", enemyPhysicalReduction = 20, enemyFireResist = 50 }),
+				reset = { "enemyArmour" } })
 			assert.are.equals(0, #result.changed)
-			assert.are.same({ "resistancePenalty", "buffOnslaught", "enemyPhysicalReduction" }, result.unchanged)
+			assert.are.same({ "resistancePenalty", "buffOnslaught", "enemyPhysicalReduction", "enemyFireResist", "enemyArmour" }, result.unchanged)
+			assert.are.equals("", build.configTab.varControls.enemyFireResist.buf)
 			assert.is_falsy(build:HasUnsavedChanges())
 		end)
 
@@ -341,13 +353,21 @@ describe("MCP config tools", function()
 			assert.are.same({ "resistancePenalty", "buffOnslaught", "enemyFireResist" }, { result.changed[1].var, result.changed[2].var, result.changed[3].var })
 		end)
 
+		it("sets an option together with the option it depends on", function()
+			local alone = byVar(ok("config_set", { options = object({ touchedDebuffsCount = 5 }) }).changed).touchedDebuffsCount
+			assert.is_true(alone.invalid)
+			local options = byVar(ok("config_set", { options = object({ touchedDebuffsCount = 6, embraceMadnessActive = true }) }).changed)
+			assert.is_nil(options.touchedDebuffsCount.invalid)
+			assert.is_true(options.touchedDebuffsCount.shown)
+		end)
+
 		it("puts options back to the default the tab uses, so an automatic value comes back", function()
 			local tab = build.configTab
 			ok("config_set", { options = object({ buffOnslaught = true, enemyFireResist = 40, resistancePenalty = "Act 2 (-10%)", multiplierCurrentManaPercentage = 50 }) })
 			local result = ok("config_set", { reset = { "buffOnslaught", "Enemy Fire Resistance", "resistancePenalty", "multiplierCurrentManaPercentage", "conditionLowLife" } })
 			assert.is_false(tab.varControls.buffOnslaught.state)
 			assert.are.equals("", tab.varControls.enemyFireResist.buf)
-			assert.are.equals("Endgame (-60%)", tab.varControls.resistancePenalty.list[tab.varControls.resistancePenalty.selIndex].label)
+			assert.are.equals("Endgame (-60%)", selectedLabel("resistancePenalty"))
 			assert.are.equals("100", tab.varControls.multiplierCurrentManaPercentage.buf)
 			local fire = byVar(result.changed).enemyFireResist
 			assert.are.equals(50, fire.value)
