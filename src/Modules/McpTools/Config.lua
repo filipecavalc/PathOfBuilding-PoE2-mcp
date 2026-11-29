@@ -421,9 +421,6 @@ local function targetSet(tab, request, verb, activeByDefault)
 	T.Fail("Say which set to %s ('target': its id or title).", verb)
 end
 
--- The Manage dialog's name box takes at most this many bytes.
-local SET_NAME_LIMIT = T.SET_TITLE_LIMIT
-
 -- Check a configuration set request, before anything changes. Returns its plan: the custom modifier
 -- groups of the set it will leave active, and run(), which acts as the set selector and the Manage
 -- dialog do and returns what was done, or nil when nothing changed.
@@ -444,8 +441,8 @@ local function planSetAction(tab, request)
 		if name == nil then
 			-- The title the tab gives a copy
 			name = source .. " (Copy)"
-			if #name > SET_NAME_LIMIT then
-				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, SET_NAME_LIMIT)
+			if #name > T.SET_TITLE_LIMIT then
+				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, T.SET_TITLE_LIMIT)
 			end
 		end
 		T.CheckSetTitle(name)
@@ -730,7 +727,7 @@ T.Tool {
 		.. "with the reason (and the choices, or the options a name could mean) while the others still apply; the call fails "
 		.. "when something was rejected and nothing changed. Options that already have the value, an automatic one "
 		.. "included, are listed as unchanged and leave the build as it was. The result lists each changed option as "
-		.. "config_get does, with its previous value, and the side bar stats that moved.", SET_NAME_LIMIT, MODIFIER_GROUPS_LIMIT,
+		.. "config_get does, with its previous value, and the side bar stats that moved.", T.SET_TITLE_LIMIT, MODIFIER_GROUPS_LIMIT,
 		NUMBER_BOX_LIMIT, MAX_OPTIONS_PER_CALL),
 	destructive = true,
 	modifies = true,

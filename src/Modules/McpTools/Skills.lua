@@ -10,6 +10,7 @@ local t_remove = table.remove
 local t_sort = table.sort
 local t_concat = table.concat
 local m_min = math.min
+local m_max = math.max
 local s_format = string.format
 
 -- What the window calls a skill set without a title.
@@ -367,15 +368,17 @@ local function plannedGem(gemData, generated)
 	}
 end
 
--- A planned copy of the active skill set's groups, so every change is checked, one after another,
--- before anything changes.
-local function plannedGroups(groupList)
+-- A planned copy of a skill set's groups (the active one, or the one a set action makes active), so
+-- every change is checked, one after another, before anything changes. After a set action changes the
+-- active set, the groups Path of Building adds itself are only settled once that set is calculated.
+local function plannedGroups(groupList, activeSetChanges)
 	local groups = { }
 	for _, group in ipairs(groupList) do
 		local planned = {
 			label = group.displayLabel or group.label or "",
 			real = group,
 			generated = group.source ~= nil,
+			unsettled = activeSetChanges and group.source ~= nil,
 			gems = { },
 		}
 		for index, gem in ipairs(group.gemList) do
@@ -712,14 +715,18 @@ groupChangeProperties.gems = { type = "array", maxItems = 12, items = { type = "
 
 -- Check every group and gem change, one after another, against a planned copy of the groups.
 -- Returns the steps to run. Fails, before anything changes, at the first wrong one.
-local function planGroupChanges(tab, requests, groupList)
-	local groups = plannedGroups(groupList)
+local function planGroupChanges(tab, requests, groupList, activeSetChanges)
+	local groups = plannedGroups(groupList, activeSetChanges)
 	local steps = { }
 	for n, request in ipairs(requests) do
 		local where = s_format("groups[%d] (%s)", n - 1, request.action)
 		local step = { request = request, action = GROUP_ACTIONS[request.action] }
 		if request.action ~= "add" then
 			step.index = findPlanned(groups, request.group, "skill group", "label", where)
+			if groups[step.index].unsettled then
+				T.Fail("%s: Path of Building adds this group itself, and settles such groups only once the set the set action "
+					.. "makes active is calculated. Change it in a second call.", where)
+			end
 		end
 		step.action.plan(tab, groups, step, where)
 		t_insert(steps, step)
@@ -885,7 +892,7 @@ local function planSkillSetAction(tab, request)
 	local action = request.action
 	if action == "new" then
 		local name = T.CheckSetTitle(request.name)
-		return { groups = { }, run = function()
+		return { groups = { }, changesActive = true, run = function()
 			service:NewSkillSet(name)
 			return s_format("Created skill set '%s' (id %d); it is now the active set.", name, tab.activeSkillSetId)
 		end }
@@ -901,7 +908,7 @@ local function planSkillSetAction(tab, request)
 			end
 		end
 		T.CheckSetTitle(name)
-		return { groups = tab.skillSets[id].socketGroupList, run = function()
+		return { groups = tab.skillSets[id].socketGroupList, changesActive = true, run = function()
 			service:CopySkillSet(id, name)
 			return s_format("Copied skill set '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeSkillSetId)
 		end }
@@ -928,15 +935,15 @@ local function planSkillSetAction(tab, request)
 		if id == nextActive then
 			local order = copyTable(tab.skillSetOrderList, true)
 			t_remove(order, orderIndex)
-			nextActive = order[math.max(1, orderIndex - 1)]
+			nextActive = order[m_max(1, orderIndex - 1)]
 		end
-		return { groups = tab.skillSets[nextActive].socketGroupList, run = function()
+		return { groups = tab.skillSets[nextActive].socketGroupList, changesActive = nextActive ~= tab.activeSkillSetId, run = function()
 			service:DeleteSkillSet(id, orderIndex)
 			return s_format("Deleted skill set '%s'; '%s' is the active set.", title, skillSetTitle(tab, tab.activeSkillSetId))
 		end }
 	elseif action == "switch" then
 		local id = findSkillSet(tab, request.target, "switch to")
-		return { groups = tab.skillSets[id].socketGroupList, run = function()
+		return { groups = tab.skillSets[id].socketGroupList, changesActive = id ~= tab.activeSkillSetId, run = function()
 			if id == tab.activeSkillSetId then
 				return nil
 			end
@@ -982,12 +989,13 @@ local MAIN_SKILL_INPUT = {
 -- the default size limit holds with the side bar stats that moved.
 T.Tool {
 	name = "skills_set",
-	title = "Change skill groups and gems",
+	title = "Change skill sets, groups, gems and the main skill",
 	description = "Skill sets: 'set' switches the active set, creates one, copies one with its groups (both make the new set "
 		.. "active), renames or deletes one (never the last), as the set selector and the Manage dialog do; name a set by id or "
-		.. "title, and give the id when two share a title. Titles are not blank and at most 100 bytes. The set action runs first, "
+		.. "title, and give the id when two share a title. Titles are not blank and at most " .. T.SET_TITLE_LIMIT .. " bytes. The set action runs first, "
 		.. "so the group and main skill changes apply to the set it leaves active, and it is checked with them before anything "
-		.. "changes. "
+		.. "changes; the groups Path of Building adds itself (from items, passives, the default attack) settle only once a set "
+		.. "made active is calculated, so a call that changes the active set cannot change them or make them the main group. "
 		.. "Groups: changes the skill groups and gems of the open build's active skill set with the Skills tab's own controls, "
 		.. "one change after another ('groups'): add a group (as the New button, with a label, weapon sets and its gems), edit "
 		.. "one (label, Enabled, Include in Full DPS, weapon sets, move to a position as dragging it), delete one (answering the "
@@ -1038,8 +1046,12 @@ T.Tool {
 		-- Everything is checked before anything changes: the set action, then the group changes against
 		-- the groups of the set it leaves active, then the main group.
 		local setPlan = args.set and planSkillSetAction(tab, args.set)
-		local steps, groupsAfter = planGroupChanges(tab, requests, setPlan and setPlan.groups or tab.socketGroupList)
+		local steps, groupsAfter = planGroupChanges(tab, requests, setPlan and setPlan.groups or tab.socketGroupList, setPlan and setPlan.changesActive)
 		local mainGroup = mainRequest and mainRequest.group ~= nil and findPlanned(groupsAfter, mainRequest.group, "skill group", "label", "mainSkill") or nil
+		if mainGroup and groupsAfter[mainGroup].unsettled then
+			T.Fail("mainSkill: Path of Building adds this group itself, and settles such groups only once the set the set action "
+				.. "makes active is calculated. Choose it in a second call.")
+		end
 		local setChange = setPlan and setPlan.run()
 		if setChange then
 			ctx:Changed()
