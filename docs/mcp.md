@@ -62,7 +62,7 @@ requests, so you can see what a client did.
 | `build_stats` | The side bar as shown (Spirit and Deflection included), Path of Building's warnings, raw output values |
 | `build_edit` | Level and level mode, class and ascendancy, notes |
 | `config_get` | Configuration options that differ from their default, a search, or every option; whether the window shows each one for this build; configuration sets and custom modifier groups |
-| `config_set` | Change Configuration options, by var or label, or put them back to their default; wrong values are rejected one by one, with the reason. Switch, create, copy, rename and delete configuration sets |
+| `config_set` | Change Configuration options, by var or label, or put them back to their default; wrong values are rejected one by one, with the reason. Switch, create, copy, rename and delete configuration sets. Add, edit, enable or disable, rename and delete custom modifier groups, with the lines Path of Building does not recognise |
 
 Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
 them could be checked yet.

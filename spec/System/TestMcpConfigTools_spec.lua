@@ -58,6 +58,12 @@ local function pick(var, label)
 	error("no choice " .. label)
 end
 
+-- Clear the unsaved flags, as saving the build does.
+local function markSaved()
+	build.modFlag = false
+	build.configTab.modFlag = false
+end
+
 -- The label of the entry a list option's dropdown shows.
 local function selectedLabel(var)
 	local control = build.configTab.varControls[var]
@@ -433,11 +439,6 @@ describe("MCP config tools", function()
 	end)
 
 	describe("config_set, configuration sets", function()
-		local function markSaved()
-			build.modFlag = false
-			build.configTab.modFlag = false
-		end
-
 		it("switches the active set as the set selector does, by title or id", function()
 			local tab = build.configTab
 			local bossing = tab:NewConfigSet(nil, "Bossing")
@@ -545,6 +546,111 @@ describe("MCP config tools", function()
 			assert.is_truthy(fails("config_set", { set = object({ action = "switch", target = "Nope" }), options = object({ buffOnslaught = true }) }))
 			assert.is_falsy(build.configTab.varControls.buffOnslaught.state)
 			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+	end)
+
+	describe("config_set, custom modifiers", function()
+		local function blocks()
+			return build.configTab.customModsBlockControls
+		end
+
+		it("adds a group as the Add Mod Group button does, and lists the lines Path of Building does not recognise", function()
+			local result = ok("config_set", { modifiers = { object({ action = "add", title = "Bossing", text = "+20 to Strength\nGrants a pony\n\n" }) } })
+			assert.are.equals(2, #blocks())
+			assert.are.equals("Bossing", blocks()[2].controls.titleEdit.buf)
+			assert.are.equals("+20 to Strength\nGrants a pony\n\n", blocks()[2].controls.textEdit.buf)
+			assert.is_true(build:HasUnsavedChanges())
+			local group = result.customModifiers[2]
+			assert.are.same({ index = 2, title = "Bossing", enabled = true, text = "+20 to Strength\nGrants a pony\n\n", unrecognised = { "Grants a pony" } }, group)
+			assert.is_nil(result.customModifiers[1].unrecognised)
+			-- Without a title: the button's own
+			assert.are.equals("Group 3", ok("config_set", { modifiers = { object({ action = "add" }) } }).customModifiers[3].title)
+		end)
+
+		it("appends lines, starting a new line when the text does not end in one, and replaces the text", function()
+			ok("config_set", { modifiers = { object({ action = "append", group = 1, text = "+20 to Strength" }) } })
+			ok("config_set", { modifiers = { object({ action = "append", group = "default", text = "+10 to Dexterity" }) } })
+			assert.are.equals("+20 to Strength\n+10 to Dexterity", blocks()[1].controls.textEdit.buf)
+			blocks()[1].controls.textEdit:SetText("+1 to Intelligence\n", true)
+			ok("config_set", { modifiers = { object({ action = "append", group = 1, text = "+2 to Intelligence" }) } })
+			assert.are.equals("+1 to Intelligence\n+2 to Intelligence", blocks()[1].controls.textEdit.buf)
+			ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = "+5 to Strength" }) } })
+			assert.are.equals("+5 to Strength", build.configTab.configSets[1].customModsList[1].text)
+		end)
+
+		it("disables and enables a group with its checkbox; a disabled group stops counting", function()
+			local strength = build.calcsTab.mainOutput.Str
+			ok("config_set", { modifiers = { object({ action = "append", group = 1, text = "+20 to Strength" }) } })
+			assert.are.equals(strength + 20, build.calcsTab.mainOutput.Str)
+			local result = ok("config_set", { modifiers = { object({ action = "disable", group = 1 }) } })
+			assert.is_false(blocks()[1].controls.enableCheck.state)
+			assert.is_false(result.customModifiers[1].enabled)
+			assert.are.equals(strength, build.calcsTab.mainOutput.Str)
+			ok("config_set", { modifiers = { object({ action = "enable", group = 1 }) } })
+			assert.are.equals(strength + 20, build.calcsTab.mainOutput.Str)
+			markSaved()
+			ok("config_set", { modifiers = { object({ action = "enable", group = 1 }) } })
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("renames and deletes groups by position or title, as their own controls do", function()
+			ok("config_set", { modifiers = { object({ action = "add", title = "Bossing" }), object({ action = "rename", group = 1, title = "Always" }) } })
+			assert.are.equals("Always", blocks()[1].controls.titleEdit.buf)
+			local result = ok("config_set", { modifiers = { object({ action = "delete", group = "always" }) } })
+			assert.are.same({ "Bossing" }, { result.customModifiers[1].title, result.customModifiers[2] })
+			-- Deleting the last group leaves an empty one, as the window does
+			result = ok("config_set", { modifiers = { object({ action = "delete", group = 1 }) } })
+			assert.are.same({ { index = 1, title = "Default", enabled = true, text = "" } }, result.customModifiers)
+		end)
+
+		it("refuses a wrong group before changing anything else in the call", function()
+			local message = fails("config_set", { options = object({ buffOnslaught = true }), set = object({ action = "new", name = "Bossing" }),
+				modifiers = { object({ action = "add", title = "One" }), object({ action = "append", group = "Nope", text = "+1 to Strength" }) } })
+			assert.is_truthy(message:find("modifiers[1]", 1, true), message)
+			assert.is_truthy(message:find("1 'Default', 2 'One'", 1, true), message)
+			assert.is_falsy(build.configTab.varControls.buffOnslaught.state)
+			assert.are.equals(1, #build.configTab.configSetOrderList)
+			assert.are.equals(1, #blocks())
+			assert.is_falsy(build:HasUnsavedChanges())
+			ok("config_set", { modifiers = { object({ action = "add", title = "Same" }), object({ action = "add", title = "Same" }) } })
+			assert.is_truthy(fails("config_set", { modifiers = { object({ action = "disable", group = "same" }) } }):find("positions 2, 3", 1, true))
+			assert.is_truthy(fails("config_set", { modifiers = { object({ action = "append", group = 1 }) } }):find("text", 1, true))
+		end)
+
+		it("changes the groups of the set a set action leaves active", function()
+			local tab = build.configTab
+			local result = ok("config_set", { set = object({ action = "new", name = "Bossing" }), modifiers = { object({ action = "replace", group = 1, text = "+20 to Strength" }) } })
+			assert.are.equals("+20 to Strength", tab.configSets[result.configSet.id].customModsList[1].text)
+			assert.are.equals("", tab.configSets[1].customModsList[1].text)
+			assert.are.equals("+20 to Strength", blocks()[1].controls.textEdit.buf)
+			-- Groups are named as the set the action leaves active has them
+			ok("config_set", { modifiers = { object({ action = "add", title = "Two" }) } })
+			ok("config_set", { set = object({ action = "switch", target = 1 }) })
+			assert.is_falsy(ok("config_set", { set = object({ action = "switch", target = "Bossing" }), modifiers = { object({ action = "disable", group = "Two" }) } })
+				.customModifiers[2].enabled)
+			local message = fails("config_set", { set = object({ action = "new", name = "Mapping" }), modifiers = { object({ action = "disable", group = 2 }) } })
+			assert.is_truthy(message:find("The groups are: 1 'Default'.", 1, true), message)
+			assert.are.equals(2, #tab.configSetOrderList)
+			-- Deleting the active set leaves the one before it active, with its groups
+			assert.is_truthy(fails("config_set", { set = object({ action = "delete", target = "Bossing" }), modifiers = { object({ action = "disable", group = "Two" }) } })
+				:find("no custom modifier group is 'Two'", 1, true))
+			result = ok("config_set", { set = object({ action = "delete", target = "Bossing" }), modifiers = { object({ action = "disable", group = 1 }) } })
+			assert.are.equals(1, result.configSet.id)
+			assert.is_false(tab.configSets[1].customModsList[1].enabled)
+		end)
+
+		it("refuses text past what a set's groups may hold", function()
+			local line = string.rep("x", 2499)
+			ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = line }), object({ action = "add", text = line }) } })
+			assert.is_truthy(fails("config_set", { modifiers = { object({ action = "append", group = 2, text = "+1 to Strength" }) } }):find("at most 5000", 1, true))
+			-- Taking text out is always allowed
+			ok("config_set", { modifiers = { object({ action = "replace", group = 2, text = "+1 to Strength" }) } })
+		end)
+
+		it("removes control characters the text box does not take, and says so", function()
+			local result = ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = "+20 to Strength\r\n+10 to Dexterity\0" }) } })
+			assert.are.equals("+20 to Strength\n+10 to Dexterity", blocks()[1].controls.textEdit.buf)
+			assert.is_truthy(result.note:find("Control characters", 1, true))
 		end)
 	end)
 end)
