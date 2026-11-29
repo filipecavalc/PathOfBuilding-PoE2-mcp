@@ -362,7 +362,12 @@ local function controlKind(data)
 	return CONTROL_KINDS[NUMBER_TYPES[data.type] and "number" or data.type]
 end
 
--- The configuration set a client names, by id or by title (ignoring case), or fail saying which to give.
+local function titleOf(tab, id)
+	return setTitle(tab.configSets[id])
+end
+
+-- The configuration set a client names, by id or by title (ignoring case, colour codes and spaces
+-- at either end), or fail saying which to give.
 local function findSet(tab, target)
 	if type(target) == "number" then
 		if tab.configSets[target] then
@@ -372,7 +377,7 @@ local function findSet(tab, target)
 		local wanted = plain(target):lower()
 		local found = { }
 		for _, id in ipairs(tab.configSetOrderList) do
-			if setTitle(tab.configSets[id]):lower() == wanted then
+			if plain(titleOf(tab, id)):lower() == wanted then
 				t_insert(found, id)
 			end
 		end
@@ -393,6 +398,16 @@ local function findSet(tab, target)
 	T.Fail("No configuration set is '%s'. The sets are: %s.", tostring(target), t_concat(sets, ", "))
 end
 
+-- The set a request names, or the active one when it names none and that is allowed.
+local function targetSet(tab, request, verb, activeByDefault)
+	if request.target ~= nil then
+		return findSet(tab, request.target)
+	elseif activeByDefault then
+		return tab.activeConfigSetId
+	end
+	T.Fail("Say which set to %s ('target': its id or title).", verb)
+end
+
 -- The Manage dialog's name box takes at most this many bytes.
 local SET_NAME_LIMIT = 100
 
@@ -401,65 +416,71 @@ local function checkSetName(name)
 	if type(name) ~= "string" or not name:match("%S") then
 		T.Fail("Give the set a name ('name'); it cannot be blank.")
 	elseif #name > SET_NAME_LIMIT then
-		T.Fail("The name is %d bytes long; the name box takes %d (letters outside A-Z take 2 to 4 bytes each).", #name, SET_NAME_LIMIT)
+		T.Fail("The name is %d bytes long; the name box takes %d (characters outside ASCII take 2 to 4 bytes each). Give a shorter one.", #name, SET_NAME_LIMIT)
 	elseif name:find("%c") then
-		T.Fail("The name cannot contain line breaks, tabs or other control characters.")
+		T.Fail("The name cannot contain line breaks, tabs or other control characters; give it without them.")
 	end
 	return name
 end
 
--- Run a configuration set action as the set selector and the Manage dialog do. Returns what was
+-- Run a configuration set request as the set selector and the Manage dialog do. Returns what was
 -- done, or nil when nothing changed.
-local function runSetAction(tab, action)
+local function runSetAction(tab, request)
 	local service = new("ConfigSetService"):ConfigSetService(tab)
-	if action.action == "new" then
-		service:NewConfigSet(checkSetName(action.name))
-		return s_format("Created '%s' (id %d); it is now the active set.", action.name, tab.activeConfigSetId)
-	elseif action.action == "copy" then
-		local id = action.target ~= nil and findSet(tab, action.target) or tab.activeConfigSetId
-		local source = setTitle(tab.configSets[id])
-		local name = checkSetName(action.name or source .. " (Copy)")
-		service:CopyConfigSet(id, name)
+	if request.action == "new" then
+		service:NewConfigSet(checkSetName(request.name))
+		return s_format("Created '%s' (id %d); it is now the active set.", request.name, tab.activeConfigSetId)
+	elseif request.action == "copy" then
+		local id = targetSet(tab, request, "copy", true)
+		local source = titleOf(tab, id)
+		local name = request.name
+		if name == nil then
+			-- The title the tab gives a copy
+			name = source .. " (Copy)"
+			if #name > SET_NAME_LIMIT then
+				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, SET_NAME_LIMIT)
+			end
+		end
+		service:CopyConfigSet(id, checkSetName(name))
 		return s_format("Copied '%s' to '%s' (id %d); the copy is now the active set.", source, name, tab.activeConfigSetId)
-	elseif action.action == "rename" then
-		local id = action.target ~= nil and findSet(tab, action.target) or tab.activeConfigSetId
-		local old = setTitle(tab.configSets[id])
-		local name = checkSetName(action.name)
+	elseif request.action == "rename" then
+		local id = targetSet(tab, request, "rename", true)
+		local old = titleOf(tab, id)
+		local name = checkSetName(request.name)
 		if tab.configSets[id].title == name then
 			return nil
 		end
 		service:RenameConfigSet(id, name)
 		return s_format("Renamed '%s' to '%s'.", old, name)
-	elseif action.action == "delete" then
-		if action.target == nil then
-			T.Fail("Say which set to delete ('target': its id or title).")
-		end
-		local id = findSet(tab, action.target)
+	elseif request.action == "delete" then
+		local id = targetSet(tab, request, "delete")
+		local title = titleOf(tab, id)
 		if #tab.configSetOrderList == 1 then
-			T.Fail("'%s' is the last configuration set; a build always keeps one.", setTitle(tab.configSets[id]))
+			T.Fail("'%s' is the last configuration set and a build always keeps one; create or copy another set first.", title)
 		end
-		local title = setTitle(tab.configSets[id])
 		local orderIndex
 		for index, setId in ipairs(tab.configSetOrderList) do
 			if setId == id then
 				orderIndex = index
+				break
 			end
 		end
 		service:DeleteConfigSet(id, orderIndex)
-		return s_format("Deleted '%s'; '%s' is the active set.", title, setTitle(tab.configSets[tab.activeConfigSetId]))
-	elseif action.action == "switch" then
-		local id = findSet(tab, action.target)
+		return s_format("Deleted '%s'; '%s' is the active set.", title, titleOf(tab, tab.activeConfigSetId))
+	elseif request.action == "switch" then
+		local id = targetSet(tab, request, "switch to")
 		if id == tab.activeConfigSetId then
 			return nil
 		end
 		tab:SetActiveConfigSet(id)
 		tab:AddUndoState()
-		return s_format("'%s' is now the active set.", setTitle(tab.configSets[id]))
+		return s_format("'%s' is now the active set.", titleOf(tab, id))
 	end
 end
 
 -- Measured: the result for 100 changed options is about 25 KB, for 200 about 47 KB, near the
--- size limit, which would only be found once the options had changed.
+-- size limit, which would only be found once the options had changed. The list of sets adds about
+-- 50 bytes per set (real builds had up to 6).
 local MAX_OPTIONS_PER_CALL = 100
 
 T.Tool {
