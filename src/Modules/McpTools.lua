@@ -171,6 +171,23 @@ function Registry:Load(name, chunk)
 	return true
 end
 
+-- The text Path of Building writes into a tooltip, as lines without colour codes or blank lines.
+-- fill(tooltip) is given a stand-in that takes AddLine and AddSeparator.
+local function tooltipLines(fill)
+	local collector = { lines = { } }
+	function collector:AddLine(_, text)
+		for line in tostring(text):gmatch("[^\n]+") do
+			local clean = line:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if clean ~= "" then
+				t_insert(self.lines, clean)
+			end
+		end
+	end
+	function collector:AddSeparator() end
+	fill(collector)
+	return McpProtocol.Array(collector.lines)
+end
+
 -- The helpers tool files receive as T.
 function Registry:Helpers()
 	local registry = self
@@ -181,6 +198,8 @@ function Registry:Helpers()
 	function T.EncodedSize(value)
 		return #McpProtocol.Encode(value)
 	end
+	--- The text Path of Building writes into a tooltip, as lines: fill(tooltip) writes it.
+	T.TooltipLines = tooltipLines
 	T.DIALOG_OPEN = DIALOG_OPEN
 
 	--- Register a tool.
@@ -288,18 +307,13 @@ end
 
 -- Measure what a change did, as the side bar's comparison tooltip would show it.
 local function statChanges(build, outputBefore)
-	local collector = { lines = { } }
-	function collector:AddLine(_, text)
-		for line in tostring(text):gmatch("[^\n]+") do
-			local clean = line:gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""):gsub("^%s+", ""):gsub("%s+$", "")
-			if clean ~= "" and clean ~= "Changes:" then
-				t_insert(self.lines, clean)
-			end
-		end
+	local lines = tooltipLines(function(tooltip)
+		build:AddStatComparesToTooltip(tooltip, outputBefore, build.calcsTab.mainOutput, "Changes:")
+	end)
+	if lines[1] == "Changes:" then
+		table.remove(lines, 1)
 	end
-	function collector:AddSeparator() end
-	build:AddStatComparesToTooltip(collector, outputBefore, build.calcsTab.mainOutput, "Changes:")
-	return McpProtocol.Array(collector.lines)
+	return lines
 end
 
 --- Run a tool with the shared guards and report through finish(result) or finish(nil, message).
@@ -431,7 +445,7 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build", "Config" }
+local TOOL_FILES = { "Build", "Config", "Skills" }
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()
