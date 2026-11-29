@@ -29,7 +29,8 @@ local M = { }
 -- limit is set from what it returns for real builds.
 M.DEFAULT_MAX_BYTES = 48 * 1024
 
-local DIALOG_OPEN = "A dialog is open in Path of Building; ask the user to finish or close it first, then try again."
+local CHANGES_STAY = " (Changes made before this error stay, and show in Path of Building as unsaved.)"
+local DIALOG_OPEN ="A dialog is open in Path of Building; ask the user to finish or close it first, then try again."
 
 local function failureMessage(err)
 	if type(err) == "table" and err.mcpFailure then
@@ -175,6 +176,10 @@ function Registry:Helpers()
 	local T = { }
 	T.Object = McpProtocol.Object
 	T.Array = McpProtocol.Array
+	--- The size of a value in a result, in bytes as it is sent.
+	function T.EncodedSize(value)
+		return #McpProtocol.Encode(value)
+	end
 	T.DIALOG_OPEN = DIALOG_OPEN
 
 	--- Register a tool.
@@ -328,8 +333,7 @@ function Registry:Call(def, args, finish)
 			build.buildFlag = true
 			build:ProcessBuildFlag()
 			if not ok or result == nil then
-				message = (ok and (message or "the tool returned no result") or failureMessage(result))
-					.. " (Changes made before this error stay, and show in Path of Building as unsaved.)"
+				message = (ok and (message or "the tool returned no result") or failureMessage(result)) .. CHANGES_STAY
 				return finish(nil, message)
 			end
 			if outputBefore and type(result) == "table" and result.statChanges == nil then
@@ -345,7 +349,7 @@ function Registry:Call(def, args, finish)
 		local limit = def.maxBytes or M.DEFAULT_MAX_BYTES
 		if size > limit then
 			return finish(nil, s_format("The result is %d KB, over this tool's %d KB limit. Ask for less: narrow the request, or page with limit and offset where the tool offers them.",
-				m_ceil(size / 1024), m_floor(limit / 1024)))
+				m_ceil(size / 1024), m_floor(limit / 1024)) .. (ctx.changed and CHANGES_STAY or ""))
 		end
 		return finish(result)
 	end

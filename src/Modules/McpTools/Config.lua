@@ -126,6 +126,10 @@ local function setTitle(set)
 	return set.title or UNTITLED
 end
 
+local function activeSet(tab)
+	return tab.configSets[tab.activeConfigSetId]
+end
+
 -- The active configuration set's id and title.
 local function activeSetRef(tab)
 	return { id = tab.activeConfigSetId, title = setTitle(tab.configSets[tab.activeConfigSetId]) }
@@ -451,7 +455,7 @@ end
 -- dialog do and returns what was done, or nil when nothing changed.
 local function planSetAction(tab, request)
 	local service = new("ConfigSetService"):ConfigSetService(tab)
-	local activeGroups = tab.configSets[tab.activeConfigSetId].customModsList
+	local activeGroups = activeSet(tab).customModsList
 	if request.action == "new" then
 		local name = checkSetName(request.name)
 		-- A new set starts with one empty group (ConfigTab:CreateConfigSet).
@@ -523,11 +527,12 @@ local function planSetAction(tab, request)
 	end
 end
 
--- Measured on real builds: their custom modifiers come to at most about 150 bytes. A set's groups may
--- hold this much text in all. config_get's 200-option page and config_set's result for 100 options
--- carry it: with 10000 bytes of text they measured about 45.5 KB and 36 KB, too near the 48 KB limit;
--- with 5000, about 40 KB and 31 KB.
-local MODIFIER_TEXT_LIMIT = 5000
+-- Measured on real builds: their custom modifiers come to at most about 150 bytes of text. A set's
+-- groups may take this much of a result as config_get and config_set list them (titles, text and
+-- unrecognised lines, as encoded). config_get's 200-option page and config_set's result for 100
+-- options carry them: with 10000 bytes of text they measured about 45.5 KB and 36 KB, too near the
+-- 48 KB limit; with 5000, about 40 KB and 31 KB.
+local MODIFIER_GROUPS_LIMIT = 5000
 
 -- The group a request names in a list of groups: by position, or by title (ignoring case, colour
 -- codes and spaces at either end). Fails saying which to give.
@@ -560,109 +565,184 @@ local function findGroup(groups, ref, where)
 	T.Fail("%s: no custom modifier group is '%s'. The groups are: %s.", where, tostring(ref), t_concat(names, ", "))
 end
 
--- Text as the group's text box takes it: no control characters but tabs and line breaks.
+-- Text as a group's text box takes it: no control characters but tabs and line breaks. Also says
+-- whether characters were stripped.
 local function boxText(text)
-	local cleaned, removed = text:gsub("\r\n", "\n"):gsub("[^%C\t\n]", "")
-	return cleaned, removed > 0
+	local cleaned, count = text:gsub("\r\n", "\n"):gsub("[^%C\t\n]", "")
+	return cleaned, count > 0
+end
+
+-- A title as a group's title box takes it: no control characters.
+local function boxTitle(title)
+	local cleaned, count = title:gsub("%c", "")
+	return cleaned, count > 0
+end
+
+-- A group's text with lines added, as config_set appends them: on a new line.
+local function appendedText(old, text)
+	if text == "" then
+		return old
+	end
+	return old .. ((old ~= "" and not old:match("\n$")) and "\n" or "") .. text
+end
+
+-- Tick or untick a group's checkbox as a click does; returns whether it changed.
+local function tickEnabled(controls, state)
+	if controls.enableCheck.state == state then
+		return false
+	end
+	controls.enableCheck.state = state
+	controls.enableCheck.changeFunc(state)
+	return true
+end
+
+-- How config_set changes custom modifier groups. Each action says what it needs, how it changes a
+-- planned copy of the groups (so that every change is checked before anything changes), and how it
+-- makes the change with the group's own controls (or the Add Mod Group button). apply returns
+-- whether anything changed.
+local MODIFIER_ACTIONS = {
+	add = {
+		plan = function(groups, step)
+			-- The button's own title for a new group
+			t_insert(groups, { title = step.title or "Group " .. (#groups + 1), enabled = true, text = step.text or "" })
+		end,
+		apply = function(tab, step)
+			tab.controls.customModsAddBlock.onClick()
+			local controls = tab.customModsBlockControls[#tab.customModsBlockControls].controls
+			if step.title and step.title ~= controls.titleEdit.buf then
+				controls.titleEdit:SetText(step.title, true)
+			end
+			if step.text and step.text ~= "" then
+				controls.textEdit:SetText(step.text, true)
+			end
+			return true
+		end,
+	},
+	append = {
+		needsText = true,
+		plan = function(groups, step)
+			groups[step.index].text = appendedText(groups[step.index].text, step.text)
+		end,
+		apply = function(tab, step, controls)
+			local text = appendedText(controls.textEdit.buf, step.text)
+			if text == controls.textEdit.buf then
+				return false
+			end
+			controls.textEdit:SetText(text, true)
+			return true
+		end,
+	},
+	replace = {
+		needsText = true,
+		plan = function(groups, step)
+			groups[step.index].text = step.text
+		end,
+		apply = function(tab, step, controls)
+			if controls.textEdit.buf == step.text then
+				return false
+			end
+			controls.textEdit:SetText(step.text, true)
+			return true
+		end,
+	},
+	enable = {
+		plan = function(groups, step)
+			groups[step.index].enabled = true
+		end,
+		apply = function(tab, step, controls)
+			return tickEnabled(controls, true)
+		end,
+	},
+	disable = {
+		plan = function(groups, step)
+			groups[step.index].enabled = false
+		end,
+		apply = function(tab, step, controls)
+			return tickEnabled(controls, false)
+		end,
+	},
+	rename = {
+		needsTitle = true,
+		plan = function(groups, step)
+			groups[step.index].title = step.title
+		end,
+		apply = function(tab, step, controls)
+			if controls.titleEdit.buf == step.title then
+				return false
+			end
+			controls.titleEdit:SetText(step.title, true)
+			return true
+		end,
+	},
+	delete = {
+		plan = function(groups, step)
+			t_remove(groups, step.index)
+			-- The delete button leaves an empty group behind the last one.
+			if not groups[1] then
+				t_insert(groups, { title = UNTITLED, enabled = true, text = "" })
+			end
+		end,
+		apply = function(tab, step, controls)
+			controls.deleteBtn.onClick()
+			return true
+		end,
+	},
+}
+
+-- The groups as a result lists them, from a planned copy.
+local function plannedGroupsSize(groups)
+	return T.EncodedSize(customModifiers({ customModsList = groups }, true))
 end
 
 -- Check custom modifier requests against a set's groups as they would become, one after another,
 -- so that a wrong one is refused before anything changes. Returns the steps, each with the
--- position of its group, and whether characters the box does not take were removed.
+-- position of its group, and whether characters the boxes do not take were stripped.
 local function planModifiers(blocks, requests)
 	local groups = { }
 	for _, block in ipairs(blocks) do
-		t_insert(groups, { title = block.title or UNTITLED, length = #(block.text or "") })
+		t_insert(groups, { title = block.title or UNTITLED, enabled = block.enabled ~= false, text = block.text or "" })
 	end
-	local steps, removed = { }, false
+	local size = plannedGroupsSize(groups)
+	local steps, stripped = { }, false
 	for n, request in ipairs(requests) do
 		local where = s_format("modifiers[%d] (%s)", n - 1, request.action)
-		local step = { action = request.action, title = request.title }
+		local action = MODIFIER_ACTIONS[request.action]
+		local step = { action = action }
 		if request.text then
-			local cleaned, any = boxText(request.text)
-			step.text, removed = cleaned, removed or any
+			local any
+			step.text, any = boxText(request.text)
+			stripped = stripped or any
 		end
-		if request.title and request.title:find("%c") then
-			T.Fail("%s: the title cannot contain line breaks, tabs or other control characters.", where)
+		if request.title then
+			local any
+			step.title, any = boxTitle(request.title)
+			stripped = stripped or any
 		end
-		if (request.action == "append" or request.action == "replace") and not step.text then
+		if action.needsText and not step.text then
 			T.Fail("%s: give the 'text'.", where)
-		elseif request.action == "rename" and not request.title then
+		elseif action.needsTitle and not step.title then
 			T.Fail("%s: give the new 'title'.", where)
 		end
-		if request.action == "add" then
-			t_insert(groups, { title = request.title or "Group " .. (#groups + 1), length = #(step.text or "") })
-		else
+		if request.action ~= "add" then
 			step.index = findGroup(groups, request.group, where)
-			local group = groups[step.index]
-			if request.action == "append" then
-				group.length = group.length + 1 + #step.text
-			elseif request.action == "replace" then
-				group.length = #step.text
-			elseif request.action == "rename" then
-				group.title = request.title
-			elseif request.action == "delete" then
-				t_remove(groups, step.index)
-				-- The delete button leaves an empty group behind the last one.
-				if not groups[1] then
-					t_insert(groups, { title = UNTITLED, length = 0 })
-				end
-			end
 		end
-		local total = 0
-		for _, group in ipairs(groups) do
-			total = total + group.length
+		action.plan(groups, step)
+		-- Only growth is refused, so a build already past the limit can always shrink.
+		local newSize = plannedGroupsSize(groups)
+		if newSize > MODIFIER_GROUPS_LIMIT and newSize > size then
+			T.Fail("%s: the set's custom modifier groups would take %d bytes of the result; at most %d fit. Shorten or delete groups.",
+				where, newSize, MODIFIER_GROUPS_LIMIT)
 		end
-		if total > MODIFIER_TEXT_LIMIT and (request.action == "add" or request.action == "append" or request.action == "replace") then
-			T.Fail("%s: the set's custom modifiers would hold %d bytes of text; at most %d fit.", where, total, MODIFIER_TEXT_LIMIT)
-		end
+		size = newSize
 		t_insert(steps, step)
 	end
-	return steps, removed
+	return steps, stripped
 end
 
--- Make one planned change to a custom modifier group with its own controls, or the Add Mod Group
--- button. Returns whether anything changed.
+-- Make one planned change; returns whether anything changed.
 local function applyModifier(tab, step)
-	if step.action == "add" then
-		tab.controls.customModsAddBlock.onClick()
-		local controls = tab.customModsBlockControls[#tab.customModsBlockControls].controls
-		if step.title then
-			controls.titleEdit:SetText(step.title, true)
-		end
-		if step.text and step.text ~= "" then
-			controls.textEdit:SetText(step.text, true)
-		end
-		return true
-	end
-	local controls = tab.customModsBlockControls[step.index].controls
-	if step.action == "append" then
-		local old = controls.textEdit.buf
-		if step.text == "" then
-			return false
-		end
-		controls.textEdit:SetText(old .. ((old ~= "" and not old:match("\n$")) and "\n" or "") .. step.text, true)
-	elseif step.action == "replace" then
-		if controls.textEdit.buf == step.text then
-			return false
-		end
-		controls.textEdit:SetText(step.text, true)
-	elseif step.action == "enable" or step.action == "disable" then
-		local state = step.action == "enable"
-		if controls.enableCheck.state == state then
-			return false
-		end
-		controls.enableCheck.state = state
-		controls.enableCheck.changeFunc(state)
-	elseif step.action == "rename" then
-		if controls.titleEdit.buf == step.title then
-			return false
-		end
-		controls.titleEdit:SetText(step.title, true)
-	elseif step.action == "delete" then
-		controls.deleteBtn.onClick()
-	end
-	return true
+	local block = step.index and tab.customModsBlockControls[step.index]
+	return step.action.apply(tab, step, block and block.controls)
 end
 
 -- Measured: the result for 100 changed options is about 25 KB, for 200 about 47 KB, near the
@@ -680,9 +760,10 @@ T.Tool {
 		.. "The result lists every set with its id, title and whether it is active. "
 		.. "Custom modifiers: 'modifiers' adds a group (as Add Mod Group does), appends lines to or replaces a group's text, "
 		.. "enables or disables, renames or deletes a group, with the group's own controls, one change after another; name a "
-		.. "group by position or title, and give the position when two share a title. A set's groups hold at most %d bytes of "
-		.. "text. Every change is checked first: a wrong group or a missing text refuses the whole call, before anything "
-		.. "changes. The result lists the active set's groups, each with the lines Path of Building does not recognise "
+		.. "group by position or title, and give the position when two share a title. A set's groups may take at most %d "
+		.. "bytes of the result (titles, text and unrecognised lines), and a change past that is refused unless it shrinks "
+		.. "them. Every change is checked first: a wrong group or a missing text refuses the whole call, before anything "
+		.. "changes. When the call changes sets or groups, the result lists the active set's groups, each with the lines Path of Building does not recognise "
 		.. "('unrecognised'; the window shows them in another colour, and they count for nothing). "
 		.. "Options: changes Configuration options of the open build, in the active configuration set, as the controls "
 		.. "in the Configuration tab do, or puts them back to their default ('reset'; a number box is emptied, so a value Path "
@@ -693,7 +774,7 @@ T.Tool {
 		.. "with the reason (and the choices, or the options a name could mean) while the others still apply; the call fails "
 		.. "when something was rejected and nothing changed. Options that already have the value, an automatic one "
 		.. "included, are listed as unchanged and leave the build as it was. The result lists each changed option as "
-		.. "config_get does, with its previous value, and the side bar stats that moved.", SET_NAME_LIMIT, MODIFIER_TEXT_LIMIT,
+		.. "config_get does, with its previous value, and the side bar stats that moved.", SET_NAME_LIMIT, MODIFIER_GROUPS_LIMIT,
 		NUMBER_BOX_LIMIT, MAX_OPTIONS_PER_CALL),
 	destructive = true,
 	modifies = true,
@@ -722,7 +803,7 @@ T.Tool {
 					action = { type = "string", enum = { "add", "append", "replace", "enable", "disable", "rename", "delete" }, description = "What to do." },
 					group = { type = { "integer", "string" }, description = "The group, by position (as config_get lists them) or title; not for add." },
 					title = { type = "string", maxLength = 200, description = "The title for add or rename." },
-					text = { type = "string", maxLength = 5000, description = "Modifier lines for add, append or replace, one per line." },
+					text = { type = "string", maxLength = MODIFIER_GROUPS_LIMIT, description = "Modifier lines for add, append or replace, one per line." },
 				},
 				required = { "action" },
 				additionalProperties = false,
@@ -778,12 +859,12 @@ T.Tool {
 		t_sort(requests, function(a, b)
 			return a.entry.index < b.entry.index
 		end)
-		-- The set action first, once the options were checked, so they apply to the set it leaves active.
-		-- Everything is checked before anything changes: the set action, then the custom modifier
-		-- changes against the groups of the set it leaves active.
+		-- Everything is checked before anything changes: the options above, the set action, then the
+		-- custom modifier changes against the groups of the set it leaves active. The set action runs
+		-- first, so the options and modifier changes apply to that set.
 		local setPlan = args.set and planSetAction(tab, args.set)
-		local groups = setPlan and setPlan.groups or tab.configSets[tab.activeConfigSetId].customModsList
-		local modifierSteps, removedCharacters = planModifiers(groups, modifierRequests)
+		local groups = setPlan and setPlan.groups or activeSet(tab).customModsList
+		local modifierSteps, strippedCharacters = planModifiers(groups, modifierRequests)
 		local setChange = setPlan and setPlan.run()
 		if setChange then
 			ctx:Changed()
@@ -795,7 +876,7 @@ T.Tool {
 				ctx:Changed()
 			end
 		end
-		local active = tab.configSets[tab.activeConfigSetId]
+		local active = activeSet(tab)
 		local changed, unchanged = { }, { }
 		for _, request in ipairs(requests) do
 			local data = request.entry.data
@@ -819,10 +900,13 @@ T.Tool {
 		end
 		build:ProcessBuildFlag()
 		local result = { configSet = activeSetRef(tab), configSets = configSets(tab), setChange = setChange or nil,
-			changed = T.Array(), unchanged = T.Array(unchanged), rejected = T.Array(rejected), customModifiers = customModifiers(active, true) }
+			changed = T.Array(), unchanged = T.Array(unchanged), rejected = T.Array(rejected) }
+		if args.set or modifierRequests[1] then
+			result.customModifiers = customModifiers(active, true)
+		end
 		local notes = { }
-		if removedCharacters then
-			t_insert(notes, "Control characters the text box does not take were removed from the modifier text.")
+		if strippedCharacters then
+			t_insert(notes, "Control characters the group boxes do not take were removed from the modifier text or title.")
 		end
 		local unused = { }
 		for _, change in ipairs(changed) do

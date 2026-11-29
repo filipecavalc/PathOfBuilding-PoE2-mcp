@@ -297,6 +297,17 @@ describe("MCP tools", function()
 			assert.is_truthy(call("small"))
 		end)
 
+		it("says the changes stay when a tool that changed the build has a result over its limit", function()
+			load({ tool({ name = "bigChange", readOnly = false, modifies = true, maxBytes = 1000, input = { }, run = function(args, ctx)
+				ctx:Changed()
+				return { text = string.rep("a", 2000) }
+			end }) })
+			local result, message = call("bigChange")
+			assert.is_nil(result)
+			assert.is_truthy(message:find("limit", 1, true))
+			assert.is_truthy(message:find("Changes made before this error stay", 1, true), message)
+		end)
+
 		it("pages long lists", function()
 			local list = { }
 			for i = 1, 25 do

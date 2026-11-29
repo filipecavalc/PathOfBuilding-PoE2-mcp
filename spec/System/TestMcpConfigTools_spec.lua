@@ -639,18 +639,49 @@ describe("MCP config tools", function()
 			assert.is_false(tab.configSets[1].customModsList[1].enabled)
 		end)
 
-		it("refuses text past what a set's groups may hold", function()
-			local line = string.rep("x", 2499)
-			ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = line }), object({ action = "add", text = line }) } })
-			assert.is_truthy(fails("config_set", { modifiers = { object({ action = "append", group = 2, text = "+1 to Strength" }) } }):find("at most 5000", 1, true))
-			-- Taking text out is always allowed
-			ok("config_set", { modifiers = { object({ action = "replace", group = 2, text = "+1 to Strength" }) } })
+		it("refuses groups past what a result can carry, unless the change shrinks them", function()
+			local tab = build.configTab
+			local lines = { }
+			while #table.concat(lines, "\n") < 2200 do
+				table.insert(lines, "+20 to maximum Life")
+			end
+			local text = table.concat(lines, "\n")
+			ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = text }), object({ action = "add", text = text }) } })
+			local message = fails("config_set", { modifiers = { object({ action = "append", group = 2, text = text:sub(1, 600) }) } })
+			assert.is_truthy(message:find("at most 5000", 1, true), message)
+			-- Unrecognised lines count twice: they are listed again
+			assert.is_truthy(fails("config_set", { modifiers = { object({ action = "replace", group = 2, text = string.rep("Grants a pony\n", 160) }) } })
+				:find("at most 5000", 1, true))
+			-- A build already past the limit, as a loaded one can be, can still shrink
+			tab.configSets[1].customModsList[1].text = text .. "\n" .. text .. "\n" .. text
+			tab:UpdateCustomModsControls()
+			ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = "+1 to Strength" }) } })
+			-- Empty groups count too
+			local refused
+			for _ = 1, 10 do
+				local result, failure = call("config_set", { modifiers = { object({ action = "add" }), object({ action = "add" }), object({ action = "add" }),
+					object({ action = "add" }), object({ action = "add" }), object({ action = "add" }), object({ action = "add" }), object({ action = "add" }) } })
+				if not result then
+					refused = failure
+					break
+				end
+			end
+			assert.is_truthy(refused and refused:find("at most 5000", 1, true), refused)
 		end)
 
-		it("removes control characters the text box does not take, and says so", function()
-			local result = ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = "+20 to Strength\r\n+10 to Dexterity\0" }) } })
+		it("appends only the line break it needs, whatever is counted", function()
+			ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = "+1 to Strength\n" }) } })
+			local result = ok("config_set", { modifiers = { object({ action = "append", group = 1, text = "" }), object({ action = "append", group = 1, text = "+2 to Strength" }) } })
+			assert.are.equals("+1 to Strength\n+2 to Strength", result.customModifiers[1].text)
+		end)
+
+		it("removes control characters the group boxes do not take, and says so", function()
+			local result = ok("config_set", { modifiers = { object({ action = "replace", group = 1, text = "+20 to Strength\r\n+10 to Dexterity\0" }),
+				object({ action = "rename", group = 1, title = "Bo\tss" }) } })
 			assert.are.equals("+20 to Strength\n+10 to Dexterity", blocks()[1].controls.textEdit.buf)
+			assert.are.equals("Boss", blocks()[1].controls.titleEdit.buf)
 			assert.is_truthy(result.note:find("Control characters", 1, true))
+			assert.is_nil(ok("config_set", { options = object({ buffOnslaught = true }) }).customModifiers)
 		end)
 	end)
 end)
