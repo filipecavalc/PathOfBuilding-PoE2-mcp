@@ -328,7 +328,8 @@ function Registry:Helpers()
 
 	--- A tool result that arrives later, for example when a download PoB runs finishes.
 	--- starter(resolve) must eventually call resolve(result) or resolve(nil, message);
-	--- work done in a callback goes through T.Settle.
+	--- work done in a callback goes through T.Settle. starter may return work(), which then
+	--- gets a turn every frame until the call is answered (a failure in it answers the call).
 	function T.Defer(starter, timeoutSeconds)
 		return { mcpDeferred = starter, timeout = timeoutSeconds or 60 }
 	end
@@ -464,14 +465,26 @@ function Registry:StartDeferred(def, deferred, complete)
 	end
 	self.pendingByResolver[resolver] = entry
 	t_insert(self.pending, entry)
-	local started, startErr = pcall(deferred.mcpDeferred, resolver)
+	local started, work = pcall(deferred.mcpDeferred, resolver)
 	if not started then
-		entry.resolve(nil, failureMessage(startErr))
+		entry.resolve(nil, failureMessage(work))
+	elseif type(work) == "function" then
+		entry.work = work
 	end
 end
 
---- Called every frame by the server: fails deferred calls that took too long.
+--- Called every frame by the server: gives deferred calls' work its turn, and fails
+--- deferred calls that took too long.
 function Registry:OnFrame()
+	for i = #self.pending, 1, -1 do
+		local entry = self.pending[i]
+		if entry and entry.work and not entry.done then
+			local ok, err = runClosingDialogs(entry.work)
+			if not ok then
+				entry.resolve(nil, failureMessage(err))
+			end
+		end
+	end
 	local now = self:Now()
 	for i = #self.pending, 1, -1 do
 		local entry = self.pending[i]

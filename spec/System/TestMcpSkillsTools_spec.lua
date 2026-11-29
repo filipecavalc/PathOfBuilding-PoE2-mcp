@@ -598,4 +598,126 @@ describe("MCP skills tools", function()
 			ok("skills_set", { groups = { McpProtocol.Object({ action = "edit", group = 1, label = "x" }) } })
 		end)
 	end)
+
+	describe("skills_rank_supports", function()
+		-- Call the ranking as the client does, and let frames pass until it answers.
+		local function rank(args, beforeFrame)
+			local def = registry.tools.find("skills_rank_supports")
+			local input = McpProtocol.Object(args or { })
+			assert.is_nil(McpProtocol.ValidateArguments(def.inputSchema, input))
+			local answer
+			registry.tools.call(def, input, function(result, message)
+				answer = { result = result, message = message }
+			end)
+			local frames = 0
+			while not answer and frames < 5000 do
+				if beforeFrame then
+					beforeFrame(frames)
+				end
+				registry:OnFrame()
+				frames = frames + 1
+			end
+			assert.is_truthy(answer, "no answer after " .. frames .. " frames")
+			return answer.result, answer.message
+		end
+
+		local function ranked(args)
+			local result, message = rank(args)
+			assert.is_truthy(result, tostring(message))
+			return result
+		end
+
+		it("ranks supports by what adding each would give, as the gem selector's Sort by DPS works it out", function()
+			paste("Fireball 20/0  1")
+			local result = ranked({ group = 1 })
+			assert.are.equals("Combined DPS", result.stat.label)
+			assert.is_true(#result.gems > 5)
+			for i = 2, #result.gems do
+				assert.is_true(result.gems[i - 1].value >= result.gems[i].value)
+			end
+			-- Adding the best one gives the build what the ranking said
+			local best = result.gems[1]
+			assert.is_true(best.value > result.stat.current, best.name)
+			paste("Fireball 20/0  1\n" .. best.name .. " 1/0  1")
+			build.skillsTab.socketGroupList[1].enabled = false
+			build.mainSocketGroup = 2
+			build.buildFlag = true
+			runCallback("OnFrame")
+			local actual = build.calcsTab.mainOutput.CombinedDPS
+			assert.is_true(math.abs(actual - best.value) <= math.max(1, actual * 0.001), best.name .. ": " .. actual .. " vs " .. best.value)
+		end)
+
+		it("leaves the build and the Skills tab as they were", function()
+			paste("Fireball 20/0  1\nMagnified Area I 1/0  1")
+			paste("Spark 20/0  1")
+			markSaved()
+			local xml = build:SaveDB("code")
+			local shown = build.skillsTab.displayGroup
+			ranked({ group = "fireball", gem = 2 })
+			assert.are.equals(xml, build:SaveDB("code"))
+			assert.is_falsy(build:HasUnsavedChanges())
+			assert.are.equals(shown, build.skillsTab.displayGroup)
+		end)
+
+		it("narrows the candidates with the gem selector's search, ranks by another stat, and replaces a gem", function()
+			paste("Fireball 20/0  1\nMagnified Area I 1/0  1")
+			local all = ranked({ group = 1 })
+			local fire = ranked({ group = 1, search = "fire" })
+			assert.is_true(fire.page.total < all.page.total, fire.page.total .. " of " .. all.page.total)
+			local pierce = ranked({ group = 1, search = "pierce" })
+			for _, gem in ipairs(pierce.gems) do
+				assert.is_truthy(gem.name:lower():find("pierce", 1, true), gem.name)
+			end
+			assert.are.equals("Full DPS", ranked({ group = 1, stat = "full dps" }).stat.label)
+			assert.is_truthy(select(2, rank({ group = 1, stat = "Nope" })):find("Combined DPS", 1, true))
+			local replacing = ranked({ group = 1, gem = "Magnified Area I" })
+			assert.are.equals("Magnified Area I", replacing.replaces)
+			assert.is_nil(all.replaces)
+		end)
+
+		it("spreads the calculation over frames, leaving the Skills tab as it was between them", function()
+			paste("Fireball 20/0  1")
+			paste("Spark 20/0  1")
+			local inOneFrame = ranked({ group = 1, search = "fire" })
+			-- A clock that moves 60 ms on every reading makes the selector stop after each candidate
+			local realGetTime = _G.GetTime
+			local now = 0
+			finally(function()
+				_G.GetTime = realGetTime
+			end)
+			_G.GetTime = function()
+				now = now + 60
+				return now
+			end
+			local shown = build.skillsTab.displayGroup
+			local frames = 0
+			local result = assert(rank({ group = 1, search = "fire" }, function(frame)
+				frames = frame
+				assert.are.equals(shown, build.skillsTab.displayGroup)
+			end))
+			assert.is_true(frames > 3, "frames: " .. frames)
+			assert.are.same(inOneFrame.gems, result.gems)
+		end)
+
+		it("pages the ranking", function()
+			paste("Fireball 20/0  1")
+			local first = ranked({ group = 1, limit = 3 })
+			assert.are.equals(3, #first.gems)
+			local second = ranked({ group = 1, limit = 3, offset = 3 })
+			assert.are_not.equals(first.gems[1].name, second.gems[1].name)
+		end)
+
+		it("stops when the build changes while it runs, and never answers with numbers for the old build", function()
+			paste("Fireball 20/0  1")
+			local result, message = rank({ group = 1 }, function(frame)
+				if frame == 0 then
+					build.characterLevel = 30
+					build.buildFlag = true
+					build:ProcessBuildFlag()
+				end
+			end)
+			assert.is_nil(result)
+			assert.is_truthy(message:find("changed", 1, true), message)
+		end)
+	end)
 end)

@@ -11,6 +11,7 @@ local t_sort = table.sort
 local t_concat = table.concat
 local m_min = math.min
 local m_max = math.max
+local m_floor = math.floor
 local s_format = string.format
 
 -- What the window calls a skill set without a title.
@@ -1074,5 +1075,187 @@ T.Tool {
 		local notes = weaponSetNotes(tab, steps)
 		result.note = notes[1] and t_concat(notes, " ") or nil
 		return result
+	end,
+}
+
+-- A group's gems as they are, to put back after the gem selector's calculation, which places each
+-- candidate in the slot in turn and writes on the gems while calculating.
+local function saveGroupGems(group)
+	local saved = { count = #group.gemList, gems = { }, displayGemList = group.displayGemList }
+	for index, gem in ipairs(group.gemList) do
+		saved.gems[index] = { gem = gem, fields = copyTable(gem, true) }
+	end
+	return saved
+end
+
+local function restoreGroupGems(group, saved)
+	for index = #group.gemList, saved.count + 1, -1 do
+		group.gemList[index] = nil
+	end
+	for index, item in ipairs(saved.gems) do
+		group.gemList[index] = item.gem
+		for key in pairs(item.gem) do
+			if item.fields[key] == nil then
+				item.gem[key] = nil
+			end
+		end
+		for key, value in pairs(item.fields) do
+			item.gem[key] = value
+		end
+	end
+	group.displayGemList = saved.displayGemList
+end
+
+-- The stat to rank by: one of the Skills tab's "Sort gems by DPS" choices, by the label shown or the
+-- output field; by default the one the tab has selected.
+local function rankStat(tab, ref)
+	local list = tab.controls.sortGemsByDPSFieldControl.list
+	if ref == nil then
+		for _, entry in ipairs(list) do
+			if entry.type == tab.sortGemsByDPSField then
+				return entry
+			end
+		end
+		return list[1]
+	end
+	local entries = { }
+	for index, entry in ipairs(list) do
+		if type(ref) == "string" and entry.type:lower() == ref:lower() then
+			return entry
+		end
+		t_insert(entries, { key = index, label = entry.label })
+	end
+	return list[T.FindEntry(entries, ref, "stat", "position", "stat: ")]
+end
+
+-- Measured on 8 real builds, headless: 115 to 323 candidates take 0.3 to 2.1 s of calculation, and a page of 25 is
+-- at most 2.8 KB. In the window it is spread over frames, 50 ms at a time, so it takes longer; the time limit
+-- leaves room for that.
+local RANK_TIMEOUT_SECONDS = 120
+
+T.Tool {
+	name = "skills_rank_supports",
+	title = "Rank gems for a skill group",
+	description = "Ranks the gems that would most improve a skill group, as the Skills tab's gem selector does with \"Sort gems "
+		.. "by DPS\": each candidate (the supports that can apply to the group's skills, and skill gems with effects on the whole "
+		.. "build) is placed in a new gem slot of the group, or in place of 'gem', and the build calculated with it. 'stat' is "
+		.. "one of the selector's sort choices (Full DPS, Combined DPS, Hit DPS, Average Hit, DoT DPS, Bleed DPS, Ignite DPS, "
+		.. "Poison DPS, Effective Hit Pool; default the one the Skills tab has selected). 'search' narrows the candidates as "
+		.. "the selector's search box does (part of a name, or tags such as ':fire' or ':-aura'). The calculation runs a few "
+		.. "candidates per frame, so the window keeps responding; it can take some seconds on a big build. If the build changes "
+		.. "meanwhile, the ranking stops and says to run it again. The build is left as it was. The result: the group, the "
+		.. "gem replaced, the stat and its current value, and the candidates best first, with the value each would give and the "
+		.. "change, in pages.",
+	readOnly = true,
+	idempotent = true,
+	input = {
+		group = { type = { "integer", "string" }, description = "The skill group, by position or label (default: the main skill's group)." },
+		gem = { type = { "integer", "string" }, description = "The gem to replace, by position in the group or name (default: a new slot)." },
+		stat = { type = "string", maxLength = 50, description = "What to rank by: a 'Sort gems by DPS' choice, as the Skills tab shows it." },
+		search = { type = "string", maxLength = 100, description = "The gem selector's search: part of a name, or tags such as ':fire'." },
+		limit = T.PageArgs(25).limit,
+		offset = T.PageArgs(25).offset,
+	},
+	run = function(args)
+		local build = T.Build()
+		build:ProcessBuildFlag()
+		local tab = build.skillsTab
+		local groupIndex = args.group ~= nil and findGroup(tab, args.group) or build.mainSocketGroup
+		local group = tab.socketGroupList[groupIndex]
+		if not group then
+			T.Fail("The active skill set has no skill groups.")
+		end
+		local slot, replaces = #group.gemList + 1, nil
+		if args.gem ~= nil then
+			local entries = { }
+			for index, gem in ipairs(group.gemList) do
+				t_insert(entries, { key = index, label = gem.nameSpec })
+			end
+			slot = T.FindEntry(entries, args.gem, "gem", "position", "gem: ")
+			if slot == 1 and group.source then
+				T.Fail("gem: Path of Building adds this gem itself; the window does not let it be replaced.")
+			end
+			replaces = group.gemList[slot].nameSpec
+		end
+		local stat = rankStat(tab, args.stat)
+		return T.Defer(function(resolve)
+			local revision = build.outputRevision
+			local saved = saveGroupGems(group)
+			local selector = new("GemSelectControl"):GemSelectControl(nil, { 0, 0, 0, 0 }, tab, slot, function() end)
+			-- The selector works on the group the Skills tab shows and the stat it sorts by: they are
+			-- set for each of its turns only, so the window stays as it was.
+			local function asSelector(fn)
+				local shown, field = tab.displayGroup, tab.sortGemsByDPSField
+				tab.displayGroup, tab.sortGemsByDPSField = group, stat.type
+				local ok, err = pcall(fn)
+				tab.displayGroup, tab.sortGemsByDPSField = shown, field
+				if not ok then
+					restoreGroupGems(group, saved)
+					error(err, 0)
+				end
+			end
+			local candidates = { }
+			asSelector(function()
+				selector:UpdateSortCache()
+				selector:BuildList(args.search or "")
+				local listed = { }
+				for _, gemId in ipairs(selector.list) do
+					listed[gemId] = true
+				end
+				for _, gemId in ipairs(selector.sortCache.pendingGems) do
+					if listed[gemId] then
+						t_insert(candidates, gemId)
+					end
+				end
+				selector.sortCache.pendingGems = candidates
+			end)
+			local builder = coroutine.create(function()
+				selector:DPSBuilder()
+			end)
+			return function()
+				if build.outputRevision ~= revision then
+					restoreGroupGems(group, saved)
+					T.Fail("The build changed while the ranking ran; run it again.")
+				end
+				asSelector(function()
+					local resumed, err = coroutine.resume(builder)
+					if not resumed then
+						error(err, 0)
+					end
+				end)
+				if coroutine.status(builder) ~= "dead" then
+					return
+				end
+				restoreGroupGems(group, saved)
+				T.Settle(resolve, function()
+					local sortCache = selector.sortCache
+					local base = sortCache.baseDPS
+					local gems = { }
+					for _, gemId in ipairs(candidates) do
+						local gemData = selector.gems[gemId]
+						local value = sortCache.dps[gemId]
+						t_insert(gems, {
+							name = gemData.name,
+							support = gemData.grantedEffect.support and true or nil,
+							value = value,
+							change = value - base,
+							percent = base ~= 0 and m_floor((value - base) / base * 10000 + 0.5) / 100 or nil,
+						})
+					end
+					t_sort(gems, function(a, b)
+						return a.value > b.value or (a.value == b.value and a.name < b.name)
+					end)
+					local page, paging = T.Page(gems, args, 25)
+					return {
+						group = groupIndex,
+						groupLabel = group.displayLabel,
+						replaces = replaces,
+						stat = { label = stat.label, field = stat.type, current = base },
+						gems = page,
+						page = paging,
+					}
+				end)
+			end
+		end, RANK_TIMEOUT_SECONDS)
 	end,
 }
