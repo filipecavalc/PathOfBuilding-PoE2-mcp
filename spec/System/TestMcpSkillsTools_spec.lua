@@ -296,6 +296,8 @@ describe("MCP skills tools", function()
 			assert.are.equals("Fireball", group(3).gemList[1].nameSpec)
 			assert.are.equals("Spark", group(1).gemList[1].nameSpec)
 			assert.are.equals(3, build.mainSocketGroup)
+			-- As after a drag, nothing stays selected in the list
+			assert.is_nil(build.skillsTab.controls.groupList.selValue)
 		end)
 
 		it("deletes a group, answering the window's confirmation, and never one Path of Building adds itself", function()
@@ -345,6 +347,7 @@ describe("MCP skills tools", function()
 			assert.is_truthy(ambiguous:find("Magnified Area I", 1, true), ambiguous)
 			local unknown = fails("skills_set", change({ action = "add_gem", group = 1, name = "Magnifyed Area" }))
 			assert.is_truthy(unknown:find("Unrecognised", 1, true), unknown)
+			assert.is_truthy(unknown:find("Magnified Area I", 1, true), unknown)
 		end)
 
 		it("refuses what the window's controls do not allow on gems", function()
@@ -363,6 +366,15 @@ describe("MCP skills tools", function()
 			-- Supports can still go into it
 			ok("skills_set", change({ action = "add_gem", group = granted, name = "Magnified Area I" }))
 			assert.is_truthy(fails("skills_set", change({ action = "edit_gem", group = "spark", gem = 2, count = 2 })):find("support gem has no count", 1, true))
+			-- Fields go with the gem a name change puts in the slot
+			assert.is_truthy(fails("skills_set", change({ action = "edit_gem", group = "spark", gem = 1, name = "Pierce I", count = 2 })):find("support gem has no count", 1, true))
+			assert.is_truthy(fails("skills_set", change({ action = "edit_gem", group = "spark", gem = 1, count = 1234.5 })):find("5 characters", 1, true))
+		end)
+
+		it("deletes a group added earlier in the same call", function()
+			ok("skills_set", change({ action = "add", label = "Temp", gems = { { name = "Fireball" } } }, { action = "delete", group = "Temp" }))
+			assert.are.equals(0, #build.skillsTab.socketGroupList)
+			assert.is_nil(main.popups[1])
 		end)
 
 		it("checks every change before making any", function()

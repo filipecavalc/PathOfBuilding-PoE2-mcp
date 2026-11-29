@@ -7,6 +7,10 @@ local T = ...
 
 local t_insert = table.insert
 local t_remove = table.remove
+local t_sort = table.sort
+local t_concat = table.concat
+local m_min = math.min
+local s_format = string.format
 
 -- What the window calls a skill set without a title.
 local UNTITLED = "Default"
@@ -280,45 +284,85 @@ T.Tool {
 	end,
 }
 
+-- The gems the gem selector offers (it leaves out skills only items or passives grant, gems above
+-- the character's level when gem levels follow it, and support types the Skills tab hides).
+local function offeredGem(tab, gemData)
+	local selector = new("GemSelectControl"):GemSelectControl(nil, { 0, 0, 0, 0 }, tab, 1, function() end)
+	return selector.gems["Default:" .. gemData.id] ~= nil and selector:FilterSupport(gemData.id, gemData)
+end
+
+-- Up to ten gem names that share the most words, or the start of a word, with a name.
+local function closeGemNames(tab, name)
+	local words = { }
+	for word in name:lower():gmatch("%w+") do
+		if #word > 2 then
+			t_insert(words, word)
+		end
+	end
+	local scored = { }
+	for _, data in pairs(tab.build.data.gems) do
+		local lower = data.name:lower()
+		local score = 0
+		for _, word in ipairs(words) do
+			if lower:find(word, 1, true) then
+				score = score + 2
+			elseif lower:find(word:sub(1, 5), 1, true) then
+				score = score + 1
+			end
+		end
+		if score > 0 then
+			t_insert(scored, { name = data.name, score = score })
+		end
+	end
+	t_sort(scored, function(a, b)
+		return a.score > b.score or (a.score == b.score and a.name < b.name)
+	end)
+	local names = { }
+	for i = 1, m_min(10, #scored) do
+		t_insert(names, scored[i].name)
+	end
+	return names
+end
+
 -- The gem a name gives, through the Skills tab's own search (exact name first, then abbreviations),
--- or fail with Path of Building's message and the gems whose names have the words given.
+-- among those the gem selector offers. Otherwise fail with Path of Building's message and close names.
 local function resolveGem(tab, name, where)
 	local err, gemData = tab:FindSkillGem(name)
 	if gemData then
+		if not offeredGem(tab, gemData) then
+			T.Fail("%s: the gem selector does not offer %s (a skill only an item or passive grants, a gem above the "
+				.. "character's level, or a support type the Skills tab hides).", where, gemData.name)
+		end
 		return gemData
 	end
-	local words = { }
-	for word in name:lower():gmatch("%w+") do
-		t_insert(words, word)
-	end
-	local close = { }
-	for _, data in pairs(tab.build.data.gems) do
-		local lower = data.name:lower()
-		local all = words[1] ~= nil
-		for _, word in ipairs(words) do
-			all = all and lower:find(word, 1, true) ~= nil
-		end
-		if all then
-			t_insert(close, data.name)
-		end
-	end
-	table.sort(close)
-	while #close > 10 do
-		table.remove(close)
-	end
-	T.Fail("%s: %s.%s", where, err, close[1] and (" Gems with those words: " .. table.concat(close, ", ") .. ".") or "")
+	local close = closeGemNames(tab, name)
+	T.Fail("%s: %s.%s", where, err, close[1] and (" Close names: " .. t_concat(close, ", ") .. ".") or "")
 end
 
 -- The gem slot controls' corruption choices, as the window lists them.
 local CORRUPTION = { "Not Corrupted", "+1 to Gem Level", "Corrupted", "-1 to Gem Level" }
 
+-- Whether a gem grants a skill of its own: what the window's count and corruption controls need.
+local function grantsActiveSkill(gemData)
+	for index, grantedEffect in ipairs(gemData and gemData.grantedEffectList or { }) do
+		if not grantedEffect.support and not grantedEffect.hideFromSideBar and (not grantedEffect.hasGlobalEffect or index <= 2) then
+			return true
+		end
+	end
+	return false
+end
+
 -- A planned copy of a gem: what the checks need to know about it.
 local function plannedGem(gemData, generated)
 	local grantedEffect = gemData and gemData.grantedEffect
+	local list = gemData and gemData.grantedEffectList or { }
 	return {
-		name = gemData and gemData.name or "?",
-		support = grantedEffect and grantedEffect.support and true or false,
-		vaal = gemData and gemData.vaalGem and true or false,
+		name = gemData and gemData.name,
+		recognised = gemData ~= nil,
+		active = grantsActiveSkill(gemData),
+		fromItemOrTree = grantedEffect and (grantedEffect.fromItem or grantedEffect.fromTree),
+		-- The Vaal effect checkboxes show for each of the gem's first two skills that is not a support.
+		effects = gemData and gemData.vaalGem and { list[1] and not list[1].support, list[2] and not list[2].support } or { },
 		generated = generated,
 	}
 end
@@ -332,13 +376,12 @@ local function plannedGroups(tab)
 			label = group.displayLabel or group.label or "",
 			real = group,
 			generated = group.source ~= nil,
-			noSupports = group.noSupports,
 			gems = { },
 		}
 		for index, gem in ipairs(group.gemList) do
 			local item = plannedGem(gem.gemData, index == 1 and planned.generated)
 			item.name = gem.nameSpec
-			item.fromItemOrTree = gem.fromItem or gem.fromTree
+			item.fromItemOrTree = item.fromItemOrTree or gem.fromItem or gem.fromTree
 			t_insert(planned.gems, item)
 		end
 		t_insert(groups, planned)
@@ -346,30 +389,23 @@ local function plannedGroups(tab)
 	return groups
 end
 
-local function findPlannedGroup(groups, ref, where)
+local function findPlanned(list, ref, what, by, where)
 	if ref == nil then
-		T.Fail("%s: say which group ('group': its position or label).", where)
+		T.Fail("%s: say which %s ('%s': its position or %s).", where, what, what == "gem" and "gem" or "group", by)
 	end
 	local entries = { }
-	for index, group in ipairs(groups) do
-		t_insert(entries, { key = index, label = group.label })
+	for index, item in ipairs(list) do
+		t_insert(entries, { key = index, label = item.label or item.name or "" })
 	end
-	return T.FindEntry(entries, ref, "skill group", "position", where .. ": ")
+	return T.FindEntry(entries, ref, what, "position", where .. ": ")
 end
 
-local function findPlannedGem(group, ref, where)
-	if ref == nil then
-		T.Fail("%s: say which gem ('gem': its position or name).", where)
-	end
-	local entries = { }
-	for index, gem in ipairs(group.gems) do
-		t_insert(entries, { key = index, label = gem.name })
-	end
-	return T.FindEntry(entries, ref, "gem", "position", where .. ": ")
-end
+-- The count box takes up to 5 characters.
+local COUNT_BOX_LIMIT = 5
 
--- Check a gem's fields against what its slot's controls allow (a generated group's first gem has
--- them disabled; count, corruption and the Vaal effect checkboxes show only for some gems).
+-- Check a gem's fields against what its slot's controls allow: a generated group's first gem has
+-- them disabled; count and corruption show only for gems that grant a skill (corruption not for
+-- skills from items or passives); the Vaal effect checkboxes only for Vaal gems.
 local function checkGemFields(gem, fields, where)
 	if gem.generated then
 		for _, field in ipairs({ "name", "level", "quality", "enabled", "count" }) do
@@ -378,18 +414,38 @@ local function checkGemFields(gem, fields, where)
 			end
 		end
 	end
-	if fields.count ~= nil and gem.support then
-		T.Fail("%s: a support gem has no count.", where)
+	if fields.enabled ~= nil and not gem.recognised then
+		T.Fail("%s: Path of Building does not recognise this gem; give it a gem it knows first.", where)
 	end
-	if fields.corruption ~= nil and (gem.support or gem.fromItemOrTree) then
-		T.Fail("%s: the window offers corruption only for active skill gems.", where)
+	if fields.count ~= nil then
+		if not gem.active then
+			T.Fail("%s: a support gem has no count (only a gem that grants a skill has one).", where)
+		elseif #tostring(fields.count) > COUNT_BOX_LIMIT then
+			T.Fail("%s: the count box takes %d characters.", where, COUNT_BOX_LIMIT)
+		end
 	end
-	if (fields.firstEffect ~= nil or fields.secondEffect ~= nil) and not gem.vaal then
-		T.Fail("%s: only Vaal gems have the effect checkboxes.", where)
+	if fields.corruption ~= nil and (not gem.active or gem.fromItemOrTree) then
+		T.Fail("%s: the window offers corruption only for skill gems.", where)
+	end
+	if fields.firstEffect ~= nil and not gem.effects[1] then
+		T.Fail("%s: the gem has no first effect checkbox (only Vaal gems have them).", where)
+	end
+	if fields.secondEffect ~= nil and not gem.effects[2] then
+		T.Fail("%s: the gem has no second effect checkbox (only Vaal gems have them).", where)
 	end
 end
 
--- What changes a gem the way its slot's controls do. Each returns whether anything changed.
+-- Tick or untick a checkbox as a click does; returns whether it changed.
+local function tick(control, state)
+	if (control.state and true or false) == state then
+		return false
+	end
+	control.state = state
+	control.changeFunc(state)
+	return true
+end
+
+-- Change a gem the way its slot's controls do. Returns whether anything changed.
 local function setGemFields(tab, index, fields)
 	local slot = tab.gemSlots[index]
 	local gem = tab.displayGroup.gemList[index]
@@ -397,13 +453,6 @@ local function setGemFields(tab, index, fields)
 	local function text(control, value)
 		if tonumber(control.buf) ~= value then
 			control:SetText(tostring(value), true)
-			changed = true
-		end
-	end
-	local function tick(control, state)
-		if (control.state and true or false) ~= state then
-			control.state = state
-			control.changeFunc(state)
 			changed = true
 		end
 	end
@@ -417,7 +466,7 @@ local function setGemFields(tab, index, fields)
 		text(slot.count, fields.count)
 	end
 	if fields.enabled ~= nil then
-		tick(slot.enabled, fields.enabled)
+		changed = tick(slot.enabled, fields.enabled) or changed
 	end
 	if fields.corruption ~= nil then
 		local choice = isValueInArray(CORRUPTION, fields.corruption)
@@ -428,10 +477,10 @@ local function setGemFields(tab, index, fields)
 		end
 	end
 	if fields.firstEffect ~= nil then
-		tick(slot.enableGlobal1, fields.firstEffect)
+		changed = tick(slot.enableGlobal1, fields.firstEffect) or changed
 	end
 	if fields.secondEffect ~= nil then
-		tick(slot.enableGlobal2, fields.secondEffect)
+		changed = tick(slot.enableGlobal2, fields.secondEffect) or changed
 	end
 	return changed
 end
@@ -452,66 +501,34 @@ local function selectGroup(tab, index)
 	tab:SetDisplayGroup(list.selValue)
 end
 
--- Click a button of the dialog Path of Building just opened.
-local function clickDialogButton(label)
-	local popup = main.popups[1]
-	for _, control in pairs(popup and popup.controls or { }) do
-		if control.label == label and control.onClick then
-			return control.onClick()
+-- Tick the displayed group's weapon set checkboxes as clicks do, adding sets before removing any so
+-- that the window never refuses a step for leaving none. Returns whether anything changed.
+local function setWeaponSets(tab, wanted)
+	local changed = false
+	local states = { false, false }
+	for _, set in ipairs(wanted) do
+		states[set] = true
+	end
+	for _, pass in ipairs({ true, false }) do
+		for set = 1, 2 do
+			if states[set] == pass and (tab.displayGroup["set" .. set] and true or false) ~= pass then
+				changed = tick(tab.controls["set" .. set .. "Enabled"], pass) or changed
+			end
 		end
 	end
-	error("Path of Building's dialog has no '" .. label .. "' button")
+	return changed
 end
 
-local GEM_FIELDS = {
-	name = { type = "string", maxLength = 100, description = "Gem name, as the gem selector finds it (exact name, or an abbreviation)." },
-	level = { type = "integer", minimum = 1, maximum = 99, description = "Gem level." },
-	quality = { type = "integer", minimum = 0, maximum = 99, description = "Gem quality." },
-	count = { type = "number", minimum = 0.01, maximum = 99999, description = "How many of this skill (active skill gems)." },
-	enabled = { type = "boolean", description = "Enabled, as the gem's checkbox." },
-	corruption = { type = "string", enum = CORRUPTION, description = "Corruption, as the gem's dropdown (active skill gems)." },
-	firstEffect = { type = "boolean", description = "Vaal gems: enable the first skill." },
-	secondEffect = { type = "boolean", description = "Vaal gems: enable the second skill." },
-}
-
-local function gemFieldsSchema(withName)
-	local properties = { }
-	for key, schema in pairs(GEM_FIELDS) do
-		if withName or key ~= "name" then
-			properties[key] = schema
-		end
-	end
-	return properties
-end
-
-local GROUP_ACTIONS = { "add", "edit", "delete", "add_gem", "edit_gem", "delete_gem" }
-
-local groupChangeProperties = gemFieldsSchema(true)
-groupChangeProperties.action = { type = "string", enum = GROUP_ACTIONS, description = "What to do." }
-groupChangeProperties.group = { type = { "integer", "string" }, description = "The group, by position (as skills_get lists them) or label; not for add." }
-groupChangeProperties.gem = { type = { "integer", "string" }, description = "edit_gem, delete_gem: the gem, by position in its group or name." }
-groupChangeProperties.label = { type = "string", maxLength = 50, description = "add, edit: the group's label." }
-groupChangeProperties.groupEnabled = { type = "boolean", description = "edit: the group's Enabled checkbox." }
-groupChangeProperties.includeInFullDPS = { type = "boolean", description = "edit: Include in Full DPS." }
-groupChangeProperties.weaponSets = { type = "array", minItems = 1, maxItems = 2, items = { type = "integer", minimum = 1, maximum = 2 }, description = "add, edit: the weapon sets the group is used in: [1], [2] or [1, 2]." }
-groupChangeProperties.moveTo = { type = "integer", minimum = 1, description = "edit: move the group to this position, as dragging it in the list." }
-groupChangeProperties.gems = { type = "array", maxItems = 12, items = { type = "object", properties = gemFieldsSchema(true), required = { "name" }, additionalProperties = false },
-	description = "add: the group's gems, in order." }
-
--- Check every group and gem change, one after another, against a planned copy of the groups.
--- Returns the steps to run. Fails, before anything changes, at the first wrong one.
-local function planGroupChanges(tab, requests)
-	local groups = plannedGroups(tab)
-	local steps = { }
-	for n, request in ipairs(requests) do
-		local where = string.format("groups[%d] (%s)", n - 1, request.action)
-		local step = { request = request }
-		local action = request.action
-		if action == "add" then
-			local group = { label = request.label or "", gems = { } }
+-- How skills_set changes groups and gems. Each action checks a request against the planned copy of
+-- the groups and changes the copy (plan), then makes the change with the window's controls (apply,
+-- which returns whether anything changed). step.index is the group's position at that point.
+local GROUP_ACTIONS = {
+	add = {
+		plan = function(tab, groups, step, where)
+			local group = { label = step.request.label or "", gems = { } }
 			step.gems = { }
-			for gemIndex, fields in ipairs(request.gems or { }) do
-				local gemWhere = string.format("%s gems[%d]", where, gemIndex - 1)
+			for gemIndex, fields in ipairs(step.request.gems or { }) do
+				local gemWhere = s_format("%s gems[%d]", where, gemIndex - 1)
 				local gemData = resolveGem(tab, fields.name, gemWhere)
 				local gem = plannedGem(gemData, false)
 				checkGemFields(gem, fields, gemWhere)
@@ -520,161 +537,224 @@ local function planGroupChanges(tab, requests)
 			end
 			t_insert(groups, group)
 			step.index = #groups
-		else
-			step.index = findPlannedGroup(groups, request.group, where)
-			local group = groups[step.index]
-			if action == "edit" then
-				if request.weaponSets and group.real then
-					local skillsTab = tab
-					if skillsTab:IsSocketGroupWeaponSetLocked(group.real) then
-						T.Fail("%s: this group's weapon sets follow the weapon that grants it; the window does not let them change.", where)
-					elseif group.real.forcedBoth then
-						T.Fail("%s: this skill reserves Spirit in all weapon sets and must be in both; the window does not let its weapon sets change.", where)
-					end
-					for _, set in ipairs(request.weaponSets) do
-						if not skillsTab:IsSocketGroupWeaponSetValid(group.real, set) then
-							T.Fail("%s: this skill cannot be used with the weapons in weapon set %d.", where, set)
-						end
-					end
+		end,
+		apply = function(tab, step)
+			tab.controls.groupList.controls.new.onClick()
+			if step.request.label then
+				tab.controls.groupLabel:SetText(step.request.label, true)
+			end
+			if step.request.weaponSets then
+				setWeaponSets(tab, step.request.weaponSets)
+			end
+			for index, gem in ipairs(step.gems) do
+				chooseGem(tab, index, gem.data)
+				setGemFields(tab, index, gem.fields)
+			end
+			return true
+		end,
+	},
+	edit = {
+		plan = function(tab, groups, step, where)
+			local request, group = step.request, groups[step.index]
+			-- A group's weapon sets follow a weapon in its slot: the window disables them.
+			if request.weaponSets and group.real and tab:IsSocketGroupWeaponSetLocked(group.real) then
+				local current = { group.real.set1 and 1 or nil, group.real.set2 and 2 or nil }
+				local same = #request.weaponSets == #current
+				for i, set in ipairs(request.weaponSets) do
+					same = same and current[i] == set
 				end
-				if request.moveTo then
-					if request.moveTo > #groups then
-						T.Fail("%s: there are %d groups; moveTo must be 1 to %d.", where, #groups, #groups)
-					end
-					t_insert(groups, request.moveTo, t_remove(groups, step.index))
+				if not same then
+					T.Fail("%s: this group's weapon sets follow the weapon that grants it; the window does not let them change.", where)
 				end
-				if request.label then
-					group.label = request.label
+			end
+			if request.moveTo then
+				if request.moveTo > #groups then
+					T.Fail("%s: there are %d groups; moveTo must be 1 to %d.", where, #groups, #groups)
 				end
-			elseif action == "delete" then
-				if group.generated then
-					T.Fail("%s: Path of Building adds this group itself (from an item, a passive or the default attack); the window does not let it be deleted.", where)
-				end
-				t_remove(groups, step.index)
-			elseif action == "add_gem" then
-				local gemData = resolveGem(tab, request.name or "", where)
-				local gem = plannedGem(gemData, false)
-				if gem.support and group.noSupports then
-					T.Fail("%s: this group takes no supports.", where)
-				end
-				checkGemFields(gem, request, where)
-				t_insert(group.gems, gem)
-				step.gemIndex = #group.gems
-				step.gemData = gemData
-			elseif action == "edit_gem" or action == "delete_gem" then
-				step.gemIndex = findPlannedGem(group, request.gem, where)
-				local gem = group.gems[step.gemIndex]
-				if action == "delete_gem" then
-					if gem.generated then
-						T.Fail("%s: Path of Building adds this gem itself; the window does not let it be removed.", where)
-					end
-					t_remove(group.gems, step.gemIndex)
-				else
-					checkGemFields(gem, request, where)
-					if request.name then
-						step.gemData = resolveGem(tab, request.name, where)
-						group.gems[step.gemIndex] = plannedGem(step.gemData, false)
+				t_insert(groups, request.moveTo, t_remove(groups, step.index))
+			end
+			if request.label then
+				group.label = request.label
+			end
+		end,
+		apply = function(tab, step)
+			local request, controls, group = step.request, tab.controls, tab.displayGroup
+			local changed = false
+			if request.label and request.label ~= (group.label or "") then
+				controls.groupLabel:SetText(request.label, true)
+				changed = true
+			end
+			if request.groupEnabled ~= nil then
+				changed = tick(controls.groupEnabled, request.groupEnabled) or changed
+			end
+			if request.includeInFullDPS ~= nil then
+				changed = tick(controls.includeInFullDPS, request.includeInFullDPS) or changed
+			end
+			if request.weaponSets and not tab:IsSocketGroupWeaponSetLocked(group) then
+				changed = setWeaponSets(tab, request.weaponSets) or changed
+			end
+			if request.moveTo and request.moveTo ~= step.index then
+				-- As the group list does when a drag ends
+				local list = controls.groupList
+				t_insert(list.list, request.moveTo, t_remove(list.list, step.index))
+				list:OnOrderChange(step.index, request.moveTo)
+				list.selValue = nil
+				changed = true
+			end
+			return changed
+		end,
+	},
+	delete = {
+		plan = function(tab, groups, step, where)
+			if groups[step.index].generated then
+				T.Fail("%s: Path of Building adds this group itself (from an item, a passive or the default attack); the window does not let it be deleted.", where)
+			end
+			t_remove(groups, step.index)
+		end,
+		apply = function(tab, step)
+			-- The confirmation names the group by the label the calculation gives it
+			tab.build:ProcessBuildFlag()
+			tab.controls.groupList:OnSelDelete(step.index, tab.displayGroup)
+			local popup = main.popups[1]
+			if popup and popup.title == "Delete Socket Group" then
+				for _, control in pairs(popup.controls) do
+					if control.label == "Delete" and control.onClick then
+						control.onClick()
 					end
 				end
 			end
+			return true
+		end,
+	},
+	add_gem = {
+		plan = function(tab, groups, step, where)
+			local group = groups[step.index]
+			step.gemData = resolveGem(tab, step.request.name or "", where)
+			local gem = plannedGem(step.gemData, false)
+			checkGemFields(gem, step.request, where)
+			t_insert(group.gems, gem)
+			step.gemIndex = #group.gems
+		end,
+		apply = function(tab, step)
+			chooseGem(tab, step.gemIndex, step.gemData)
+			setGemFields(tab, step.gemIndex, step.request)
+			return true
+		end,
+	},
+	edit_gem = {
+		plan = function(tab, groups, step, where)
+			local group = groups[step.index]
+			step.gemIndex = findPlanned(group.gems, step.request.gem, "gem", "name", where)
+			local gem = group.gems[step.gemIndex]
+			if step.request.name then
+				if gem.generated then
+					T.Fail("%s: Path of Building adds this gem itself; the window does not let its name change.", where)
+				end
+				-- The other fields apply to the new gem
+				step.gemData = resolveGem(tab, step.request.name, where)
+				gem = plannedGem(step.gemData, false)
+				group.gems[step.gemIndex] = gem
+			end
+			checkGemFields(gem, step.request, where)
+		end,
+		apply = function(tab, step)
+			local changed = false
+			if step.gemData and tab.displayGroup.gemList[step.gemIndex].gemId ~= step.gemData.id then
+				chooseGem(tab, step.gemIndex, step.gemData)
+				changed = true
+			end
+			tab:UpdateGemSlots()
+			return setGemFields(tab, step.gemIndex, step.request) or changed
+		end,
+	},
+	delete_gem = {
+		plan = function(tab, groups, step, where)
+			local group = groups[step.index]
+			step.gemIndex = findPlanned(group.gems, step.request.gem, "gem", "name", where)
+			if group.gems[step.gemIndex].generated then
+				T.Fail("%s: Path of Building adds this gem itself; the window does not let it be removed.", where)
+			end
+			t_remove(group.gems, step.gemIndex)
+		end,
+		apply = function(tab, step)
+			tab:UpdateGemSlots()
+			tab.gemSlots[step.gemIndex].delete.onClick()
+			return true
+		end,
+	},
+}
+
+local GEM_FIELDS = {
+	name = { type = "string", maxLength = 100, description = "Gem name, as the gem selector finds it (exact name, or an abbreviation)." },
+	level = { type = "integer", minimum = 1, maximum = 99, description = "Gem level." },
+	quality = { type = "integer", minimum = 0, maximum = 99, description = "Gem quality." },
+	count = { type = "number", minimum = 0.01, maximum = 99999, description = "How many of this skill (gems that grant a skill)." },
+	enabled = { type = "boolean", description = "Enabled, as the gem's checkbox." },
+	corruption = { type = "string", enum = CORRUPTION, description = "Corruption, as the gem's dropdown (skill gems)." },
+	firstEffect = { type = "boolean", description = "Vaal gems: enable the first skill." },
+	secondEffect = { type = "boolean", description = "Vaal gems: enable the second skill." },
+}
+
+local groupChangeProperties = { }
+for key, schema in pairs(GEM_FIELDS) do
+	groupChangeProperties[key] = schema
+end
+groupChangeProperties.action = { type = "string", enum = { "add", "edit", "delete", "add_gem", "edit_gem", "delete_gem" }, description = "What to do." }
+groupChangeProperties.group = { type = { "integer", "string" }, description = "The group, by position (as skills_get lists them) or label; not for add." }
+groupChangeProperties.gem = { type = { "integer", "string" }, description = "edit_gem, delete_gem: the gem, by position in its group or name." }
+groupChangeProperties.label = { type = "string", maxLength = 50, description = "add, edit: the group's label." }
+groupChangeProperties.groupEnabled = { type = "boolean", description = "edit: the group's Enabled checkbox." }
+groupChangeProperties.includeInFullDPS = { type = "boolean", description = "edit: Include in Full DPS." }
+groupChangeProperties.weaponSets = { type = "array", minItems = 1, maxItems = 2, items = { type = "integer", minimum = 1, maximum = 2 }, description = "add, edit: the weapon sets the group is used in: [1], [2] or [1, 2]." }
+groupChangeProperties.moveTo = { type = "integer", minimum = 1, description = "edit: move the group to this position, as dragging it in the list." }
+groupChangeProperties.gems = { type = "array", maxItems = 12, items = { type = "object", properties = GEM_FIELDS, required = { "name" }, additionalProperties = false },
+	description = "add: the group's gems, in order." }
+
+-- Check every group and gem change, one after another, against a planned copy of the groups.
+-- Returns the steps to run. Fails, before anything changes, at the first wrong one.
+local function planGroupChanges(tab, requests)
+	local groups = plannedGroups(tab)
+	local steps = { }
+	for n, request in ipairs(requests) do
+		local where = s_format("groups[%d] (%s)", n - 1, request.action)
+		local step = { request = request, action = GROUP_ACTIONS[request.action] }
+		if request.action ~= "add" then
+			step.index = findPlanned(groups, request.group, "skill group", "label", where)
 		end
+		step.action.plan(tab, groups, step, where)
 		t_insert(steps, step)
 	end
 	return steps
 end
 
--- Tick or untick a group's weapon set checkboxes as clicks do, adding sets before removing any, so
--- that the window never refuses a step for leaving none.
-local function setWeaponSets(tab, wanted)
-	local changed = false
-	local states = { [1] = false, [2] = false }
-	for _, set in ipairs(wanted) do
-		states[set] = true
-	end
-	for _, pass in ipairs({ true, false }) do
-		for set = 1, 2 do
-			local control = tab.controls["set" .. set .. "Enabled"]
-			if states[set] == pass and (tab.displayGroup["set" .. set] and true or false) ~= pass then
-				control.state = pass
-				control.changeFunc(pass)
-				changed = true
+-- What Path of Building did with the weapon sets a change asked for, where it differs (a skill that
+-- reserves Spirit is put in both sets; a set whose weapons cannot use the skill is left out).
+local function weaponSetNotes(tab, steps)
+	local notes = { }
+	for _, step in ipairs(steps) do
+		local wanted = step.request.weaponSets
+		local group = step.group
+		if wanted and group then
+			local asked = { }
+			for _, set in ipairs(wanted) do
+				asked[set] = true
+			end
+			if (asked[1] or false) ~= (group.set1 or false) or (asked[2] or false) ~= (group.set2 or false) then
+				local index = isValueInArray(tab.socketGroupList, group)
+				t_insert(notes, s_format("Path of Building put group %s ('%s') in weapon set%s %s, not as asked: %s.",
+					tostring(index), StripEscapes(group.displayLabel or ""), group.set1 and group.set2 and "s" or "",
+					group.set1 and group.set2 and "1 and 2" or group.set1 and "1" or "2",
+					group.forcedBoth and "the skill reserves Spirit in all weapon sets"
+						or tab:IsSocketGroupWeaponSetLocked(group) and "its weapon sets follow the weapon that grants it"
+						or "the weapons in the other set cannot use the skill"))
 			end
 		end
 	end
-	return changed
+	return notes
 end
 
--- Run one planned change through the window's controls. Returns whether anything changed.
-local function runGroupChange(tab, step)
-	local request = step.request
-	local action = request.action
-	if action == "add" then
-		tab.controls.groupList.controls.new.onClick()
-		if request.label then
-			tab.controls.groupLabel:SetText(request.label, true)
-		end
-		if request.weaponSets then
-			setWeaponSets(tab, request.weaponSets)
-		end
-		for index, gem in ipairs(step.gems) do
-			chooseGem(tab, index, gem.data)
-			setGemFields(tab, index, gem.fields)
-		end
-		return true
-	end
-	selectGroup(tab, step.index)
-	local controls = tab.controls
-	local group = tab.displayGroup
-	local changed = false
-	if action == "edit" then
-		if request.label and request.label ~= (group.label or "") then
-			controls.groupLabel:SetText(request.label, true)
-			changed = true
-		end
-		for _, check in ipairs({ { "groupEnabled", "enabled" }, { "includeInFullDPS", "includeInFullDPS" } }) do
-			local value = request[check[1]]
-			if value ~= nil and (group[check[2]] and true or false) ~= value then
-				controls[check[1]].state = value
-				controls[check[1]].changeFunc(value)
-				changed = true
-			end
-		end
-		if request.weaponSets then
-			changed = setWeaponSets(tab, request.weaponSets) or changed
-		end
-		if request.moveTo and request.moveTo ~= step.index then
-			-- As the group list does when a drag ends
-			local list = controls.groupList
-			t_insert(list.list, request.moveTo, t_remove(list.list, step.index))
-			list:OnOrderChange(step.index, request.moveTo)
-			changed = true
-		end
-		return changed
-	elseif action == "delete" then
-		local list = controls.groupList
-		list:OnSelDelete(step.index, group)
-		-- A group with gems asks first
-		if main.popups[1] and main.popups[1].title == "Delete Socket Group" then
-			clickDialogButton("Delete")
-		end
-		return true
-	elseif action == "add_gem" then
-		chooseGem(tab, step.gemIndex, step.gemData)
-		setGemFields(tab, step.gemIndex, request)
-		return true
-	elseif action == "edit_gem" then
-		if step.gemData and group.gemList[step.gemIndex].gemId ~= step.gemData.id then
-			chooseGem(tab, step.gemIndex, step.gemData)
-			changed = true
-		end
-		return setGemFields(tab, step.gemIndex, request) or changed
-	elseif action == "delete_gem" then
-		tab:UpdateGemSlots()
-		tab.gemSlots[step.gemIndex].delete.onClick()
-		return true
-	end
-end
-
+-- Measured on 8 real builds through skills_get, which returns the same Skills tab: 2.5 to 8.4 KB, so
+-- the default size limit holds with the side bar stats that moved.
 T.Tool {
 	name = "skills_set",
 	title = "Change skill groups and gems",
@@ -683,12 +763,14 @@ T.Tool {
 		.. "one (label, Enabled, Include in Full DPS, weapon sets, move to a position as dragging it), delete one (answering the "
 		.. "window's confirmation), add, edit (gem, level, quality, count, enabled, corruption, the Vaal effect checkboxes) or "
 		.. "delete a gem. Name groups by position or label and gems by position or name; gem names go through the gem selector's "
-		.. "own search, which also takes abbreviations; an ambiguous or unknown name is refused with the matches. What the window "
-		.. "does not allow is refused too: deleting or changing the first gem of a group Path of Building adds itself (from an "
-		.. "item, a passive or the default attack), weapon sets of a group that follows its weapon or reserves Spirit in both, a "
-		.. "weapon set its weapons cannot use. Every change is checked first: one wrong change refuses the whole call before "
-		.. "anything changes. Limits Path of Building only warns about (5 supports, lineage supports, skill groups) are allowed "
-		.. "and listed in 'warnings'. The result is the Skills tab as skills_get reads it, with the side bar stats that moved.",
+		.. "own search, which also takes abbreviations, among the gems it offers; an ambiguous or unknown name is refused with "
+		.. "close names. What the window does not allow is refused too: deleting or changing the first gem of a group Path of "
+		.. "Building adds itself (from an item, a passive or the default attack), weapon sets of a group that follows its "
+		.. "weapon. Every change is checked first: one wrong change refuses the whole call before anything changes. Where Path "
+		.. "of Building puts a group in other weapon sets than asked (a skill that reserves Spirit goes in both; a set whose "
+		.. "weapons cannot use the skill is left out) the result's 'note' says so. Limits Path of Building only warns about "
+		.. "(5 supports, lineage supports, skill groups) are allowed and listed in 'warnings'. The result is the Skills tab as "
+		.. "skills_get reads it, with the side bar stats that moved.",
 	destructive = true,
 	modifies = true,
 	usesDialog = true,
@@ -706,11 +788,18 @@ T.Tool {
 		end
 		local steps = planGroupChanges(tab, requests)
 		for _, step in ipairs(steps) do
-			if runGroupChange(tab, step) then
+			if step.request.action ~= "add" then
+				selectGroup(tab, step.index)
+			end
+			if step.action.apply(tab, step) then
 				ctx:Changed()
 			end
+			step.group = tab.displayGroup
 		end
 		build:ProcessBuildFlag()
-		return skillsState(build)
+		local result = skillsState(build)
+		local notes = weaponSetNotes(tab, steps)
+		result.note = notes[1] and t_concat(notes, " ") or nil
+		return result
 	end,
 }
