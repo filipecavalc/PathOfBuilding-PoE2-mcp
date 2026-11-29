@@ -2,7 +2,7 @@
 
 This fork of Path of Building (PoE2) can run a small [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server,
 so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening and
-saving builds, the level, class and ascendancy. Every number comes from Path of Building's own calculations, and every
+saving builds, the level, class and ascendancy, and the Configuration tab. Every number comes from Path of Building's own calculations, and every
 change shows in the window as if it had been made by hand.
 
 The server is **off by default**.
@@ -61,12 +61,31 @@ requests, so you can see what a client did.
 | `build_notes` | A build's notes: the open build, a saved build, a code or a link, without opening it |
 | `build_stats` | The side bar as shown (Spirit and Deflection included), Path of Building's warnings, raw output values |
 | `build_edit` | Level and level mode, class and ascendancy, notes |
+| `config_get` | Configuration options that differ from their default, a search, or every option; whether the window shows each one for this build; configuration sets and custom modifier groups |
+| `config_set` | Change Configuration options, by var or label, or put them back to their default; wrong values are rejected one by one, with the reason. Switch, create, copy, rename and delete configuration sets. Add, edit, enable or disable, rename and delete custom modifier groups, with the lines Path of Building does not recognise |
+
+The Configuration tools work on the active configuration set, through the tab's own controls, so every change shows in the
+tab and marks the build unsaved. Option and custom modifier changes can be undone with Ctrl+Z in that tab, as changes made
+by hand; as in the window, its undo does not bring back a deleted configuration set.
+
+- `config_set` takes values as the window does: true or false for checkboxes, numbers as the box takes them (whole numbers
+  except a few options; some cannot be negative; at most 7 characters) and list entries by the label shown. Each wrong
+  value is refused with the reason (and the list's choices) while the others still apply. Setting an option to the value
+  it already has, the one Path of Building fills in by itself included, leaves the build as it was. At most 100 options
+  per call.
+- An option the build does not use can still be set; the result says so, as the window shows it in red (or hides it).
+- The set action and every custom modifier change are checked before anything changes: a set or group that does not
+  exist, a blank or too long set title (100 bytes, as the Manage dialog's box) or a missing text refuses the whole
+  call. The last configuration set cannot be deleted.
+- A set's custom modifier groups may take at most 5000 bytes of a result (titles, text and the lines Path of Building
+  does not recognise, which are listed); a change past that is refused unless it shrinks them. Real builds were
+  measured at about 150 bytes.
 
 Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
 them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
-characters at a time.
+characters at a time, and `config_get` lists every option 50 at a time (up to 200).
 
 ## Running from the repository
 
@@ -105,8 +124,9 @@ in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers; `server/disc
 **Frames.** Everything runs on the main thread between frames, on the objects the UI uses. SimpleGraphic skips `OnFrame`
 for an unfocused window unless a coroutine is yielded, so while the server runs it keeps one yielded and `McpServer:Poll`
 waits in `socket.select` (at most 90 ms) while nobody uses the window. Changes to Path of Building's own files are
-kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, and `buildMode:ProcessBuildFlag` and
-`buildMode:HasUnsavedChanges` in `Build.lua`.
+kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, `buildMode:ProcessBuildFlag` and
+`buildMode:HasUnsavedChanges` in `Build.lua`, and each Configuration option control's `eligible` in `ConfigTab.lua`
+(whether the build shows the option, whatever the search box and *Show All* say).
 
 **Adding a tool.** Register it in the matching `McpTools/*.lua` with `T.Tool { name, title, description, input, required,
 readOnly/destructive/idempotent/openWorld, modifies/usesDialog/replacesBuild, needsBuild, maxBytes, run }`. Call the same

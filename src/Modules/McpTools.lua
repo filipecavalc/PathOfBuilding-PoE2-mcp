@@ -29,7 +29,8 @@ local M = { }
 -- limit is set from what it returns for real builds.
 M.DEFAULT_MAX_BYTES = 48 * 1024
 
-local DIALOG_OPEN = "A dialog is open in Path of Building; ask the user to finish or close it first, then try again."
+local CHANGES_STAY = " (Changes made before this error stay, and show in Path of Building as unsaved.)"
+local DIALOG_OPEN ="A dialog is open in Path of Building; ask the user to finish or close it first, then try again."
 
 local function failureMessage(err)
 	if type(err) == "table" and err.mcpFailure then
@@ -74,6 +75,7 @@ local INSTRUCTIONS = t_concat({
 	"Start with app_status, and read the open build with build_stats before changing anything.",
 	"Changes made here show in the window and mark the build as unsaved; the server never saves on its own.",
 	"Never discard the user's unsaved work unless they agreed.",
+	"For the Configuration tab (enemy, buffs, conditions, configuration sets, custom modifiers), read it with config_get first and give config_set the var names it lists.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
 
@@ -175,6 +177,10 @@ function Registry:Helpers()
 	local T = { }
 	T.Object = McpProtocol.Object
 	T.Array = McpProtocol.Array
+	--- The size of a value in a result, in bytes as it is sent.
+	function T.EncodedSize(value)
+		return #McpProtocol.Encode(value)
+	end
 	T.DIALOG_OPEN = DIALOG_OPEN
 
 	--- Register a tool.
@@ -328,8 +334,7 @@ function Registry:Call(def, args, finish)
 			build.buildFlag = true
 			build:ProcessBuildFlag()
 			if not ok or result == nil then
-				message = (ok and (message or "the tool returned no result") or failureMessage(result))
-					.. " (Changes made before this error stay, and show in Path of Building as unsaved.)"
+				message = (ok and (message or "the tool returned no result") or failureMessage(result)) .. CHANGES_STAY
 				return finish(nil, message)
 			end
 			if outputBefore and type(result) == "table" and result.statChanges == nil then
@@ -345,7 +350,7 @@ function Registry:Call(def, args, finish)
 		local limit = def.maxBytes or M.DEFAULT_MAX_BYTES
 		if size > limit then
 			return finish(nil, s_format("The result is %d KB, over this tool's %d KB limit. Ask for less: narrow the request, or page with limit and offset where the tool offers them.",
-				m_ceil(size / 1024), m_floor(limit / 1024)))
+				m_ceil(size / 1024), m_floor(limit / 1024)) .. (ctx.changed and CHANGES_STAY or ""))
 		end
 		return finish(result)
 	end
@@ -426,7 +431,7 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build" }
+local TOOL_FILES = { "Build", "Config" }
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()
