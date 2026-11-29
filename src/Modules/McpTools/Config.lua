@@ -254,7 +254,11 @@ local function findOption(name)
 		end
 		return nil, "several options have this label; give the var of the one meant", { matches = T.Array(candidates) }
 	end
-	return nil, "no option has this var or label; the closest are listed", { closest = T.Array(closestOptions(name)) }
+	local closest = closestOptions(name)
+	if not closest[1] then
+		return nil, "no option has this var or label, nor one close to it; config_get's search finds options by any word"
+	end
+	return nil, "no option has this var or label; the closest are listed", { closest = T.Array(closest) }
 end
 
 -- A rejection as one line of text, for a failure message.
@@ -349,7 +353,8 @@ local CONTROL_KINDS = {
 		default = function(data)
 			return data.defaultState and numberText(data.defaultState) or ""
 		end,
-		-- The value an empty box shows is the automatic one, so typing that in changes nothing.
+		-- An empty box holds the automatic value, or else the tab's default (which saving drops
+		-- anyway), so typing that in changes nothing.
 		holds = function(control, set, data, state)
 			local input = set.input[data.var]
 			if state == "" then
@@ -357,6 +362,9 @@ local CONTROL_KINDS = {
 			end
 			if input == nil then
 				input = set.placeholder[data.var]
+			end
+			if input == nil then
+				input = data.defaultState or 0
 			end
 			return input == tonumber(state)
 		end,

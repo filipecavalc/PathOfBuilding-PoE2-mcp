@@ -301,6 +301,9 @@ describe("MCP config tools", function()
 			local unknown = ok("config_set", { options = object({ buffOnslaught = false, ["onslaught buff"] = true }) }).rejected[1]
 			assert.are.equals("onslaught buff", unknown.option)
 			assert.are.equals("buffOnslaught", unknown.closest[1].var)
+			local nothing = ok("config_set", { options = object({ buffOnslaught = true, buffFortification = true }) }).rejected[1]
+			assert.is_nil(nothing.closest)
+			assert.is_truthy(nothing.reason:find("config_get", 1, true), nothing.reason)
 		end)
 
 		it("rejects each value the window would not take, with the reason, and still applies the others", function()
@@ -351,6 +354,12 @@ describe("MCP config tools", function()
 			assert.are.equals(0, #result.changed)
 			assert.are.same({ "resistancePenalty", "buffOnslaught", "enemyPhysicalReduction", "enemyFireResist", "enemyArmour" }, result.unchanged)
 			assert.are.equals("", build.configTab.varControls.enemyFireResist.buf)
+			assert.is_falsy(build:HasUnsavedChanges())
+			-- Without a boss, the box is empty with no automatic value: it holds the tab's default, 0
+			ok("config_set", { options = object({ enemyIsBoss = "No" }) })
+			assert.is_nil(byVar(ok("config_get", { search = "enemyFireResist" }).options).enemyFireResist.automatic)
+			markSaved()
+			assert.are.same({ "enemyFireResist" }, ok("config_set", { options = object({ enemyFireResist = 0 }) }).unchanged)
 			assert.is_falsy(build:HasUnsavedChanges())
 		end)
 
