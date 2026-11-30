@@ -3,6 +3,10 @@ local McpProtocol = LoadModule("Modules/McpProtocol")
 
 local registry
 
+-- Path of Building's own side bar comparison. TestItemsTab_spec replaces it on the build, a table every
+-- spec shares, and leaves it replaced; the results here report what it writes.
+local addStatComparesToTooltip = LoadModule("Modules/Build").AddStatComparesToTooltip
+
 -- Items from real PoE2 builds.
 local HELMET = [[Rarity: RARE
 Onslaught Glance
@@ -135,6 +139,7 @@ describe("MCP items tools", function()
 			main:ClosePopup()
 		end
 		newBuild()
+		build.AddStatComparesToTooltip = addStatComparesToTooltip
 		registry = McpTools.New({ })
 		assert.is_true(registry:Load("Items", function(T)
 			LoadModule("Modules/McpTools/Items", T)
@@ -817,7 +822,7 @@ describe("MCP items tools", function()
 			assert.are.equals(result.changes[1].id, build.itemsTab.itemSets[1]["Ring 1"].selItemId)
 		end)
 
-		it("switches the set and the weapon set in one call, and the calculation follows the weapon set", function()
+		it("switches the set and the weapon set in one call, and the side bar shows what the weapon set changes", function()
 			-- The calculation uses the main skill's weapon set; a skill in both follows the window's
 			build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
 			build.mainSocketGroup = #build.skillsTab.socketGroupList
@@ -826,7 +831,8 @@ describe("MCP items tools", function()
 			local result = ok("items_set", { weaponSet = 2 })
 			-- The staff in Weapon Set I no longer counts
 			assert.is_true(build.calcsTab.mainOutput.Life < lifeBefore)
-			assert.is_table(result.statChanges)
+			local moved = table.concat(result.statChanges, "\n")
+			assert.is_truthy(moved:find("Life", 1, true), moved)
 			ok("items_set", { set = { action = "new", name = "Spare" } })
 			build.itemsTab.activeItemSet.useSecondWeaponSet = true
 			result = ok("items_set", { set = { action = "switch", target = 1 }, weaponSet = 1,
@@ -1110,6 +1116,123 @@ describe("MCP items tools", function()
 			assert.is_nil(message:find("Leather", 1, true), message)
 			message = select(2, call("items_set", { changes = { { action = "add", unique = "The Anvil", text = HELMET } } }))
 			assert.is_truthy(message:find("one of", 1, true), message)
+		end)
+	end)
+	describe("items_get tooltip", function()
+		local function tooltip(request)
+			return ok("items_get", { tooltip = request }).tooltip
+		end
+
+		local function headers(tip)
+			local list = { }
+			for _, comparison in ipairs(tip.comparisons) do
+				table.insert(list, comparison.header)
+			end
+			return list
+		end
+
+		local function hasLine(tip, wanted)
+			for _, line in ipairs(tip.lines) do
+				if line == wanted then
+					return true
+				end
+			end
+			return false
+		end
+
+		it("gives a build item's tooltip as the window shows it, with what taking it out of its slot changes", function()
+			local helmet = equip(HELMET, "Helmet")
+			local tip = tooltip({ item = helmet.id })
+			assert.are.equals(helmet.name, tip.name)
+			assert.is_true(hasLine(tip, "Onslaught Glance"))
+			assert.is_true(hasLine(tip, "+37 to maximum Life"))
+			assert.are.same({ "Removing this item from Helmet will give you:" }, headers(tip))
+			assert.is_true(tip.comparisons[1].changes > 0)
+			assert.is_true(hasLine(tip, "Removing this item from Helmet will give you:"))
+		end)
+
+		it("compares a pasted item with what is in each slot it fits, an empty one too, without adding it", function()
+			local old = equip("Rarity: RARE\nOld Band\nIron Ring\nImplicits: 0\n+10 to maximum Life", "Ring 1")
+			local text = "Rarity: RARE\nNew Band\nIron Ring\nImplicits: 0\n+50 to maximum Life"
+			local tip = tooltip({ text = text })
+			local list = headers(tip)
+			assert.is_true(contains(list, "Equipping this item in Ring 2 will give you:"), table.concat(list, " | "))
+			assert.is_true(contains(list, "Equipping this item in Ring 1 will give you:\n(replacing " .. old.name .. ")"), table.concat(list, " | "))
+			assert.are.equals(1, #build.itemsTab.itemOrderList)
+			-- Each comparison names its slot and the item it replaces
+			for _, comparison in ipairs(tip.comparisons) do
+				if comparison.slot == "Ring 1" then
+					assert.are.equals(old.name, comparison.replacing)
+				else
+					assert.are.equals("Ring 2", comparison.slot)
+					assert.is_nil(comparison.replacing)
+				end
+			end
+			-- One slot only, as hovering it with "show tooltips only for affected slots"
+			assert.are.same({ "Equipping this item in Ring 2 will give you:" }, headers(tooltip({ text = text, slot = "Ring 2" })))
+			assert.is_truthy(select(2, call("items_get", { tooltip = { text = text, item = old.id } })):find("one of", 1, true))
+			-- Only a slot the window shows and that takes the item
+			local message = select(2, call("items_get", { tooltip = { text = HELMET, slot = "Ring 1" } }))
+			assert.is_truthy(message:find("does not go in Ring 1", 1, true), message)
+			assert.is_truthy(message:find("Helmet", 1, true), message)
+			message = select(2, call("items_get", { tooltip = { text = text, slot = "Ring 3" } }))
+			assert.is_truthy(message:find("hides Ring 3", 1, true), message)
+		end)
+
+		it("says what turning a flask or charm on or off changes", function()
+			local tip = tooltip({ text = "New Item\nLesser Life Flask" })
+			assert.are.same({ "Activating this flask will give you:" }, headers(tip))
+			assert.is_nil(tip.comparisons[1].slot)
+			local flask = equip("New Item\nLesser Life Flask", "Flask 1")
+			build.itemsTab.slots["Flask 1"].controls.activate.changeFunc(true)
+			frame()
+			assert.are.same({ "Deactivating this flask will give you:" }, headers(tooltip({ item = flask.id })))
+			tip = tooltip({ text = "New Item\nSilver Charm" })
+			assert.are.same({ "Activating this charm will give you:" }, headers(tip))
+		end)
+
+		it("gives a database item's tooltip, with its variant chosen", function()
+			local tip = tooltip({ unique = "The Anvil", variants = { { dropdown = 1, choice = "Pre 0.2.0" } } })
+			assert.are.equals("The Anvil, Bloodstone Amulet", tip.name)
+			assert.is_true(hasLine(tip, "20% increased Block chance"))
+			assert.is_true(contains(headers(tip), "Equipping this item in Amulet will give you:"))
+			local rareName
+			for name, item in pairs(main.rareDB.list) do
+				if item.type == "Belt" then
+					rareName = name
+					break
+				end
+			end
+			tip = tooltip({ rare = rareName })
+			assert.are.equals(rareName, tip.name)
+			assert.are.same({ "Belt" }, (function()
+				local slots = { }
+				for _, comparison in ipairs(tip.comparisons) do
+					table.insert(slots, comparison.slot)
+				end
+				return slots
+			end)())
+		end)
+
+		it("leaves the build, the editor and the stat differences option as they were", function()
+			local helmet = equip(HELMET, "Helmet")
+			local open = new("Item"):Item(BELT)
+			build.itemsTab:SetDisplayItem(open)
+			build.itemsTab.showStatDifferences = false
+			markSaved()
+			local before = build:SaveDB("code")
+			local tip = tooltip({ text = "Rarity: RARE\nGrim Visage\nAncestral Tiara\nImplicits: 0\n+20 to maximum Life", slot = "Helmet" })
+			assert.is_true(tip.statDifferencesOff)
+			assert.is_true(#tip.comparisons > 0)
+			-- The window's tip for stat differences that are on would say the opposite of what it shows
+			for _, line in ipairs(tip.lines) do
+				assert.is_nil(line:find("Ctrl+D", 1, true), line)
+			end
+			assert.are.equals(before, build:SaveDB("code"))
+			assert.is_false(build.modFlag)
+			assert.are.equals(open, build.itemsTab.displayItem)
+			assert.is_false(build.itemsTab.showStatDifferences)
+			assert.are.equals(helmet.id, build.itemsTab.slots["Helmet"].selItemId)
 		end)
 	end)
 end)
