@@ -289,6 +289,31 @@ describe("MCP tools", function()
 			assert.is_false(registry:HasPending())
 		end)
 
+		it("answers a deferred call once, with the failure, when finishing it raises", function()
+			local resolver
+			load({ tool({ name = "halfDeferred", readOnly = false, modifies = true, input = { }, run = function(args, ctx)
+				ctx:Changed()
+				return T.Defer(function(resolve) resolver = resolve end, 5)
+			end }) })
+			local answers = { }
+			registry.tools.call(registry.tools.find("halfDeferred"), { }, function(result, message)
+				table.insert(answers, { result = result, message = message })
+			end)
+			local original = rawget(build, "ProcessBuildFlag")
+			build.ProcessBuildFlag = function() error("recalculation broke") end
+			resolver({ done = true })
+			build.ProcessBuildFlag = original
+			assert.are.equals(1, #answers)
+			assert.is_nil(answers[1].result)
+			assert.is_truthy(answers[1].message:find("recalculation broke", 1, true), answers[1].message)
+			assert.is_truthy(answers[1].message:find("unsaved", 1, true), answers[1].message)
+			resolver({ done = 2 })
+			now = now + 10000
+			registry:OnFrame()
+			assert.are.equals(1, #answers)
+			assert.is_false(registry:HasPending())
+		end)
+
 		it("gives a deferred tool's work a turn every frame until it answers, and fails it if the work fails", function()
 			local turns = 0
 			load({
