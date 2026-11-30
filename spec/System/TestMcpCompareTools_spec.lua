@@ -635,6 +635,135 @@ describe("MCP Compare tools", function()
 		end)
 	end)
 
+	describe("compare_copy", function()
+		it("copies the comparison's tree as 'Copy tree' does, and makes it active with use", function()
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local result = ok("compare_copy", { what = "tree", use = true })
+			assert.are.equals(2, build.treeTab.activeSpec)
+			assert.is_true(result.tree.active)
+			assert.is_true(build.spec.allocNodes[45918] ~= nil)
+			assert.is_truthy(result.statChanges[1])
+			assert.is_truthy(build:HasUnsavedChanges())
+			result = ok("compare_copy", { what = "tree" })
+			assert.are.equals(3, #build.treeTab.specList)
+			assert.are.equals(3, result.tree.index)
+			assert.matches("%(Compared%)$", result.tree.title)
+			assert.is_false(result.tree.active)
+			assert.are.equals(2, build.treeTab.activeSpec)
+		end)
+
+		it("says which tree is active when a copy has the title of another, as the window's loadouts pick", function()
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			ok("compare_copy", { what = "tree" })
+			-- A second copy titled as the first: Path of Building makes the first one active
+			local result = ok("compare_copy", { what = "tree", use = true })
+			assert.is_false(result.tree.active)
+			assert.are.equals(2, result.activeTree.index)
+		end)
+
+		it("copies an item, or equips it in the same slot", function()
+			newBuild()
+			equip(BELT, "Belt")
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local result = ok("compare_copy", { what = "item", slot = "Belt" })
+			assert.are.equals("Hypnotic Trap, Linen Belt", build.itemsTab.items[result.item.id].name)
+			assert.is_false(result.equipped)
+			assert.are.equals(0, build.itemsTab.slots["Belt"].selItemId)
+			result = ok("compare_copy", { what = "item", slot = "belt", use = true })
+			assert.is_true(result.equipped)
+			assert.are.equals(result.item.id, build.itemsTab.slots["Belt"].selItemId)
+		end)
+
+		it("refuses a slot the comparison leaves empty, or one the open build does not show, copying nothing", function()
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			equip("Rarity: RARE\nGlyph Gleam\nRuby\nItem Level: 80\n--\n+20 to maximum Life", "Jewel 7960")
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local count = 0
+			for _ in pairs(build.itemsTab.items) do count = count + 1 end
+			assert.matches("no item", fails("compare_copy", { what = "item", slot = "Helmet" }))
+			-- The new build's tree does not allocate the socket
+			assert.matches("Jewel 7960", fails("compare_copy", { what = "item", slot = "Jewel 7960", use = true }))
+			local after = 0
+			for _ in pairs(build.itemsTab.items) do after = after + 1 end
+			assert.are.equals(count, after)
+			-- Copying it to the item list is still allowed, as the window's Copy
+			ok("compare_copy", { what = "item", slot = "Jewel 7960" })
+			assert.matches("^slot: ", fails("compare_copy", { what = "item", slot = "Nowhere" }))
+			assert.matches("'slot' is for", fails("compare_copy", { what = "tree", slot = "Helmet" }))
+		end)
+
+		it("equips a jewel in a socket the open build's tree allocates; a tree copy leaves its jewels out", function()
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			equip("Rarity: RARE\nGlyph Gleam\nRuby\nItem Level: 80\n--\n+20 to maximum Life", "Jewel 7960")
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local result = ok("compare_copy", { what = "item", slot = "Jewel 7960", use = true })
+			assert.is_true(result.equipped)
+			assert.are.equals(result.item.id, build.itemsTab.slots["Jewel 7960"].selItemId)
+			assert.is_truthy(result.statChanges[1])
+			local tree = ok("compare_copy", { what = "tree" }).tree
+			assert.is_nil(next(build.treeTab.specList[tree.index].jewels))
+		end)
+
+		it("copies the configuration as the tab's button, listing what changed and what still differs", function()
+			newBuild()
+			build.configTab.input.usePowerCharges = true
+			build.configTab:BuildModList()
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			build.configTab.input.useFrenzyCharges = true
+			build.configTab:BuildModList()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local result = ok("compare_copy", { what = "config" })
+			assert.is_true(build.configTab.input.usePowerCharges)
+			local charges = find(result.config.changed, "var", "usePowerCharges")
+			assert.are.equals("No", charges.before)
+			assert.are.equals("Yes", charges.after)
+			-- Only options whose control shows another value
+			for _, option in ipairs(result.config.changed) do
+				assert.are_not.equals(option.before, option.after)
+			end
+			-- The button does not clear what only the open build has
+			assert.is_true(build.configTab.input.useFrenzyCharges)
+			assert.is_truthy(find(result.config.stillDifferent, "var", "useFrenzyCharges"))
+		end)
+
+		it("refuses while the user has a dialog open", function()
+			local xml = otherBuildXML(70)
+			newBuild()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			main:OpenMessagePopup("Note", "The user's own dialog")
+			assert.matches("dialog", fails("compare_copy", { what = "tree" }))
+			assert.are.equals(1, #build.treeTab.specList)
+		end)
+	end)
+
 	describe("compare_get calcs and config", function()
 		it("gives the Calcs rows that differ, filtered and in pages", function()
 			local xml = otherBuildXML(70)

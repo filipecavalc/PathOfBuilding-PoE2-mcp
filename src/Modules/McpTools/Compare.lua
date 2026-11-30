@@ -600,7 +600,7 @@ local function itemInfo(item)
 end
 
 -- The slot itemSlot names: a slot's name, a jewel socket's label, or "Jewel <node id>".
-local function findItemSlot(slots, ref)
+local function findItemSlot(slots, ref, argName)
 	local found, names = { }, { }
 	for _, slot in ipairs(slots) do
 		t_insert(names, slot.nodeId and s_format("'%s' (Jewel %d)", slot.slot, slot.nodeId) or "'" .. slot.slot .. "'")
@@ -615,9 +615,9 @@ local function findItemSlot(slots, ref)
 		for _, slot in ipairs(found) do
 			t_insert(ids, "Jewel " .. slot.nodeId)
 		end
-		T.Fail("itemSlot: several jewel sockets are called '%s'; give one of %s.", ref, table.concat(ids, ", "))
+		T.Fail("%s: several jewel sockets are called '%s'; give one of %s.", argName, ref, table.concat(ids, ", "))
 	end
-	T.Fail("itemSlot: no slot is '%s'. The slots are: %s.", ref, table.concat(names, ", "))
+	T.Fail("%s: no slot is '%s'. The slots are: %s.", argName, ref, table.concat(names, ", "))
 end
 
 local function compareItems(build, entry, onlyDifferences, listSlots, slotName)
@@ -625,7 +625,7 @@ local function compareItems(build, entry, onlyDifferences, listSlots, slotName)
 	local slots = itemSlots(build, entry)
 	local result = { }
 	if slotName then
-		local slot = findItemSlot(slots, slotName)
+		local slot = findItemSlot(slots, slotName, "itemSlot")
 		local function lines(item, other)
 			local list = { }
 			for _, drawn in ipairs(drawnText(ct.DrawItemExpanded, ct, item, 0, 0, 0, tradeHelpers.buildModMap(other))) do
@@ -936,20 +936,22 @@ local function configShown(varData, showAll)
 		or varData.ifEnemyCond or varData.legacy)
 end
 
+-- A Configuration option's value as the Config view's control shows it: a check box as Yes or No, a list
+-- by its label (its first entry when not set), a number box as typed (blank when not set).
+local function configValueShown(ct, varData, value)
+	if varData.type == "check" then
+		return clean(ct:FormatConfigValue(varData, value or false))
+	elseif varData.type == "list" then
+		return clean(ct:FormatConfigValue(varData, value == nil and varData.list[1] and varData.list[1].val or value))
+	end
+	return value == nil and "" or tostring(value)
+end
+
 -- The Config view's options that differ (CompareTab:LayoutConfigView), each section's differing options
 -- first, with each build's value as its control shows it.
 local function compareConfig(build, entry, onlyDifferences, showAll)
 	local ct = build.compareTab
 	local pInput, cInput = build.configTab.input or { }, entry.configTab.input or { }
-	local function shown(varData, value, normalised)
-		if varData.type == "check" then
-			return clean(ct:FormatConfigValue(varData, normalised))
-		elseif varData.type == "list" then
-			return clean(ct:FormatConfigValue(varData, value == nil and varData.list[1] and varData.list[1].val or value))
-		end
-		-- A number box shows nothing when the option is not set
-		return value == nil and "" or tostring(value)
-	end
 	local options, differing, same = { }, { }, { }
 	local section
 	local function endSection()
@@ -973,8 +975,8 @@ local function compareConfig(build, entry, onlyDifferences, showAll)
 					section = section,
 					var = varData.var,
 					label = clean(varData.label or varData.var),
-					yours = shown(varData, pValue, pNormal),
-					compared = shown(varData, cValue, cNormal),
+					yours = configValueShown(ct, varData, pValue),
+					compared = configValueShown(ct, varData, cValue),
 				})
 			end
 		end
@@ -1053,6 +1055,173 @@ T.Tool {
 				result.config = compareConfig(build, entry, onlyDifferences, args.configShowAll)
 			end
 		end
+		return result
+	end,
+}
+
+------------------------------------------------------------------------------
+-- Copying from a comparison
+------------------------------------------------------------------------------
+
+-- Run fn with the comparison as the one the tab shows, as the tab's copy buttons act on that one, and the
+-- tab showing what it showed before afterwards.
+local function withShown(ct, index, fn)
+	local previous = ct.activeCompareIndex
+	ct.activeCompareIndex = index
+	local ok, err = pcall(fn)
+	ct.activeCompareIndex = previous
+	if not ok then
+		error(err, 0)
+	end
+end
+
+local function copyTree(build, ct, index, use, ctx)
+	local treeTab = build.treeTab
+	local before = #treeTab.specList
+	-- Marked first: a failure partway still leaves the build marked unsaved
+	ctx:Changed()
+	withShown(ct, index, function()
+		ct:CopyCompareSpecToPrimary(use)
+	end)
+	if #treeTab.specList == before then
+		T.Fail("Path of Building did not copy the tree.")
+	end
+	local spec = treeTab.specList[#treeTab.specList]
+	local active = treeTab.specList[treeTab.activeSpec]
+	return {
+		tree = { index = #treeTab.specList, title = clean(spec.title), active = treeTab.activeSpec == #treeTab.specList },
+		-- Switching to a tree syncs the loadouts, which pick the first tree of a title: a copy titled as
+		-- an earlier one leaves that one active, as in the window.
+		activeTree = { index = treeTab.activeSpec, title = clean(active.title or "Default") },
+	}
+end
+
+-- Why an item cannot be equipped in a slot of the open build, or nil: the window does not show the slot, or
+-- the slot does not take the item.
+local function equipRefusal(tab, slotName, item)
+	local slot = tab.slots[slotName]
+	if not slot then
+		return "the open build has no such slot"
+	end
+	-- As the tab's Equip, a weapon slot takes the item whichever weapon set the Items tab shows
+	if not slot.weaponSet and not slot:IsShown() then
+		return slot.nodeId and "the open build's tree does not allocate that socket"
+			or "the window does not show that slot in the open build"
+	end
+	if not tab:IsItemValidForSlot(item, slotName) then
+		return "that slot does not take the item"
+	end
+end
+
+local function copyItem(build, ct, entry, slotRef, use, ctx)
+	if not slotRef then
+		T.Fail("Give the 'slot' of the comparison's item (compare_get with sections ['items'] lists them).")
+	end
+	local slot = findItemSlot(itemSlots(build, entry), slotRef, "slot")
+	if not slot.cItem or not slot.cItem.raw then
+		T.Fail("The comparison has no item in %s.", slot.slot)
+	end
+	local slotName = slot.nodeId and ("Jewel " .. slot.nodeId) or slot.slot
+	local tab = build.itemsTab
+	if use then
+		-- What every frame does before drawing the Items tab: its tree sockets follow the allocated passives.
+		tab:UpdateSockets()
+		local item = new("Item"):Item(slot.cItem.raw)
+		item:NormaliseQuality()
+		local refusal = equipRefusal(tab, slotName, item)
+		if refusal then
+			T.Fail("Cannot equip it in %s: %s%s. Copy it without 'use' to add it to the item list only.", slotName, refusal,
+				slot.notes and (" (" .. table.concat(slot.notes, " ") .. ")") or "")
+		end
+	end
+	-- ItemsTab:AddItem takes the lowest free id: the new item is the one that was not there before.
+	local before = { }
+	for id in pairs(tab.items) do
+		before[id] = true
+	end
+	ctx:Changed()
+	ct:CopyCompareItemToPrimary(slotName, entry, use)
+	local copied
+	for id, item in pairs(tab.items) do
+		if not before[id] then
+			copied = item
+		end
+	end
+	if not copied then
+		T.Fail("Path of Building did not copy the item.")
+	end
+	return {
+		item = { id = copied.id, name = clean(copied.name) },
+		slot = slotName,
+		equipped = tab.slots[slotName] ~= nil and tab.slots[slotName].selItemId == copied.id,
+	}
+end
+
+-- The options the copy changed, as their controls show them before and after, in the Config view's order.
+local function copyConfig(build, ct, entry, index, ctx)
+	local input = build.configTab.input
+	local before = copyTable(input, true)
+	ctx:Changed()
+	withShown(ct, index, function()
+		ct:CopyCompareConfig()
+	end)
+	local changed = { }
+	for _, varData in ipairs(ct.configOptions) do
+		if varData.var and CONFIG_CONTROL_TYPES[varData.type] and (varData.type ~= "list" or varData.list) then
+			local was, now = configValueShown(ct, varData, before[varData.var]), configValueShown(ct, varData, input[varData.var])
+			if was ~= now then
+				t_insert(changed, { var = varData.var, label = clean(varData.label or varData.var), before = was, after = now })
+			end
+		end
+	end
+	build:ProcessBuildFlag()
+	return { config = { changed = T.Array(changed), stillDifferent = compareConfig(build, entry, true).options } }
+end
+
+T.Tool {
+	name = "compare_copy",
+	title = "Copy from a comparison",
+	description = "Copies from a comparison (compare_set adds them) into the open build, as the Compare tab's buttons do. "
+		.. "'tree' adds the comparison's active passive tree to the tree list as '<title> (Compared)', without its jewels "
+		.. "(\"Copy tree\"); with 'use' it also becomes the active tree (\"Copy and use\"). 'item' adds the comparison's item in "
+		.. "'slot' to the item list (\"Copy\"); with 'use' it is also equipped in that slot (\"Equip\"), refused when the open "
+		.. "build does not show the slot (Ring 3 without the extra ring slot, a jewel socket its tree does not allocate) or it "
+		.. "does not take the item; as the window's Equip, a weapon swap slot takes it whichever weapon set the Items tab "
+		.. "shows. 'config' copies the comparison's Configuration options into the open build's active "
+		.. "configuration set (\"Copy Config from Compare Build\"); as the button, options only the open build has are kept, "
+		.. "and the result lists the options changed and those still different. The build is marked unsaved and statChanges "
+		.. "lists what changed. An item copy can be undone with Ctrl+Z in the Items tab; as in the window, a tree or "
+		.. "configuration copy adds no undo step of its own.",
+	destructive = true,
+	modifies = true,
+	input = {
+		what = { type = "string", enum = { "tree", "item", "config" }, description = "What to copy." },
+		comparison = { type = { "integer", "string" }, description = "The comparison to copy from, by number or label (default: the one the tab shows)." },
+		slot = { type = "string", description = "item: the comparison's slot, as compare_get's items list it ('Helmet', 'Ring 1', a jewel socket's label or 'Jewel <node id>')." },
+		use = { type = "boolean", description = "tree: make the copy the active tree; item: equip it in the same slot." },
+	},
+	required = { "what" },
+	run = function(args, ctx)
+		local build = T.Build()
+		local ct = build.compareTab
+		local entry, index = findComparison(ct, args.comparison)
+		rebuilt(entry)
+		build:ProcessBuildFlag()
+		if args.what ~= "item" and args.slot ~= nil then
+			T.Fail("'slot' is for copying an item; leave it out for '%s'.", args.what)
+		elseif args.what == "config" and args.use ~= nil then
+			T.Fail("'use' is for a tree or an item; the configuration is copied into the active configuration set.")
+		end
+		local result
+		if args.what == "tree" then
+			result = copyTree(build, ct, index, args.use == true, ctx)
+		elseif args.what == "item" then
+			result = copyItem(build, ct, entry, args.slot, args.use == true, ctx)
+		else
+			result = copyConfig(build, ct, entry, index, ctx)
+		end
+		result.comparison = index
+		result.label = clean(entry.label)
 		return result
 	end,
 }

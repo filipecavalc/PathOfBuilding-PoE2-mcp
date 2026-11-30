@@ -73,7 +73,7 @@ describe("MCP tools", function()
 			for _, name in ipairs({ "app_status", "builds_list", "build_open", "build_save", "build_export", "build_notes", "build_stats", "build_edit", "items_get", "items_set", "items_db_search" }) do
 				assert.is_truthy(registry.tools.find(name), name)
 			end
-			for _, name in ipairs({ "compare_get", "compare_set" }) do
+			for _, name in ipairs({ "compare_get", "compare_set", "compare_copy" }) do
 				assert.is_truthy(registry.tools.find(name), name)
 			end
 		end)
