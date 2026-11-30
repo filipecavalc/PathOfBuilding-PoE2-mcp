@@ -2,9 +2,9 @@
 
 This fork of Path of Building (PoE2) can run a small [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server,
 so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening and
-saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs, what a change would do before
-making it, and the Calcs tab. Every number comes from Path of Building's own calculations, and every change shows in the window
-as if it had been made by hand.
+saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs, comparing builds,
+importing your characters, what a change would do before making it, and the Calcs tab. Every number comes from Path of
+Building's own calculations, and every change shows in the window as if it had been made by hand.
 
 The server is **off by default**.
 
@@ -74,6 +74,11 @@ requests, so you can see what a client did.
 | `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
 | `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
 | `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
+| `compare_get` | The Compare tab: the builds compared with the open one, their sets and main skill, and the Summary's stats; on request the tree, items (one slot's mod lines marked as the expanded view marks them), skills, calcs and configuration as the tab compares them |
+| `compare_set` | Add a build to compare (a code, a link, a saved build or a copy of the open build), remove one, pick the one shown and its tree, item, skill and configuration sets and main skill |
+| `compare_copy` | Copy a compared build's tree, one of its items (or equip it) or its configuration into the open build, as the tab's buttons do |
+| `compare_power` | The Compare tab's Power Report: how much each passive, item, skill group, support and option the compared build has would change a metric of the open build (spread over frames) |
+| `import_character` | List the characters of the Path of Exile account Path of Building is signed in to, and import one into the open build through the Import/Export tab |
 | `simulate` | What a change would do, without making it: one item in a slot (or a slot emptied) or one character rune, flasks and charms turned on or off, passives removed and allocated, Configuration options; the side bar stats that change, as Path of Building's tooltips word them, the requirement warnings afterwards, and raw numbers before and after |
 | `calcs_breakdown` | The Calcs tab's cells with the values it shows, for the skill, mode and actor it details or another chosen for the call; one cell's breakdown, as hovering it shows it (the formula's lines, the tables of modifiers with their source, items, damage types) |
 
@@ -173,6 +178,36 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   attribute choices. Comparing trees, per-passive notes, importing tree links and the timeless jewel finder are not
   offered.
 
+The Compare tools work through the Compare tab's own paths (its import, the build list and Remove, the set and skill lists
+above its views, the Copy tree, Copy, Equip and Copy Config buttons, its Power Report), and read what its views show.
+Comparisons are kept only while the build is open, as in the window: they are not saved with it and adding or changing
+them does not mark the build unsaved, so `compare_set` works with a dialog open.
+
+- A comparison is added from a build code, a build link (the same sites as `build_open`), a saved build in the builds
+  folder, or a copy of the open build as it is now; it becomes the one shown. Comparisons are named by number or label.
+- `compare_get` gives the Summary's stats as the tab writes them, and on request the other views: passives only one side
+  has (small passives counted, all of them in pages), passives in another weapon set or with another attribute, each
+  slot's items with the tab's (match) / (different) / (missing) / (extra) mark (as the tab, two items with the same name
+  match), skill groups paired as the tab pairs them, the Calcs rows and the Configuration options that differ. Only
+  differences unless `onlyDifferences` is false. Measured on real builds: about 22 KB with every view, 9 to 21 KB per view
+  with everything listed, up to 42 KB for every option with `configShowAll`; asking for all of it at once is refused as
+  over the 48 KB limit.
+- `compare_copy` copies as the buttons: a tree copy leaves its jewels out and becomes active only with `use`; as in the
+  window, a second copy titled as an earlier one leaves that one active (the result says which tree is active). An item
+  is equipped only in a slot the open build shows and that takes it (not Ring 3 without the extra ring slot, nor a jewel
+  socket its tree does not allocate); copying it to the item list is always allowed. The configuration copy keeps the
+  options only the open build has, and the result lists those that still differ. Item copies can be undone with Ctrl+Z;
+  tree and configuration copies add no undo step, as in the window.
+- `compare_power` runs the tab's own calculation on its own, so the tab's report, metric and check boxes stay as they
+  are; it took under a second on real builds. One runs at a time; it stops if either build changes meanwhile.
+
+`import_character` works through the Import/Export tab's character import: the character is picked in its League and
+character lists, the tab's check boxes apply, and the tree, items and skills are imported as its buttons do (both from
+one download). Only the user can sign in, with **Authorize with Path of Exile** on that tab; the tool never shows the
+login and refuses when Path of Building is not signed in. As in the window, importing the tree also sets the level, the
+resistance penalty and the quest rewards in the Configuration; the result lists them, with the items Path of Building
+could not import and the mod lines it does not understand. Characters of other accounts are imported as build links.
+
 `simulate` works a change out with the calculator Path of Building's tooltips use, so its numbers are the ones the window's
 tooltips show, and nothing in the build or the window changes.
 
@@ -205,7 +240,9 @@ Large results come in pages (`offset`, `next_offset`): a build's XML is often 40
 characters at a time, `config_get` lists every option 50 at a time (up to 200), `skills_rank_supports` its candidates 25 at a time,
 `items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100),
 `tree_get` the allocated passives 100 at a time (up to 200), `tree_search` and `tree_node_power` their passives 25 at a
-time (up to 100), and `calcs_breakdown` the Calcs tab's cells 50 at a time (up to 200; real builds have 240 to 330).
+time (up to 100), `compare_get` the Calcs rows 50 at a time (up to 200) and the differing passives 100 at a time (up to
+200), `compare_power` its rows 25 at a time (up to 100), `import_character` the characters 50 at a time (up to 200), and
+`calcs_breakdown` the Calcs tab's cells 50 at a time (up to 200; real builds have 240 to 330).
 
 ## Running from the repository
 

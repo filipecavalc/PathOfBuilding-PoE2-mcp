@@ -79,6 +79,8 @@ local INSTRUCTIONS = t_concat({
 	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
 	"For items, item sets and weapon sets, read the Items tab with items_get first; items_db_search finds uniques and rare templates, and sorting it by a stat answers after a few seconds, while the window keeps working.",
 	"For the passive tree (weapon set passives, attribute nodes, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
+	"To compare the open build with another (a guide, a saved build, a copy of itself), add it with compare_set and read the differences with compare_get.",
+	"import_character imports the user's own characters once they signed in on the Import/Export tab; only the user can sign in.",
 	"To see what an item, a rune, flasks or charms, passives or Configuration options would change before changing anything, use simulate; to see how a number is made, read the Calcs tab with calcs_breakdown and break a cell down with its 'stat'.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
@@ -505,7 +507,17 @@ function Registry:Call(def, args, finish)
 		local value, err = def.run(args, ctx)
 		if type(value) == "table" and value.mcpDeferred then
 			deferred = true
-			self:StartDeferred(def, value, complete)
+			-- complete answers through finish; if it raises before finish ran, answer with the failure.
+			local answered, answer = false, finish
+			finish = function(...)
+				answered = true
+				return answer(...)
+			end
+			self:StartDeferred(def, value, complete, function(err)
+				if not answered then
+					finish(nil, failureMessage(err) .. (ctx.changed and CHANGES_STAY or ""))
+				end
+			end)
 			return
 		end
 		return value, err
@@ -517,7 +529,8 @@ function Registry:Call(def, args, finish)
 end
 
 -- Wait for a deferred tool's answer; it completes exactly once, or fails on timeout.
-function Registry:StartDeferred(def, deferred, complete)
+-- fail(err) answers the call when complete itself raises.
+function Registry:StartDeferred(def, deferred, complete, fail)
 	local entry = { def = def, deadline = self:Now() + deferred.timeout * 1000, timeout = deferred.timeout }
 	entry.resolve = function(value, err)
 		if entry.done then
@@ -533,6 +546,10 @@ function Registry:StartDeferred(def, deferred, complete)
 		local completed, completeErr = pcall(complete, true, value, err)
 		if not completed then
 			ConPrintf("MCP server: %s", tostring(completeErr))
+			local failed, failErr = pcall(fail or function() end, completeErr)
+			if not failed then
+				ConPrintf("MCP server: %s", tostring(failErr))
+			end
 		end
 	end
 	local resolver = function(value, err)
@@ -586,7 +603,11 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree", "Calcs" }
+local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree",
+	"Compare",
+	"Import",
+	"Calcs",
+}
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()

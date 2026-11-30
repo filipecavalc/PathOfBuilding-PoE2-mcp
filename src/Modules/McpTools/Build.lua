@@ -811,3 +811,11 @@ T.Tool {
 		return { saved = (build.dbFileSubPath or "") .. build.buildName .. ".xml", build = buildSummary(build) }
 	end,
 }
+
+-- Builds from codes, links and the builds folder, checked as build_open checks them; the Compare tools use them too.
+T.BuildSources = {
+	DecodeCode = decodeBuildCode,
+	CheckedLink = checkedLink,
+	Download = downloadBuild,
+	ReadSaved = readSavedBuild,
+}
