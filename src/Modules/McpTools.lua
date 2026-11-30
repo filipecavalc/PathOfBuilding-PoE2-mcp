@@ -82,6 +82,7 @@ local INSTRUCTIONS = t_concat({
 	"To compare the open build with another (a guide, a saved build, a copy of itself), add it with compare_set and read the differences with compare_get.",
 	"import_character imports the user's own characters once they signed in on the Import/Export tab; only the user can sign in.",
 	"To see what an item, a rune, flasks or charms, passives or Configuration options would change before changing anything, use simulate; to see how a number is made, read the Calcs tab with calcs_breakdown and break a cell down with its 'stat'.",
+	"For the trade site, trade_query builds the Items tab Trader's weighted search for a slot, trade_search runs a search and measures the listings on the build, and trade_price prices an item pasted from the game; the trade site allows few searches, so search only when the user asks.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
 
@@ -607,6 +608,7 @@ local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree",
 	"Compare",
 	"Import",
 	"Calcs",
+	"Trade",
 }
 
 --- A registry with every tool file loaded, as the server uses.
