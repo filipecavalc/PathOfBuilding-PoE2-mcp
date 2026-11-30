@@ -1225,3 +1225,175 @@ T.Tool {
 		return result
 	end,
 }
+
+------------------------------------------------------------------------------
+-- The Compare Power Report
+------------------------------------------------------------------------------
+
+local POWER_PAGE = 25
+local POWER_MAX = 100
+local POWER_TIMEOUT_SECONDS = 300
+-- The report's check boxes in their order: the name a client gives and the builder's category key.
+local POWER_CATEGORIES = {
+	{ name = "tree", key = "treeNodes" }, { name = "items", key = "items" }, { name = "skillGems", key = "skillGems" },
+	{ name = "supportGems", key = "supportGems" }, { name = "config", key = "config" },
+}
+-- The report list's sortable columns (ComparePowerReportListControl's colList): the name a client sorts by and its column.
+local POWER_SORTS = { { name = "impact", column = 3 }, { name = "category", column = 1 }, { name = "points", column = 4 }, { name = "perPoint", column = 5 } }
+
+local function names(list)
+	local out = { }
+	for _, entry in ipairs(list) do
+		t_insert(out, entry.name)
+	end
+	return out
+end
+
+local function byName(list, name)
+	for _, entry in ipairs(list) do
+		if entry.name == name then
+			return entry
+		end
+	end
+end
+
+-- What a change to the open build leaves behind: every change made in the window (or by another tool) adds an
+-- undo state to its tab, and the sets, level, class and main skill are read as they are. The report's own trials
+-- add none: it puts each back and only asks for a calculation, which also the tab's own report does meanwhile.
+local function changeMarks(build)
+	local mainGroup = build.skillsTab.socketGroupList[build.mainSocketGroup]
+	return {
+		build.spec, build.spec.undo[1], build.itemsTab.undo[1], build.skillsTab.undo[1], build.configTab.undo[1],
+		build.treeTab.activeSpec, build.itemsTab.activeItemSetId, build.skillsTab.activeSkillSetId, build.configTab.activeConfigSetId,
+		build.characterLevel, build.spec.curClassId, build.spec.curAscendClassId, build.mainSocketGroup,
+		mainGroup or false, mainGroup and mainGroup.mainActiveSkill or false,
+	}
+end
+
+local function sameMarks(a, b)
+	for i = 1, #a do
+		if a[i] ~= b[i] then
+			return false
+		end
+	end
+	return true
+end
+
+-- The compare power report running, by its deferred call's resolve: one at a time.
+local runningComparePower
+
+-- The metric from the report's metric list (data.powerStatList without the entries it leaves out), by label or stat.
+local function findMetric(ref)
+	local wanted = clean(ref or "Full DPS"):lower()
+	local labels = { }
+	for _, stat in ipairs(data.powerStatList) do
+		if stat.stat and not stat.ignoreForNodes then
+			if stat.label:lower() == wanted or stat.stat:lower() == wanted then
+				return stat
+			end
+			t_insert(labels, stat.label)
+		end
+	end
+	T.Fail("The Compare Power Report has no metric '%s'. Its metrics: %s.", ref, table.concat(labels, ", "))
+end
+
+-- The report's rows as its list shows them, sorted as its columns sort.
+local function powerRows(results, stat, sort)
+	local list = new("ComparePowerReportListControl"):ComparePowerReportListControl(nil, { 0, 0, 750, 250 })
+	list:SetReport(stat, results)
+	list:ReSort(byName(POWER_SORTS, sort or "impact").column)
+	local rows = { }
+	for _, entry in ipairs(list.list) do
+		t_insert(rows, {
+			category = entry.category,
+			name = clean(entry.name),
+			impact = round(entry.impact, 2),
+			impactText = clean(entry.combinedImpactStr or entry.impactStr),
+			points = entry.pathDist,
+			perPoint = entry.perPoint and round(entry.perPoint, 2),
+			perPointText = entry.perPointStr and clean(entry.perPointStr) or nil,
+			nodeId = entry.nodeId,
+			slot = entry.slotName,
+		})
+	end
+	return rows
+end
+
+T.Tool {
+	name = "compare_power",
+	title = "Compare Power Report",
+	description = "Works out the Compare tab's Power Report for one metric: how much the open build's metric would change with "
+		.. "each thing the comparison has and it lacks, one at a time: passives (with the points to reach them and the change "
+		.. "per point), items in the same slot (jewels in the same socket, or the best of the open build's sockets), skill "
+		.. "groups, support gems of the comparison's main skill group added to the open build's main group, and Configuration "
+		.. "options set as the comparison has them. 'metric' is a label or stat from the report's metric list (Full DPS, Life, "
+		.. "Effective Hit Pool, ...; default Full DPS); 'categories' as its check boxes (default all; [] measures nothing). Rows with no change are "
+		.. "left out, as in the tab; percentages are scaled by 100 as the tab shows them. It calculates the open build once per "
+		.. "row, a little every frame, so the window keeps responding, and stops if either build changes meanwhile. One runs "
+		.. "at a time. The tab's own report, metric and check boxes are left as they are; both builds are left as they were.",
+	readOnly = true,
+	idempotent = true,
+	input = {
+		comparison = { type = { "integer", "string" }, description = "The comparison, by number or label (default: the one the tab shows)." },
+		metric = { type = "string", maxLength = 50, description = "The metric, by label or stat, for example 'Full DPS', 'Life' or 'TotalEHP' (default Full DPS)." },
+		categories = { type = "array", items = { type = "string", enum = names(POWER_CATEGORIES) }, maxItems = #POWER_CATEGORIES, description = "What to measure, as the report's check boxes (default all)." },
+		sort = { type = "string", enum = names(POWER_SORTS), description = "As the report's columns (default impact, the largest first)." },
+		limit = T.PageArgs(POWER_PAGE, POWER_MAX).limit,
+		offset = T.PageArgs(POWER_PAGE, POWER_MAX).offset,
+	},
+	run = function(args)
+		local build = T.Build()
+		local ct = build.compareTab
+		if runningComparePower and not T.Answered(runningComparePower) then
+			T.Fail("A Compare Power Report is still running; wait for its answer, then try again.")
+		end
+		local entry, index = findComparison(ct, args.comparison)
+		local stat = findMetric(args.metric)
+		local categories = { }
+		for _, name in ipairs(args.categories or names(POWER_CATEGORIES)) do
+			categories[byName(POWER_CATEGORIES, name).key] = true
+		end
+		build:ProcessBuildFlag()
+		rebuilt(entry)
+		return T.Defer(function(resolve)
+			runningComparePower = resolve
+			-- PoB's own calculation (CompareTab:ComparePowerBuilder) on a stand-in for the tab, so that the results
+			-- and progress it writes do not replace the tab's own report; everything else reads through to the tab.
+			local standIn = setmetatable({ }, { __index = ct })
+			local builder = coroutine.create(function()
+				ct.ComparePowerBuilder(standIn, entry, stat, categories)
+			end)
+			local marks, entryRevision = changeMarks(build), entry.outputRevision
+			return function()
+				-- Another build, a change to either build, or the comparison removed: the numbers would not hold
+				if main.mode ~= "BUILD" or build.compareTab ~= ct or not isValueInArray(ct.compareEntries, entry)
+						or not sameMarks(marks, changeMarks(build)) or entry.buildFlag or entry.outputRevision ~= entryRevision then
+					T.Fail("The open build or the comparison changed while the Compare Power Report was worked out; run it again.")
+				end
+				-- It stops by itself every 100 ms
+				local resumed, err = coroutine.resume(builder)
+				if not resumed then
+					error(err, 0)
+				end
+				if coroutine.status(builder) ~= "dead" then
+					return
+				end
+				-- Trying the comparison's skill groups on the open build calculates them there (CalcSetup writes on
+				-- them); the comparison is calculated again before the tab or a tool reads it.
+				entry.buildFlag = true
+				T.Settle(resolve, function()
+					local page, paging = T.Page(powerRows(rawget(standIn, "comparePowerResults") or { }, stat, args.sort), args, POWER_PAGE, POWER_MAX)
+					return {
+						comparison = index,
+						label = clean(entry.label),
+						metric = stat.stat,
+						metricLabel = stat.label,
+						sort = args.sort or "impact",
+						rows = page,
+						page = paging,
+					}
+				end)
+			end
+		end, POWER_TIMEOUT_SECONDS)
+	end,
+}

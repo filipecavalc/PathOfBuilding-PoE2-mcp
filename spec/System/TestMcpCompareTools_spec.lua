@@ -764,6 +764,181 @@ describe("MCP Compare tools", function()
 		end)
 	end)
 
+	describe("compare_power", function()
+		-- Call compare_power and run frames until it answers.
+		local function power(args, beforeFrame)
+			local def = registry.tools.find("compare_power")
+			local input = McpProtocol.Object(args or { })
+			assert.is_nil(McpProtocol.ValidateArguments(def.inputSchema, input))
+			local answer
+			registry.tools.call(def, input, function(result, message)
+				answer = { result = result, message = message }
+			end)
+			local frames = 0
+			while not answer and frames < 20000 do
+				if beforeFrame then
+					beforeFrame(frames)
+				end
+				registry:OnFrame()
+				frames = frames + 1
+			end
+			assert.is_truthy(answer, "no answer after " .. frames .. " frames")
+			return answer.result, answer.message, frames
+		end
+
+		local function powered(args, beforeFrame)
+			local result, message, frames = power(args, beforeFrame)
+			assert.is_truthy(result, tostring(message))
+			return result, frames
+		end
+
+		-- A clock that moves 60 ms on every reading, so the calculation stops after an entry or two.
+		local function slowClock()
+			local realGetTime = _G.GetTime
+			local now = 0
+			finally(function()
+				_G.GetTime = realGetTime
+			end)
+			_G.GetTime = function()
+				now = now + 60
+				return now
+			end
+		end
+
+		-- The open build is empty; the comparison has a belt and a helmet, both with life, and power charges on.
+		local function powerBuilds()
+			newBuild()
+			equip(BELT, "Belt")
+			equip(HELMET, "Helmet")
+			build.configTab.input.usePowerCharges = true
+			build.configTab:BuildModList()
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+		end
+
+		it("reports what each of the comparison's items would change, as the tab's Power Report works it out", function()
+			powerBuilds()
+			local result = powered({ metric = "Life" })
+			assert.are.equals("Life", result.metric)
+			local belt = find(result.rows, "slot", "Belt")
+			assert.are.equals("Item", belt.category)
+			assert.matches("^Hypnotic Trap, Linen Belt", belt.name)
+			-- The gain is what PoB's own calculator gives with the item in the slot
+			local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+			local item = new("Item"):Item(compareTab().compareEntries[1].itemsTab.items[compareTab().compareEntries[1].itemsTab.slots["Belt"].selItemId].raw)
+			item:NormaliseQuality()
+			local output = calcFunc({ repSlotName = "Belt", repItem = item })
+			assert.is_true(math.abs((output.Life - calcBase.Life) - belt.impact) < 0.01)
+			assert.matches("^%+", belt.impactText)
+			for i = 2, #result.rows do
+				assert.is_true(result.rows[i - 1].impact >= result.rows[i].impact)
+			end
+		end)
+
+		it("takes the categories asked for, and pages the rows", function()
+			powerBuilds()
+			local result = powered({ metric = "Life", categories = { "config" } })
+			assert.is_nil(find(result.rows, "category", "Item"))
+			result = powered({ metric = "Life", limit = 1 })
+			assert.are.equals(1, #result.rows)
+			assert.are.equals(1, result.page.next_offset)
+		end)
+
+		it("refuses a metric the report does not have, listing them", function()
+			powerBuilds()
+			local _, message = power({ metric = "Nothing" })
+			assert.matches("Full DPS", message)
+			_, message = power({ metric = "Name" })
+			assert.matches("Full DPS", message)
+		end)
+
+		it("leaves the builds and the tab's own report as they were", function()
+			powerBuilds()
+			local ct = compareTab()
+			ct.comparePowerResults = { "the user's report" }
+			ct.comparePowerStat = data.powerStatList[5]
+			build.modFlag = false
+			local xml = build:SaveDB("code")
+			powered({ metric = "Life" })
+			assert.are.same({ "the user's report" }, ct.comparePowerResults)
+			assert.are.equals(data.powerStatList[5], ct.comparePowerStat)
+			assert.are.equals(xml, build:SaveDB("code"))
+			assert.is_false(build.modFlag)
+			assert.is_true(build.configTab.input.usePowerCharges ~= true)
+		end)
+
+		it("spreads the calculation over frames, one at a time, and stops if the build changes", function()
+			powerBuilds()
+			slowClock()
+			local result, frames = powered({ metric = "Life" })
+			assert.is_true(frames > 2, "answered in " .. frames .. " frames")
+			assert.is_true(#result.rows > 0)
+			local _, message = power({ metric = "Life" }, function(frame)
+				if frame == 1 then
+					assert.matches("still running", fails("compare_power", { metric = "Life" }))
+					-- A change in the window adds an undo state
+					build.configTab:AddUndoState()
+				end
+			end)
+			assert.matches("changed", message)
+			_, message = power({ metric = "Life" }, function(frame)
+				if frame == 1 then
+					ok("compare_set", { remove = 1 })
+				end
+			end)
+			assert.matches("changed", message)
+		end)
+
+		it("is not stopped by a calculation the build only asks for, as the tab's own report does", function()
+			powerBuilds()
+			slowClock()
+			local result = powered({ metric = "Life" }, function()
+				build.buildFlag = true
+			end)
+			assert.is_truthy(find(result.rows, "slot", "Belt"))
+		end)
+
+		it("measures the comparison's passives, skill groups, supports and options", function()
+			-- The comparison: the Grim Pillars tree, Fireball with Controlled Destruction, Spark, power charges on
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1\nControlled Destruction 1/0  1")
+			build.skillsTab:PasteSocketGroup("Spark 20/0  1")
+			build.configTab.input.usePowerCharges = true
+			build.configTab:BuildModList()
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			-- The open build: a new build with Fireball alone
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local tree = powered({ metric = "Total Attributes", categories = { "tree" }, limit = 100 })
+			local passive = find(tree.rows, "category", "Tree")
+			assert.is_truthy(passive)
+			assert.is_true(passive.points >= 1)
+			assert.is_number(passive.perPoint)
+			assert.is_number(passive.nodeId)
+			-- Supports come from the comparison's main group (its first group is the ascendancy's Life Remnants)
+			ok("compare_set", { mainSkill = { group = "Fireball" } })
+			local supports = powered({ metric = "Hit DPS", categories = { "supportGems" } })
+			assert.are.equals("Controlled Destruction", find(supports.rows, "category", "Support gem").name)
+			local options = powered({ metric = "Crit Chance", categories = { "config" } })
+			assert.matches("^Do you use Power Charges%?", find(options.rows, "category", "Config").name)
+			assert.are.equals(0, #powered({ metric = "Life", categories = { } }).rows)
+			-- The open build without skills: the comparison's groups are what it would gain
+			build.skillsTab.socketGroupList[1] = nil
+			frame()
+			local groups = powered({ metric = "Hit DPS", categories = { "skillGems" } })
+			assert.is_truthy(find(groups.rows, "category", "Skill gem"))
+			assert.are.equals(0, #build.skillsTab.socketGroupList)
+		end)
+	end)
+
 	describe("compare_get calcs and config", function()
 		it("gives the Calcs rows that differ, filtered and in pages", function()
 			local xml = otherBuildXML(70)
