@@ -139,6 +139,80 @@ local function anyLine(lines, text)
 	return false
 end
 
+-- The unallocated node of the main tree nearest the allocated one that passes wanted(node), with the
+-- lowest id among the nearest: the tests' stand-in for a passive a user picks.
+local function nearest(wanted, minPoints)
+	local best
+	for _, node in pairs(build.spec.nodes) do
+		local points = node.path and #node.path
+		if not node.alloc and points and points >= (minPoints or 1) and not node.ascendancyName and node.type ~= "OnlyImage"
+			and not node.unlockConstraint and wanted(node) then
+			if not best or points < #best.path or (points == #best.path and node.id < best.id) then
+				best = node
+			end
+		end
+	end
+	assert.is_truthy(best, "no such node")
+	return best
+end
+
+local function isAttribute(node)
+	return build.spec.tree.nodes[node.id].isAttribute and true or false
+end
+
+local function ofType(nodeType)
+	return function(node)
+		return node.type == nodeType and not isAttribute(node)
+	end
+end
+
+local function ascendancyNode(name)
+	local best
+	for _, node in pairs(build.spec.nodes) do
+		if node.ascendancyName == name and node.type == "Notable" and not node.isMultipleChoiceOption and (not best or node.id < best.id) then
+			best = node
+		end
+	end
+	return best
+end
+
+-- What a simulation must leave as it was on the tree: the allocated passives with their weapon set and
+-- attribute, the ascendancy, the undo steps, the search highlight.
+local function treeSnapshot()
+	local spec = build.spec
+	local allocated = { }
+	for id, node in pairs(spec.allocNodes) do
+		allocated[id] = { node.allocMode or 0, node.dn }
+	end
+	return {
+		allocated = allocated,
+		ascendancy = spec.curAscendClassId,
+		undo = #spec.undo,
+		searchStrCached = build.treeTab.viewer.searchStrCached,
+		modFlag = build.modFlag or false,
+	}
+end
+
+-- The output fields compared with what the real change gives.
+local TREE_FIELDS = { "Life", "Mana", "EnergyShield", "Str", "Dex", "Int", "Evasion", "Armour", "FireResist", "Spirit", "TotalEHP" }
+
+-- After the same change was made for real: the simulation gave its numbers and what it added and removed.
+local function sameAsTreeSet(simulated, done)
+	for _, field in ipairs(TREE_FIELDS) do
+		assert.are.equals(build.calcsTab.mainOutput[field], simulated.values[field] and simulated.values[field].after, field)
+	end
+	assert.are.same(done.statChanges, simulated.statChanges)
+	local passives = simulated.simulated.passives
+	assert.are.same(done.added, passives.added)
+	assert.are.same(done.removed, passives.removed)
+	assert.are.same(done.jewelsLeft, passives.jewelsLeft)
+	assert.are.same(done.ascendancySwitched, passives.ascendancySwitched)
+	-- The top bar's counter as the window shows it once the change is made
+	for _, name in ipairs({ "passives", "weaponSet1", "weaponSet2", "ascendancy" }) do
+		assert.are.same(done.points[name], passives.points[name], name)
+	end
+end
+
 describe("MCP calcs tools", function()
 	before_each(function()
 		if build then
@@ -357,6 +431,124 @@ describe("MCP calcs tools", function()
 			local popup = main.popups[1]
 			ok("simulate", { equip = { text = HELMET, slot = "Helmet" } })
 			assert.are.equals(popup, main.popups[1])
+		end)
+	end)
+
+	describe("simulate with passives", function()
+		before_each(function()
+			-- A level set by hand, as real builds have: the automatic level follows the points used
+			build.characterLevelAutoMode = false
+			frame()
+			build.spec:ResetUndo()
+			markSaved()
+		end)
+
+		it("works out a notable with its path as tree_set would allocate it, leaving the tree as it was", function()
+			local notable = nearest(ofType("Notable"), 3)
+			local before = treeSnapshot()
+			local result = ok("simulate", { allocate = { { node = notable.id } }, fields = TREE_FIELDS })
+			assert.are.same(before, treeSnapshot())
+			assert.is_falsy(notable.alloc)
+			assert.is_nil(result.notes)
+			assert.are.equals(#notable.path, #result.simulated.passives.added)
+			assert.are.equals(#notable.path, result.simulated.passives.points.passives.used)
+			sameAsTreeSet(result, ok("tree_set", { allocate = { { node = notable.id } } }))
+		end)
+
+		it("works out a passive in a weapon set and an attribute node with its attribute", function()
+			local small = nearest(ofType("Normal"), 2)
+			local attribute = nearest(isAttribute, 1)
+			local request = { { node = small.id, weaponSet = 2 }, { node = attribute.id, attribute = "Dexterity" } }
+			local result = ok("simulate", { allocate = request, fields = TREE_FIELDS })
+			local passives = result.simulated.passives
+			assert.is_true(passives.points.weaponSet2.used > 0)
+			local found
+			for _, entry in ipairs(passives.added) do
+				if entry.id == attribute.id then
+					found = entry
+				end
+			end
+			assert.are.equals("Dexterity", found.attribute)
+			assert.is_nil(build.spec.hashOverrides[attribute.id])
+			sameAsTreeSet(result, ok("tree_set", { allocate = request }))
+		end)
+
+		it("works out a removal with the passives that depend on it", function()
+			local notable = nearest(ofType("Notable"), 3)
+			ok("tree_set", { allocate = { { node = notable.id } } })
+			frame()
+			build.spec:ResetUndo()
+			-- The allocated passive the most others depend on
+			local first
+			for _, node in pairs(build.spec.allocNodes) do
+				if node.type ~= "ClassStart" and (not first or #node.depends > #first.depends) then
+					first = node
+				end
+			end
+			local before = treeSnapshot()
+			local result = ok("simulate", { remove = { first.id }, fields = TREE_FIELDS })
+			assert.are.same(before, treeSnapshot())
+			assert.is_true(#result.simulated.passives.removed > 1)
+			sameAsTreeSet(result, ok("tree_set", { remove = { first.id } }))
+		end)
+
+		it("switches to another ascendancy of the class for the calculation only, as a click would", function()
+			local deadeye = ascendancyNode("Deadeye")
+			local before = treeSnapshot()
+			local result = ok("simulate", { allocate = { { node = deadeye.id } }, fields = TREE_FIELDS })
+			assert.are.same(before, treeSnapshot())
+			assert.are.equals("Deadeye", result.simulated.passives.ascendancySwitched)
+			assert.are.equals(0, build.spec.curAscendClassId)
+			assert.is_true(result.simulated.passives.points.ascendancy.used > 0)
+			sameAsTreeSet(result, ok("tree_set", { allocate = { { node = deadeye.id } } }))
+		end)
+
+		it("works out an item and passives together", function()
+			local notable = nearest(ofType("Notable"), 3)
+			local result = ok("simulate", { equip = { text = HELMET, slot = "Helmet" }, allocate = { { node = notable.id } }, fields = TREE_FIELDS })
+			assert.are.equals("Helmet", result.simulated.equip.slot)
+			assert.are.equals(#notable.path, #result.simulated.passives.added)
+			equip(HELMET, "Helmet")
+			ok("tree_set", { allocate = { { node = notable.id } } })
+			for _, field in ipairs(TREE_FIELDS) do
+				assert.are.equals(build.calcsTab.mainOutput[field], result.values[field] and result.values[field].after, field)
+			end
+		end)
+
+		it("checks a jewel against the sockets the passives allocate or take off in the same call", function()
+			local socket = nearest(function(node)
+				return node.type == "Socket"
+			end)
+			local slotName = "Jewel " .. socket.id
+			local request = { allocate = { { node = socket.id } }, equip = { text = "New Item\nRuby", slot = slotName }, fields = TREE_FIELDS }
+			local result = ok("simulate", request)
+			assert.are.equals(slotName, result.simulated.equip.slot)
+			-- Without the passives the window hides the socket
+			local message = fails("simulate", { equip = { text = "New Item\nRuby", slot = slotName } })
+			assert.is_truthy(message:find("not allocated", 1, true), message)
+			-- A jewel in a socket taken off is left there, doing nothing, as tree_set says
+			ok("tree_set", { allocate = { { node = socket.id } } })
+			local ruby = equip("New Item\nRuby", slotName)
+			result = ok("simulate", { remove = { socket.id }, fields = TREE_FIELDS })
+			assert.are.same({ { socket = socket.id, jewel = { id = ruby.id, name = ruby.name } } }, result.simulated.passives.jewelsLeft)
+			sameAsTreeSet(result, ok("tree_set", { remove = { socket.id } }))
+		end)
+
+		it("says the automatic level is kept as it is, as Path of Building's tooltips keep it", function()
+			build.characterLevelAutoMode = true
+			frame()
+			local result = ok("simulate", { allocate = { { node = nearest(ofType("Notable"), 3).id } } })
+			assert.is_true(anyLine(result.notes, "automatic"))
+		end)
+
+		it("refuses the whole call when one passive cannot be allocated, as tree_set does", function()
+			local notable = nearest(ofType("Notable"), 3)
+			local before = treeSnapshot()
+			local message = fails("simulate", { allocate = { { node = notable.id }, { node = ascendancyNode("Blood Mage").id } } })
+			assert.is_truthy(message:find("build_edit", 1, true), message)
+			message = fails("simulate", { remove = { notable.id } })
+			assert.is_truthy(message:find("is not allocated", 1, true), message)
+			assert.are.same(before, treeSnapshot())
 		end)
 	end)
 end)

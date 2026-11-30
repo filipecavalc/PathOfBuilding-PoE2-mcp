@@ -391,7 +391,8 @@ end
 -- Why the window does not show a slot now, as planned; nil when it shows it.
 local function hiddenReason(tab, plan, slot)
 	if slot.nodeId then
-		if not tab.build.spec.allocNodes[slot.nodeId] then
+		-- The passive tree the plan is for: the build's, or a copy with other passives allocated
+		if not (plan.spec or tab.build.spec).allocNodes[slot.nodeId] then
 			return "this passive tree socket is not allocated; allocate it in the Tree tab first"
 		end
 		return nil
@@ -1777,10 +1778,12 @@ T.SIMULATE_ITEMS_INPUT = {
 --- (request.characterRune), and flasks or charms turned on or off (request.toggle). Returns override (for
 --- Path of Building's calculator), simulated (what the result says was simulated), notes, and
 --- withToggles(fn), which calls fn with the toggled slots' check boxes switched, as clicks would switch
---- them, and switches them back.
-function T.SimulateItems(build, request)
+--- them, and switches them back. spec, when given, is the passive tree the jewel sockets are checked
+--- against (a copy with other passives allocated), instead of the build's.
+function T.SimulateItems(build, request, spec)
 	local tab = build.itemsTab
 	local plan = newPlan(tab, tab.activeItemSet, shownWeaponSet(tab))
+	plan.spec = spec
 	local override, simulated, notes = { }, { }, { }
 	if ((request.equip and 1 or 0) + (request.unequip and 1 or 0) + (request.characterRune and 1 or 0)) > 1 then
 		T.Fail("Path of Building's calculator compares one slot at a time: give one of 'equip', 'unequip' or 'characterRune' per call.")

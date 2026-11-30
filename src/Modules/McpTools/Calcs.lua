@@ -5,13 +5,14 @@
 -- (simulate), and the Calcs tab.
 --
 -- simulate checks its changes with the other tabs' own checks, which their tool files give it through T
--- (Items); this file loads only after them, and only if they loaded.
+-- (Items, Tree); this file loads only after them, and only if they loaded.
 --
 local T = ...
 
 local t_insert = table.insert
 
 assert(T.SimulateItems and T.SIMULATE_ITEMS_INPUT, "simulate needs the Items tools, which did not load")
+assert(T.SimulatePassives and T.SIMULATE_TREE_INPUT, "simulate needs the Tree tools, which did not load")
 
 -- A number fit for JSON (dkjson refuses NaN and infinities), as calculated.
 local function finite(value)
@@ -39,8 +40,10 @@ local SIMULATE_INPUT = {
 	fields = { type = "array", maxItems = 100, items = { type = "string", maxLength = 100 }, description = "Output fields "
 		.. "(Path of Building's names, as build_stats takes them: 'Life', 'FullDPS', 'TotalEHP') to give before and after, unrounded." },
 }
-for key, schema in pairs(T.SIMULATE_ITEMS_INPUT) do
-	SIMULATE_INPUT[key] = schema
+for _, input in ipairs({ T.SIMULATE_ITEMS_INPUT, T.SIMULATE_TREE_INPUT }) do
+	for key, schema in pairs(input) do
+		SIMULATE_INPUT[key] = schema
+	end
 end
 
 T.Tool {
@@ -50,8 +53,12 @@ T.Tool {
 		.. "calculator, as its tooltips work out an item, a rune, a flask or a charm. One item ('equip', as an items_set "
 		.. "'equip' change: a build item, a new item's text, a unique or a rare template, in a slot or the first empty one that "
 		.. "takes it) or one slot emptied ('unequip') or one character rune ('characterRune'), since the calculator compares one "
-		.. "slot at a time; with it, flasks and charms turned on or off ('toggle'). Everything is checked as items_set checks it "
-		.. "before anything is worked out. The result: what was simulated, the side bar stats that change as Path of Building's "
+		.. "slot at a time; with it, flasks and charms turned on or off ('toggle'), and passives removed and allocated ('remove', "
+		.. "'allocate', as tree_set takes them: weapon sets, attributes, the shortest path, the passives that depend on a removed "
+		.. "one, another ascendancy of the class), worked out on a copy of the tree as the tree selector's tooltip works out "
+		.. "another tree. Everything is checked as items_set and tree_set check it before anything is worked out, and one change "
+		.. "that cannot be made refuses the call. The result: what was simulated (for passives, what was added, removed and "
+		.. "moved, the jewels left in sockets taken off, and the top bar's point counter afterwards), the side bar stats that change as Path of Building's "
 		.. "tooltips word them ('statChanges'), the side bar's warnings about attribute requirements afterwards, and the 'fields' "
 		.. "asked for before and after, unrounded. Nothing in the build or the window changes.",
 	readOnly = true,
@@ -60,19 +67,32 @@ T.Tool {
 	run = function(args)
 		local build = T.Build()
 		build:ProcessBuildFlag()
-		local items = T.SimulateItems(build, args)
-		if not next(items.simulated) then
-			T.Fail("Nothing to simulate: give 'equip', 'unequip', 'characterRune' or 'toggle'.")
+		-- The passives first: the items' jewel sockets are checked against the tree they leave
+		local passives = (args.remove or args.allocate) and T.SimulatePassives(build, args)
+		local items = T.SimulateItems(build, args, passives and passives.spec)
+		local simulated, notes = items.simulated, items.notes
+		if passives then
+			items.override.spec = passives.spec
+			simulated.passives = passives.simulated
+			for _, note in ipairs(passives.notes) do
+				t_insert(notes, note)
+			end
+		end
+		if not next(simulated) then
+			T.Fail("Nothing to simulate: give 'equip', 'unequip', 'characterRune', 'toggle', 'remove' or 'allocate'.")
 		end
 		local calcFunc, base = build.calcsTab:GetMiscCalculator()
 		local output = items.withToggles(function()
 			return calcFunc(items.override)
 		end)
+		if passives then
+			simulated.passives.points = passives.points(output)
+		end
 		local result = {
-			simulated = items.simulated,
+			simulated = simulated,
 			statChanges = T.StatChanges(build, base, output),
 			unmetRequirements = T.UnmetRequirements(build, output),
-			notes = items.notes[1] and T.Array(items.notes) or nil,
+			notes = notes[1] and T.Array(notes) or nil,
 		}
 		if args.fields then
 			local values, missing = rawValues(base, output, args.fields)
