@@ -1171,6 +1171,24 @@ local function exchangeRates(league, callback)
 	end)
 end
 
+-- The league for trade_price (as findLeague finds it) and its Currency Exchange rates, into state: state.league,
+-- state.rates, or state.failure saying why not.
+local function leagueAndRates(args, state)
+	findLeague(openBuild() and openBuild().itemsTab.tradeQuery or { }, args.league, function(found, err)
+		if err then
+			state.failure = err
+			return
+		end
+		state.league = found
+		exchangeRates(found, function(rates, why)
+			state.rates = rates
+			if not rates then
+				state.failure = s_format("Path of Building could not read the Currency Exchange: %s. Try again later.", why)
+			end
+		end)
+	end)
+end
+
 local PRICE_STATUSES = { "securable", "available", "any" }
 local DEFAULT_LISTINGS = 8
 
@@ -1292,15 +1310,8 @@ local function priceItem(args, item, drivers, unmatched, resolve)
 	local query = args.query and readyQuery(args) or priceQuery(item, active, state.status, share)
 	local loggedIn = loginWatch(openBuild())
 	local rateLimit = rateLimitWatch()
-	local rates, ratesErr, failure, current
-	findLeague(openBuild() and openBuild().itemsTab.tradeQuery or { }, args.league, function(found, err)
-		state.league, state.leagueErr = found, err
-		if found then
-			exchangeRates(found, function(value, why)
-				rates, ratesErr = value or false, why
-			end)
-		end
-	end)
+	local failure, current
+	leagueAndRates(args, state)
 	local function search()
 		current = { query = query, share = share, drivers = copyTable(active, true), previous = current }
 		t_insert(state.searches, current)
@@ -1353,15 +1364,10 @@ local function priceItem(args, item, drivers, unmatched, resolve)
 	end
 
 	return function()
-		if failure or rateLimit.failure then
-			T.Fail(failure or rateLimit.failure)
+		if failure or rateLimit.failure or state.failure then
+			T.Fail(failure or rateLimit.failure or state.failure)
 		end
-		if not loggedIn() then
-			return
-		end
-		if state.leagueErr then
-			T.Fail(state.leagueErr)
-		elseif not state.league then
+		if not loggedIn() or not state.league then
 			return
 		end
 		if not current then
@@ -1381,12 +1387,134 @@ local function priceItem(args, item, drivers, unmatched, resolve)
 				t_insert(state.notes, "The tightened search found too few listings, so the price comes from the search before it.")
 			end
 		end
-		if rates == nil then
-			return
-		elseif ratesErr then
-			T.Fail("Path of Building could not convert the prices: %s. Try again later.", ratesErr)
+		if state.rates then
+			T.Settle(resolve, priceResult, item, unmatched, args, state, state.rates, requests)
 		end
-		T.Settle(resolve, priceResult, item, unmatched, args, state, rates, requests)
+	end
+end
+
+-- A bulk item's price in exalted and divine orbs: each item's, and the stack's.
+local function eachAndStack(each, stack, rates)
+	return { each = inOrbs(each, rates), stack = stack > 1 and inOrbs(each * stack, rates) or nil }
+end
+
+-- The trade site's currency exchange search for an item (api/trade2/exchange, which has a rate limit of its own),
+-- queued as the trade searches are, through the same rate limiter. callback(result) or callback(nil, errMsg).
+local EXCHANGE_POLICY = "trade-exchange-request-limit"
+local function exchangeSearch(requests, league, itemId, callback)
+	-- TradeQueryRateLimiter knows the policies its tables name ("can be extended", it says); the exchange is one more
+	local limiter = requests.rateLimiter
+	limiter.policyNames.exchange = EXCHANGE_POLICY
+	limiter.pendingRequests[EXCHANGE_POLICY] = limiter.pendingRequests[EXCHANGE_POLICY] or { }
+	requests.requestQueue.exchange = requests.requestQueue.exchange or { }
+	t_insert(requests.requestQueue.exchange, {
+		url = requests:buildUrl(HOST .. "api/trade2/exchange", REALM, league),
+		body = dkjson.encode({
+			query = { status = { option = "online" }, have = { "exalted", "divine", "chaos" }, want = { itemId } },
+			sort = { have = "asc" },
+			engine = "new",
+		}),
+		callback = function(body, errMsg)
+			local parsed = dkjson.decode(body or "")
+			if errMsg and not (type(parsed) == "table" and parsed.result) then
+				return callback(nil, errMsg)
+			end
+			callback(type(parsed) == "table" and parsed.result or { })
+		end,
+	})
+end
+
+-- A bulk item priced from the Currency Exchange's last hour when Path of Building names it, else from the offers on
+-- the trade site's currency exchange. Returns the work for T.Defer.
+local function priceBulk(args, bulk, resolve)
+	local state = { }
+	local loggedIn, requests, rateLimit, offers, failure
+	leagueAndRates(args, state)
+	local function result(fields)
+		fields.item = bulk
+		fields.verdict = fields.verdict or "bulk"
+		fields.league = state.league
+		fields.divineInExalted = round(state.rates.divine, 1)
+		return fields
+	end
+	return function()
+		local why = failure or (rateLimit and rateLimit.failure) or state.failure
+		if why then
+			T.Fail(why)
+		end
+		local rates = state.rates
+		if not rates then
+			return
+		end
+		local name = bulk.name:lower()
+		local exchangeItem = rates.metaByName[name]
+		if exchangeItem and rates.byMeta[exchangeItem] then
+			local traded = rates.traded[exchangeItem] or 0
+			return T.Settle(resolve, result, {
+				source = "currency_exchange",
+				price = eachAndStack(rates.byMeta[exchangeItem], bulk.stack, rates),
+				confidence = McpPricing.TradedConfidence(traded),
+				reasons = T.Array({ s_format("The Currency Exchange's rate over its last hour, when %d of it were traded.", traded) }),
+			})
+		end
+		local itemId = rates.idByName[name]
+		if not itemId then
+			return T.Settle(resolve, result, {
+				verdict = "not priced",
+				reasons = T.Array({ s_format("Neither the Currency Exchange nor the trade site's currency exchange lists '%s' (cut skill and support gems are traded as items, which trade_price does not price).", bulk.name) }),
+			})
+		end
+		-- the trade site's currency exchange, which needs the login as its searches do
+		if not requests then
+			if not loginApi().authToken then
+				T.Fail(LOGIN_NEEDED)
+			end
+			loggedIn = loginWatch(openBuild())
+			requests = searchRequests(rateLimiter(), McpPricing.PRICED_LISTINGS)
+			rateLimit = rateLimitWatch()
+		end
+		if not loggedIn() then
+			return
+		end
+		if not offers then
+			if not rateLimit.started then
+				rateLimit.start()
+				exchangeSearch(requests, state.league, itemId, function(found, errMsg)
+					if errMsg then
+						failure = tradeSiteFailure(errMsg, "Try again.")
+					else
+						offers = McpPricing.ExchangeOffers(found, rates)
+					end
+				end)
+			end
+			return requests:ProcessQueue(rateLimit.onRateLimit)
+		end
+		T.Settle(resolve, function()
+			local prices, listed, stock = { }, { }, 0
+			for _, offer in ipairs(offers) do
+				t_insert(prices, offer.exalted)
+				stock = stock + (offer.stock or 0)
+				if #listed < (args.listings or DEFAULT_LISTINGS) then
+					t_insert(listed, { exalted = round(offer.exalted, 3), divine = round(offer.exalted / rates.divine, 4), stock = offer.stock, seller = offer.seller, age = ageText(offer.listed) })
+				end
+			end
+			local summary = McpPricing.Summary(prices)
+			if not prices[1] then
+				return result({ source = "trade_exchange", verdict = "not found", confidence = "low", reasons = T.Array({ "No one online offers it on the trade site's currency exchange." }) })
+			end
+			t_insert(summary.reasons, 1, s_format("%d offers online, %d in stock between them.", #prices, stock))
+			return result({
+				source = "trade_exchange",
+				price = {
+					quickSale = eachAndStack(summary.quickSale, bulk.stack, rates),
+					fair = eachAndStack(summary.fair, bulk.stack, rates),
+					ceiling = eachAndStack(summary.ceiling, bulk.stack, rates),
+				},
+				confidence = summary.confidence,
+				reasons = T.Array(summary.reasons),
+				offers = T.Array(listed),
+			})
+		end)
 	end
 end
 
@@ -1399,10 +1527,13 @@ T.Tool {
 		.. "the trade site for comparable listings of the last 3 days, loosens or tightens the search when it finds too few or too "
 		.. "many (at most 3 searches), and sums up the cheapest: quick sale, fair and ceiling prices in exalted and divine orbs "
 		.. "(Currency Exchange rates for every currency), with a confidence and why. 'filters' lists what the search used, with "
-		.. "keys to leave out with 'drop'. Needs Path of Building to be logged in to Path of Exile, but no build. Only reads "
+		.. "keys to leave out with 'drop'. Needs Path of Building to be logged in to Path of Exile (except for currency priced "
+		.. "from the Currency Exchange data), but no build. Only reads "
 		.. "listings: nothing is bought, posted or sent to sellers. Verdict 'cheap': it sells for under an exalted orb; 'not "
-		.. "found': no recent comparable listings; 'not priced': listings only in currencies with no rate; 'bulk': currency, "
-		.. "runes, gems and the like, which are traded on the Currency Exchange.",
+		.. "found': no recent comparable listings; 'not priced': listings only in currencies with no rate. Bulk items (currency, "
+		.. "runes, soul cores, gems, fragments, essences, omens) come back as verdict 'bulk', priced per item and for the stack: "
+		.. "from the Currency Exchange's last hour when Path of Building knows the item (no login needed), else from the "
+		.. "offers on the trade site's currency exchange; 'not priced' when neither lists it, 'not found' when no one offers it.",
 	readOnly = true,
 	openWorld = true,
 	needsBuild = false,
@@ -1421,13 +1552,18 @@ T.Tool {
 	-- items (armour, weapons) about double
 	maxBytes = 32 * 1024,
 	run = function(args)
-		local item, why, itemClass = McpPricing.ReadItem(args.item)
+		local item, why, bulk = McpPricing.ReadItem(args.item)
 		if why == "bulk" then
-			return {
-				verdict = "bulk",
-				itemClass = itemClass,
-				reasons = T.Array({ "Items of this class are traded in bulk on the Currency Exchange, not priced from trade listings." }),
-			}
+			if args.dryRun then
+				return { item = bulk, verdict = "bulk" }
+			end
+			if runningSearch and not T.Answered(runningSearch) then
+				T.Fail(SEARCH_RUNNING)
+			end
+			return T.Defer(function(resolve)
+				runningSearch = resolve
+				return priceBulk(args, bulk, resolve)
+			end, 300)
 		elseif not item then
 			T.Fail("Path of Building could not read that item. Give the text the game copies with Ctrl+Alt+C (or Ctrl+C), whole.")
 		end

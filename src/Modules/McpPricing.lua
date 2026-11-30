@@ -33,6 +33,9 @@ M.RECENT = "3days"
 M.PRICED_LISTINGS = 20
 -- Below this many exalted orbs an item hardly sells
 M.CHEAP_EXALTED = 1
+-- A Currency Exchange rate is trusted this much when this many items were traded in its hour
+M.TRADED_HIGH = 1000
+M.TRADED_MEDIUM = 50
 
 local EXALTED = "Metadata/Items/Currency/CurrencyAddModToRare"
 local DIVINE = "Metadata/Items/Currency/CurrencyModValues"
@@ -55,13 +58,44 @@ function M.StatText(id)
 	return statTexts[id]
 end
 
---- Read a pasted item. Returns the item, or nil and why: "bulk" (with the item class) or "unreadable".
+-- A bulk item as the game copies it: { name, itemClass, stack }. Uncut gems are named with their level, as the
+-- trade site names them ("Uncut Skill Gem (Level 14)").
+local function bulkItem(text, itemClass)
+	local lines = { }
+	for line in text:gmatch("[^\r\n]+") do
+		t_insert(lines, line:match("^%s*(.-)%s*$"))
+	end
+	local name
+	for index, line in ipairs(lines) do
+		if line:match("^Rarity:") then
+			name = lines[index + 1]
+			break
+		end
+	end
+	if not name or name == "" or name:match("^%-%-") then
+		return nil
+	end
+	local level = text:match("\nLevel:%s*(%d+)")
+	if level and name:match("^Uncut ") then
+		name = string.format("%s (Level %d)", name, tonumber(level))
+	end
+	local stack = text:match("Stack Size:%s*([%d,%.]+)")
+	stack = stack and tonumber((stack:gsub("[,%.]", ""))) or 1
+	return { name = name, itemClass = itemClass, stack = stack }
+end
+
+--- Read a pasted item. Returns the item, or nil and why: "bulk" (with the bulk item: name, itemClass, stack) or
+--- "unreadable".
 function M.ReadItem(text)
 	local itemClass = text:match("Item Class:%s*([^\r\n]+)")
 	if itemClass then
 		for _, pattern in ipairs(BULK_CLASSES) do
 			if itemClass:find(pattern, 1, true) and not itemClass:find("Charm", 1, true) then
-				return nil, "bulk", itemClass
+				local bulk = bulkItem(text, itemClass)
+				if not bulk then
+					return nil, "unreadable"
+				end
+				return nil, "bulk", bulk
 			end
 		end
 	end
@@ -305,29 +339,38 @@ function M.Query(item, drivers, options)
 end
 
 --- The Currency Exchange rates of a league, in exalted orbs, from the trade site's static data and an hour of the
---- Currency Exchange: { byId = { [trade id] = exalted }, byMeta = { [item id] = exalted }, divine = exalted per divine }.
---- Every market of the league counts, the most traded first, so currencies with no Chaos or Divine Orb market have a
---- rate too.
+--- Currency Exchange: byId = { [trade id] = exalted }, byMeta = { [item id] = exalted }, divine (exalted per divine),
+--- traded = { [item id] = items traded in that hour }, and the names the rates can be found by: metaByName (lower case,
+--- the items Path of Building names: Data.CurrencyNames) and idByName (lower case, every item the trade site's
+--- exchange lists). Every market of the league counts, the most traded first, so currencies with no Chaos or Divine Orb
+--- market have a rate too.
 function M.ExchangeRates(static, exchange, league)
-	local idByMeta = { }
-	local metaByName = { }
+	local idByMeta, idByName, metaByName = { }, { }, { }
+	local metaByText = { }
 	for id, name in pairs(require("Data.CurrencyNames")) do
-		metaByName[name] = id
+		metaByText[name] = id
+		metaByName[name:lower()] = id
 	end
 	for _, category in ipairs(type(static) == "table" and static.result or { }) do
 		for _, entry in ipairs(category.entries or { }) do
-			local meta = entry.text and metaByName[entry.text]
-			if meta and entry.id ~= "sep" then
-				idByMeta[meta] = entry.id
+			if entry.id ~= "sep" and entry.text then
+				idByName[entry.text:lower()] = entry.id
+				if metaByText[entry.text] then
+					idByMeta[metaByText[entry.text]] = entry.id
+				end
 			end
 		end
 	end
 	local markets = { }
+	local traded = { }
 	for _, market in ipairs(type(exchange) == "table" and exchange.markets or { }) do
 		local pair, ratio = market.market_pair, market.lowest_ratio
 		if market.league == league and type(pair) == "table" and type(ratio) == "table" and (ratio[pair[1]] or 0) > 0 and (ratio[pair[2]] or 0) > 0 then
-			local traded = market.volume_traded or { }
-			market.volume = (traded[pair[1]] or 0) + (traded[pair[2]] or 0)
+			local volume = market.volume_traded or { }
+			market.volume = (volume[pair[1]] or 0) + (volume[pair[2]] or 0)
+			for _, meta in ipairs(pair) do
+				traded[meta] = (traded[meta] or 0) + (volume[meta] or 0)
+			end
 			t_insert(markets, market)
 		end
 	end
@@ -358,7 +401,34 @@ function M.ExchangeRates(static, exchange, league)
 			byId[idByMeta[meta]] = value
 		end
 	end
-	return { byId = byId, byMeta = byMeta, divine = byMeta[DIVINE] }
+	return { byId = byId, byMeta = byMeta, divine = byMeta[DIVINE], traded = traded, metaByName = metaByName, idByName = idByName }
+end
+
+--- The offers of the trade site's currency exchange for an item (an exchange search's result), each item's price in
+--- exalted orbs, cheapest first: { exalted, stock, seller, listed }. Offers in currencies with no rate are left out.
+function M.ExchangeOffers(result, rates)
+	local offers = { }
+	for _, entry in pairs(type(result) == "table" and result or { }) do
+		local listing = type(entry) == "table" and entry.listing or { }
+		for _, offer in ipairs(listing.offers or { }) do
+			local value = offer.exchange and rates.byId[offer.exchange.currency]
+			if value and offer.exchange.amount and offer.item and (offer.item.amount or 0) > 0 then
+				t_insert(offers, {
+					exalted = offer.exchange.amount * value / offer.item.amount,
+					stock = offer.item.stock,
+					seller = listing.account and listing.account.name,
+					listed = listing.indexed,
+				})
+			end
+		end
+	end
+	t_sort(offers, function(a, b) return a.exalted < b.exalted end)
+	return offers
+end
+
+--- How much a Currency Exchange rate can be trusted, by the items traded in its hour.
+function M.TradedConfidence(traded)
+	return traded >= M.TRADED_HIGH and "high" or traded >= M.TRADED_MEDIUM and "medium" or "low"
 end
 
 local function median(values, from, to)

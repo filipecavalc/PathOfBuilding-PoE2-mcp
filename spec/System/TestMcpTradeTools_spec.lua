@@ -30,6 +30,9 @@ end
 -- answered on 2026-11-30 (Transmutation and Augmentation have no market with a Chaos or Divine Orb).
 local TRADE_STATIC = readFixture("McpTrade - trade static.json")
 local CURRENCY_EXCHANGE = readFixture("McpTrade - currency exchange.json")
+-- The trade site's currency exchange offers for Lesser Iron Runes in exalted orbs, as it answered on 2026-11-30
+-- (api/trade2/exchange), with the sellers renamed: 1, 10, 30 and 150 exalted orbs a rune.
+local RUNE_EXCHANGE = readFixture("McpTrade - rune exchange.json")
 local RATE_LIMIT_HEADERS = "X-Rate-Limit-Policy: trade-search-request-limit\nX-Rate-Limit-Rules: Ip\nX-Rate-Limit-Ip: 5:10:60,15:60:300,30:300:1800\nX-Rate-Limit-Ip-State: 1:10:0,1:60:0,1:300:0"
 
 -- The pages asked for, and the answers the stand-in site gives: site[url] = { status, header, body, error }, or
@@ -111,6 +114,9 @@ describe("MCP trade tools", function()
 				end
 				local step = search.sequence and table.remove(search.sequence, 1) or search
 				return { header = RATE_LIMIT_HEADERS, body = dkjson.encode({ id = "QID", total = step.total, result = step.ids, inexact = true }) }
+			end,
+			["^https://www%.pathofexile%.com/api/trade2/exchange/poe2/(.+)$"] = function()
+				return { header = "X-Rate-Limit-Policy: trade-exchange-request-limit\nX-Rate-Limit-Rules: Ip\nX-Rate-Limit-Ip: 5:15:60,10:90:300,30:300:1800\nX-Rate-Limit-Ip-State: 1:15:0,1:90:0,1:300:0", body = RUNE_EXCHANGE }
 			end,
 			["^https://www%.pathofexile%.com/api/trade2/fetch/([^?]+)%?query=(.+)$"] = function(url, params, ids)
 				local result = { }
@@ -681,6 +687,33 @@ Stack Size: 3/5000
 Augments a Rare item with a new random modifier
 ]]
 
+		local LESSER_IRON_RUNE = [[
+Item Class: Socketable
+Rarity: Currency
+Lesser Iron Rune
+--------
+Stack Size: 2/10
+--------
+Martial Weapon: 15% increased Physical Damage
+Armour: 10% increased Armour, Evasion and Energy Shield
+]]
+		local UNCUT_GEM = [[
+Item Class: Uncut Skill Gems
+Rarity: Currency
+Uncut Skill Gem
+--------
+Level: 13
+--------
+Creates a Skill Gem or Level an existing gem to level 13
+]]
+		local UNKNOWN_CURRENCY = [[
+Item Class: Stackable Currency
+Rarity: Currency
+Mystery Orb
+--------
+Stack Size: 1/10
+]]
+
 		local function logIn()
 			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
 			main.api.authToken, main.api.refreshToken, main.api.tokenExpiry = "test-token", "test-refresh", os.time() + 3600
@@ -748,12 +781,133 @@ Augments a Rare item with a new random modifier
 			assert.are.same({ min = 82 }, result.query.filters.type_filters.filters.ilvl)
 		end)
 
-		it("leaves bulk items to the Currency Exchange", function()
+		it("prices currency Path of Building knows from the Currency Exchange's last hour, with no login", function()
+			loadGrimPillars()
+			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
+			main.api.authToken = nil
+			local result = ok("trade_price", { item = EXALTED_ORB, league = "Forbidden Rites" })
+			assert.are.equals("bulk", result.verdict)
+			assert.are.same({ name = "Exalted Orb", itemClass = "Stackable Currency", stack = 3 }, result.item)
+			assert.are.equals("currency_exchange", result.source)
+			assert.are.equals(1, result.price.each.exalted)
+			assert.are.equals(3, result.price.stack.exalted)
+			assert.are.equals("high", result.confidence)
+			-- the trade site's names and the Currency Exchange, no search
+			for _, download in ipairs(downloads) do
+				assert.is_nil(download.url:find("/api/trade2/search/", 1, true))
+				assert.is_nil(download.url:find("/api/trade2/exchange/", 1, true))
+			end
+		end)
+
+		it("prices other bulk items from the trade site's currency exchange offers", function()
 			loadGrimPillars()
 			logIn()
-			local result = ok("trade_price", { item = EXALTED_ORB })
-			assert.are.equals("bulk", result.verdict)
-			assert.are.equals("Stackable Currency", result.itemClass)
+			local result = ok("trade_price", { item = LESSER_IRON_RUNE, league = "Forbidden Rites" })
+			assert.are.equals("trade_exchange", result.source)
+			assert.are.same({ name = "Lesser Iron Rune", itemClass = "Socketable", stack = 2 }, result.item)
+			local exchanges = { }
+			for _, download in ipairs(downloads) do
+				if download.url:find("/api/trade2/exchange/", 1, true) then
+					table.insert(exchanges, download)
+				end
+			end
+			assert.are.equals(1, #exchanges)
+			assert.are.equals("https://www.pathofexile.com/api/trade2/exchange/poe2/Forbidden%20Rites", exchanges[1].url)
+			assert.is_truthy(exchanges[1].params.header:find("Authorization: Bearer test-token", 1, true))
+			assert.are.same({ "lesser-iron-rune" }, dkjson.decode(exchanges[1].params.body).query.want)
+			-- offers of 1, 10, 30 and 150 exalted orbs a rune
+			assert.are.equals(10, result.price.quickSale.each.exalted)
+			assert.are.equals(20, result.price.fair.each.exalted)
+			assert.are.equals(40, result.price.fair.stack.exalted)
+			assert.are.equals(60, result.price.ceiling.each.exalted)
+			assert.are.equals(4, #result.offers)
+			assert.are.equals(1, result.offers[1].exalted)
+			assert.are.equals("low", result.confidence)
+			assert.is_truthy(result.reasons[1]:find("4 offers online, 15 in stock", 1, true))
+		end)
+
+		it("names uncut gems with their level, as the trade site lists them", function()
+			loadGrimPillars()
+			logIn()
+			ok("trade_price", { item = UNCUT_GEM, league = "Forbidden Rites" })
+			for _, download in ipairs(downloads) do
+				if download.url:find("/api/trade2/exchange/", 1, true) then
+					assert.are.same({ "uncut-skill-gem-13" }, dkjson.decode(download.params.body).query.want)
+				end
+			end
+		end)
+
+		it("says so when no exchange lists a bulk item", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_price", { item = UNKNOWN_CURRENCY, league = "Forbidden Rites" })
+			assert.are.equals("not priced", result.verdict)
+			assert.is_nil(result.price)
+			assert.is_truthy(result.reasons[1]:find("Mystery Orb", 1, true))
+		end)
+
+		it("needs the login for the trade site's currency exchange", function()
+			loadGrimPillars()
+			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
+			main.api.authToken = nil
+			local message = fails("trade_price", { item = LESSER_IRON_RUNE, league = "Forbidden Rites" })
+			assert.is_truthy(message:find("Authorize with Path of Exile", 1, true))
+		end)
+
+		it("fails when the Currency Exchange cannot be read", function()
+			loadGrimPillars()
+			routes["^https://web%.poecdn%.com/api/currency%-exchange/poe2/%d+$"] = function()
+				return { status = "503 Service Unavailable", body = "", error = "Response code: 503" }
+			end
+			local message = fails("trade_price", { item = EXALTED_ORB, league = "Standard" })
+			assert.is_truthy(message:find("Currency Exchange", 1, true))
+			assert.is_truthy(message:find("Try again later", 1, true))
+		end)
+
+		it("reads the Currency Exchange again only after an hour", function()
+			loadGrimPillars()
+			local realTime = os.time
+			local now = realTime()
+			finally(function()
+				os.time = realTime
+			end)
+			os.time = function(date)
+				if date then
+					return realTime(date)
+				end
+				return now
+			end
+			local function exchangeDownloads()
+				local count = 0
+				for _, download in ipairs(downloads) do
+					if download.url:find("currency-exchange", 1, true) then
+						count = count + 1
+					end
+				end
+				return count
+			end
+			ok("trade_price", { item = EXALTED_ORB, league = "Forbidden Rites" })
+			ok("trade_price", { item = EXALTED_ORB, league = "Forbidden Rites" })
+			assert.are.equals(1, exchangeDownloads())
+			now = now + 2 * 60 * 60
+			ok("trade_price", { item = EXALTED_ORB, league = "Forbidden Rites" })
+			assert.are.equals(2, exchangeDownloads())
+		end)
+
+		it("gives up when the trade site's currency exchange asks to wait too long", function()
+			loadGrimPillars()
+			logIn()
+			routes["^https://www%.pathofexile%.com/api/trade2/exchange/poe2/(.+)$"] = function()
+				return { status = "429 Too Many Requests", header = "Retry-After: 1800\nX-Rate-Limit-Policy: trade-exchange-request-limit", body = "{}", error = "Response code: 429" }
+			end
+			local message = fails("trade_price", { item = LESSER_IRON_RUNE, league = "Forbidden Rites" })
+			assert.is_truthy(message:find("try again in 1800 seconds", 1, true))
+		end)
+
+		it("reads a bulk item without the trade site on a dry run", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = LESSER_IRON_RUNE, dryRun = true })
+			assert.are.same({ name = "Lesser Iron Rune", itemClass = "Socketable", stack = 2 }, result.item)
 			assert.are.equals(0, #downloads)
 		end)
 
