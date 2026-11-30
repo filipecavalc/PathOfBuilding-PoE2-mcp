@@ -1077,3 +1077,230 @@ T.Tool {
 		}
 	end,
 }
+
+------------------------------------------------------------------------------
+-- Node power
+------------------------------------------------------------------------------
+
+-- The report comes in pages of this many (at most POWER_MAX).
+local POWER_PAGE = 25
+local POWER_MAX = 100
+-- How long a node power calculation may run before the call gives up: 7 to 18 s of calculation for the whole
+-- tree on real builds (see the measurement on the tool), several times that in the window's frames.
+local POWER_TIMEOUT_SECONDS = 300
+
+-- The Power Report's filter and its sortable columns (PowerReportListControl).
+local POWER_FILTERS = { "unallocated", "unallocated_and_clusters", "allocated" }
+local POWER_SORT_COLUMNS = { type = 1, power = 3, points = 4, perPoint = 5 }
+local POWER_SORTS = { "power", "perPoint", "points", "type" }
+local POWER_TYPES = { "normal", "notable", "keystone" }
+
+-- The node power calculation running, by its deferred call's resolve: one at a time.
+local runningPower
+
+-- The stat to work out, from the Tree tab's node power list: by label or output key, or, without one,
+-- the stat the Tree tab has chosen (Combined DPS when it has none or shows "Offence/Defence").
+local function findPowerStat(build, ref)
+	local list = build.treeTab.powerStatList
+	if ref == nil then
+		local current = build.calcsTab.powerStat
+		if current and current.stat then
+			return current
+		end
+		ref = "Combined DPS"
+	end
+	local wanted = clean(ref):lower()
+	local labels = { }
+	for _, stat in ipairs(list) do
+		if stat.label:lower() == wanted or (stat.stat and stat.stat:lower() == wanted) then
+			if not stat.stat then
+				T.Fail("'%s' only colours the Tree tab's heat map and has no Power Report; give a single stat.", stat.label)
+			end
+			return stat
+		end
+		if stat.stat then
+			t_insert(labels, stat.label)
+		end
+	end
+	T.Fail("The Power Report has no stat '%s'. Its stats: %s.", ref, t_concat(labels, ", "))
+end
+
+-- Stand-ins for the build, its tree and its nodes, each node with a node power of its own: PoB's own
+-- calculation and report run on them, so what the Tree tab shows (its heat map writes node.power) is
+-- left alone. Everything else reads through to the build. realOf maps each stand-in to its node.
+local function powerStandIns(build)
+	local spec = build.spec
+	local nodes, realOf = { }, { }
+	local function standIn(node)
+		local copy = setmetatable({ power = { } }, { __index = node })
+		realOf[copy] = node
+		return copy
+	end
+	for id, node in pairs(spec.nodes) do
+		nodes[id] = standIn(node)
+	end
+	local clusters = { }
+	for name, node in pairs(spec.tree.clusterNodeMap) do
+		clusters[name] = standIn(node)
+	end
+	local standInSpec = setmetatable({
+		nodes = nodes,
+		tree = setmetatable({ clusterNodeMap = clusters }, { __index = spec.tree }),
+	}, { __index = spec })
+	-- No progress toast: that is the Tree tab's own run
+	return setmetatable({ spec = standInSpec, powerBuilderProgressCallback = false }, { __index = build }), realOf
+end
+
+-- The build's calculator as PowerBuilder asks for it, given the build's own nodes for the stand-ins it
+-- adds or removes: the calculation matches the nodes it removes by the node itself (CalcSetup).
+local function realNodesCalculator(calcsTab, realOf)
+	local calcFunc, calcBase = calcsTab:GetMiscCalculator()
+	local function real(set)
+		if not set then
+			return nil
+		end
+		local out = { }
+		for node, value in pairs(set) do
+			out[realOf[node] or node] = value
+		end
+		return out
+	end
+	return function(override, useFullDPS)
+		local translated = setmetatable({ addNodes = real(override.addNodes), removeNodes = real(override.removeNodes) }, { __index = override })
+		return calcFunc(translated, useFullDPS)
+	end, calcBase
+end
+
+-- The Power Report's rows as the window lists them, filtered and sorted as its list does.
+local function powerReport(build, standInBuild, stat, args)
+	local report = build.treeTab.BuildPowerReportList({ build = standInBuild }, stat)
+	local list = new("PowerReportListControl"):PowerReportListControl(nil, { 0, 0, 700, 170 }, nil)
+	list:SetReport(stat, report)
+	list.showClusters = args.filter == "unallocated_and_clusters"
+	list.allocated = args.filter == "allocated"
+	list:ReList()
+	list:ReSort(POWER_SORT_COLUMNS[args.sort or "power"])
+	local types
+	if args.types and args.types[1] then
+		types = { }
+		for _, name in ipairs(args.types) do
+			types[name] = true
+		end
+	end
+	local rows = { }
+	for _, entry in ipairs(list.list) do
+		if not types or types[tostring(entry.type):lower()] then
+			t_insert(rows, {
+				id = entry.id,
+				name = clean(entry.name),
+				type = entry.type,
+				power = round(entry.power, 2),
+				-- Cluster notables have no path, as the report's "--"
+				perPoint = entry.pathDist ~= "Cluster" and round(entry.pathPower, 2) or nil,
+				points = entry.pathDist == 1000 and "Anoint" or entry.pathDist,
+				allocated = entry.allocated and true or false,
+				stats = statLines(entry),
+			})
+		end
+	end
+	return rows
+end
+
+-- Measured on 3 real builds (a level 80 Ranger, a level 93 Blood Mage, a level 94 Acolyte of Chayula): 7 to 18 s of
+-- calculation for the whole tree, as the window's heat map takes; a page of 100 passives at most 21 KB.
+T.Tool {
+	name = "tree_node_power",
+	title = "Node power report",
+	description = "Works out the Tree tab's Power Report for one stat, as 'Show Node Power' and 'Show Power Report' do: for "
+		.. "every passive, how much the stat changes by allocating it alone ('power'), the change per point spent on the path to it "
+		.. "('perPoint') and the points needed ('points'); with filter 'allocated', the change from removing each allocated passive "
+		.. "(negative: the largest loss first). As the report, unallocated passives that would not raise the stat are left out, and "
+		.. "percentages are scaled by 100 as it shows them. 'stat' is a label or output key from the Tree tab's node power list "
+		.. "(Full DPS, Combined DPS, Life, Energy Shield, Total EHP...; default the one the Tree tab has chosen, or Combined DPS); "
+		.. "'current' is the build's value as calculated, unscaled. 'maxDepth' limits it to passives within that many points, as the "
+		.. "window's depth list (0 for All; default the Tree tab's choice). It calculates the build once per passive, a little every "
+		.. "frame, so the window keeps responding; on real builds the whole tree takes 7 to 18 seconds of calculation, longer in "
+		.. "the window (less with 'maxDepth'), and it stops if the build changes "
+		.. "meanwhile. One runs at a time. The Tree tab's own node power and heat map are left as they are. The passives come in "
+		.. "pages, with their ids for tree_set.",
+	readOnly = true,
+	idempotent = true,
+	maxBytes = 32 * 1024,
+	input = {
+		stat = { type = "string", maxLength = 50, description = "The stat, by label or output key from the Tree tab's node power list, for example 'Full DPS', 'Life' or 'TotalEHP'." },
+		filter = { type = "string", enum = POWER_FILTERS, description = "As the report's filter: unallocated (default), unallocated_and_clusters, or allocated (the loss from removing each)." },
+		sort = { type = "string", enum = POWER_SORTS, description = "As the report's columns (default power)." },
+		types = { type = "array", items = { type = "string", enum = POWER_TYPES }, maxItems = #POWER_TYPES, description = "Node types to include (default all)." },
+		maxDepth = { type = "integer", minimum = 0, maximum = 100, description = "Only passives within this many points, as the window's depth list; 0 for All (default: the Tree tab's choice)." },
+		limit = T.PageArgs(POWER_PAGE, POWER_MAX).limit,
+		offset = T.PageArgs(POWER_PAGE, POWER_MAX).offset,
+	},
+	run = function(args)
+		local build = T.Build()
+		build:ProcessBuildFlag()
+		if runningPower and not T.Answered(runningPower) then
+			T.Fail("A node power calculation is still running; wait for its answer, then try again.")
+		end
+		local stat = findPowerStat(build, args.stat)
+		local calcsTab = build.calcsTab
+		local maxDepth = calcsTab.nodePowerMaxDepth
+		if args.maxDepth then
+			-- 0 is the depth list's All
+			maxDepth = args.maxDepth > 0 and args.maxDepth or nil
+		end
+		return T.Defer(function(resolve)
+			runningPower = resolve
+			local spec, revision = build.spec, build.outputRevision
+			local standInBuild, realOf = powerStandIns(build)
+			-- PoB's own calculation (CalcsTab:PowerBuilder), with this stat and depth, on the stand-ins
+			local standInCalcs = setmetatable({
+				build = standInBuild,
+				powerStat = stat,
+				-- false, not nil, so that All does not read through to the Tree tab's depth
+				nodePowerMaxDepth = maxDepth or false,
+				GetMiscCalculator = function()
+					return realNodesCalculator(calcsTab, realOf)
+				end,
+			}, { __index = calcsTab })
+			local builder = coroutine.create(calcsTab.PowerBuilder)
+			return function()
+				-- Another build or tree, or a change waiting for the next frame's calculation: the numbers would not hold
+				if main.mode ~= "BUILD" or build.spec ~= spec or build.buildFlag or build.outputRevision ~= revision then
+					T.Fail("The build changed while the node power was worked out; run it again.")
+				end
+				-- It stops by itself every 100 ms
+				local resumed, err = coroutine.resume(builder, standInCalcs)
+				if not resumed then
+					error(err, 0)
+				end
+				if coroutine.status(builder) ~= "dead" then
+					return
+				end
+				T.Settle(resolve, function()
+					local rows = powerReport(build, standInBuild, stat, args)
+					local displayStat
+					for _, entry in ipairs(build.displayStats) do
+						if entry.stat == stat.stat then
+							displayStat = entry
+							break
+						end
+					end
+					local _, calcBase = calcsTab:GetMiscCalculator()
+					local page, paging = T.Page(rows, args, POWER_PAGE, POWER_MAX)
+					return {
+						stat = stat.stat,
+						label = stat.label,
+						current = data.powerStatList.GetFromOutput(calcBase, stat),
+						percentScaled = displayStat and (displayStat.pc or displayStat.mod) and true or nil,
+						lowerIsBetter = displayStat and displayStat.lowerIsBetter or nil,
+						filter = args.filter or "unallocated",
+						sort = args.sort or "power",
+						maxDepth = maxDepth,
+						nodes = page,
+						page = paging,
+					}
+				end)
+			end
+		end, POWER_TIMEOUT_SECONDS)
+	end,
+}

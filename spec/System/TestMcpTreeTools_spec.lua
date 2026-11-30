@@ -970,4 +970,185 @@ describe("MCP tree tools", function()
 			assert.is_false(build.modFlag)
 		end)
 	end)
+
+	describe("tree_node_power", function()
+		-- Call the node power as the client does, and let frames pass until it answers.
+		local function power(args, beforeFrame)
+			local def = registry.tools.find("tree_node_power")
+			local input = McpProtocol.Object(args or { })
+			assert.is_nil(McpProtocol.ValidateArguments(def.inputSchema, input))
+			local answer
+			registry.tools.call(def, input, function(result, message)
+				answer = { result = result, message = message }
+			end)
+			local frames = 0
+			while not answer and frames < 20000 do
+				if beforeFrame then
+					beforeFrame(frames)
+				end
+				registry:OnFrame()
+				frames = frames + 1
+			end
+			assert.is_truthy(answer, "no answer after " .. frames .. " frames")
+			return answer.result, answer.message, frames
+		end
+
+		local function powered(args, beforeFrame)
+			local result, message, frames = power(args, beforeFrame)
+			assert.is_truthy(result, tostring(message))
+			return result, frames
+		end
+
+		-- A clock that moves 60 ms on every reading, so the calculation stops after a node or two.
+		local function slowClock()
+			local realGetTime = _G.GetTime
+			local now = 0
+			finally(function()
+				_G.GetTime = realGetTime
+			end)
+			_G.GetTime = function()
+				now = now + 60
+				return now
+			end
+		end
+
+		it("reports what each passive would give, as the Tree tab's Power Report works it out", function()
+			loadGrimPillars()
+			local result = powered({ stat = "Life", limit = 100 })
+			assert.are.same({ key = "Life", label = "Life" }, { key = result.stat, label = result.label })
+			assert.are.equals(build.calcsTab.mainOutput.Life, result.current)
+			assert.is_true(#result.nodes > 0)
+			for i, node in ipairs(result.nodes) do
+				assert.is_true(node.power > 0)
+				assert.is_false(node.allocated)
+				if i > 1 then
+					assert.is_true(result.nodes[i - 1].power >= node.power)
+				end
+			end
+			-- The gain is what PoB's own calculator gives for the passive alone
+			local best = build.spec.nodes[result.nodes[1].id]
+			local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+			local output = calcFunc({ addNodes = { [best] = true } })
+			assert.is_true(math.abs((output.Life - calcBase.Life) - result.nodes[1].power) < 0.01)
+			assert.are.equals(best.dn, result.nodes[1].name)
+			assert.is_table(result.nodes[1].stats)
+		end)
+
+		it("leaves the build, the Tree tab's own node power and heat map as they were", function()
+			loadGrimPillars()
+			markSaved()
+			local calcsTab = build.calcsTab
+			calcsTab.powerStat = data.powerStatList[1]
+			calcsTab.nodePowerMaxDepth = 10
+			local node = build.spec.nodes[535]
+			node.power.singleStat = 12345
+			local xml = build:SaveDB("code")
+			powered({ stat = "Life", maxDepth = 4 })
+			assert.are.equals(data.powerStatList[1], calcsTab.powerStat)
+			assert.are.equals(10, calcsTab.nodePowerMaxDepth)
+			assert.are.equals(12345, node.power.singleStat)
+			assert.are.equals(xml, build:SaveDB("code"))
+			assert.is_false(build.modFlag)
+		end)
+
+		it("spreads the calculation over frames", function()
+			loadGrimPillars()
+			slowClock()
+			local result, frames = powered({ stat = "Life", maxDepth = 3 })
+			assert.is_true(frames > 3, "answered in " .. frames .. " frames")
+			assert.is_true(#result.nodes > 0)
+		end)
+
+		it("reports the loss of each allocated passive with the allocated filter, the largest loss first", function()
+			loadGrimPillars()
+			local result = powered({ stat = "Life", filter = "allocated", maxDepth = 5, limit = 100 })
+			assert.is_true(#result.nodes > 0)
+			-- The loss is what PoB's own calculator gives without the passive alone
+			local worst = build.spec.nodes[result.nodes[1].id]
+			local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+			local output = calcFunc({ removeNodes = { [worst] = true } })
+			assert.is_true(result.nodes[1].power < 0)
+			assert.is_true(math.abs((output.Life - calcBase.Life) - result.nodes[1].power) < 0.01)
+			for i, node in ipairs(result.nodes) do
+				assert.is_true(node.allocated)
+				assert.is_true(build.spec.nodes[node.id].alloc)
+				if i > 1 then
+					assert.is_true(result.nodes[i - 1].power <= node.power)
+				end
+			end
+		end)
+
+		it("filters by node type and limits the depth as the window's dropdown does", function()
+			loadGrimPillars()
+			local notables = powered({ stat = "Life", types = { "notable" }, maxDepth = 6, limit = 100 })
+			for _, node in ipairs(notables.nodes) do
+				assert.are.equals("Notable", node.type)
+			end
+			-- The depth list's All, whatever the Tree tab has chosen
+			build.calcsTab.nodePowerMaxDepth = 2
+			local all = powered({ stat = "Life", maxDepth = 0, limit = 100 })
+			assert.is_nil(all.maxDepth)
+			local deepest = 0
+			for _, node in ipairs(all.nodes) do
+				deepest = math.max(deepest, tonumber(node.points) or 0)
+			end
+			assert.is_true(deepest > 2, "deepest " .. deepest)
+			local near = powered({ stat = "Life", maxDepth = 2, sort = "points", limit = 100 })
+			assert.are.equals(2, near.maxDepth)
+			for i, node in ipairs(near.nodes) do
+				assert.is_true(node.points <= 2, node.name .. " " .. tostring(node.points))
+				if i > 1 then
+					assert.is_true(near.nodes[i - 1].points <= node.points)
+				end
+			end
+			local perPoint = powered({ stat = "Life", sort = "perPoint", maxDepth = 6, limit = 100 })
+			for i = 2, #perPoint.nodes do
+				assert.is_true(perPoint.nodes[i - 1].perPoint >= perPoint.nodes[i].perPoint)
+			end
+		end)
+
+		it("pages the report", function()
+			loadGrimPillars()
+			local first = powered({ stat = "Life", maxDepth = 6, limit = 5 })
+			assert.are.equals(5, #first.nodes)
+			assert.are.equals(5, first.page.next_offset)
+			local second = powered({ stat = "Life", maxDepth = 6, limit = 5, offset = 5 })
+			assert.are_not.equal(first.nodes[1].id, second.nodes[1].id)
+			assert.is_true(first.nodes[5].power >= second.nodes[1].power)
+		end)
+
+		it("refuses a stat the Power Report cannot give, listing the stats", function()
+			local result, message = power({ stat = "Nope" })
+			assert.is_nil(result)
+			assert.is_truthy(message:find("Full DPS", 1, true), message)
+			result, message = power({ stat = "Offence/Defence" })
+			assert.is_nil(result)
+			assert.is_truthy(message:find("heat map", 1, true), message)
+		end)
+
+		it("stops when the build changes meanwhile", function()
+			loadGrimPillars()
+			slowClock()
+			local result, message = power({ stat = "Life" }, function(frame)
+				if frame == 2 then
+					build.buildFlag = true
+				end
+			end)
+			assert.is_nil(result)
+			assert.is_truthy(message:find("changed", 1, true), message)
+		end)
+
+		it("runs one at a time", function()
+			loadGrimPillars()
+			local second
+			local result = powered({ stat = "Life", maxDepth = 3 }, function(frame)
+				if frame == 0 then
+					second = { call("tree_node_power", { stat = "Life" }) }
+				end
+			end)
+			assert.is_true(#result.nodes > 0)
+			assert.is_nil(second[1])
+			assert.is_truthy(second[2]:find("still running", 1, true), second[2])
+		end)
+	end)
 end)
