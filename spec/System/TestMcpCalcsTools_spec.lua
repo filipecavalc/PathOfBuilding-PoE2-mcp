@@ -551,4 +551,94 @@ describe("MCP calcs tools", function()
 			assert.are.same(before, treeSnapshot())
 		end)
 	end)
+
+	describe("simulate with Configuration options", function()
+		local RESIST_FIELDS = { "FireResist", "ColdResist", "LightningResist", "ChaosResist", "Life", "EnergyShield" }
+
+		-- What a simulation must leave as it was in the Configuration tab.
+		local function configSnapshot()
+			local tab = build.configTab
+			return {
+				input = copyTable(tab.configSets[tab.activeConfigSetId].input),
+				placeholder = copyTable(tab.configSets[tab.activeConfigSetId].placeholder),
+				enemyLevel = tab.enemyLevel,
+				bossChoice = tab.varControls.enemyIsBoss.selIndex,
+				undo = #tab.undo,
+				modFlag = tab.modFlag or false,
+				buildFlag = build.buildFlag or false,
+				fireResist = build.calcsTab.mainOutput.FireResist,
+			}
+		end
+
+		before_each(function()
+			frame()
+			build.configTab:ResetUndo()
+			markSaved()
+		end)
+
+		it("works out a list option for the calculation only, as config_set would set it", function()
+			local before = configSnapshot()
+			local result = ok("simulate", { config = McpProtocol.Object({ resistancePenalty = "Act 2 (-10%)" }), fields = RESIST_FIELDS })
+			assert.are.same(before, configSnapshot())
+			local option = result.simulated.config[1]
+			assert.are.equals("resistancePenalty", option.var)
+			assert.are.equals("Act 2 (-10%)", option.value)
+			assert.are_not.equals(option.value, option.previous)
+			assert.are_not.equals(result.values.FireResist.before, result.values.FireResist.after)
+			local done = ok("config_set", { options = McpProtocol.Object({ resistancePenalty = "Act 2 (-10%)" }) })
+			assert.are.same(done.statChanges, result.statChanges)
+			for _, field in ipairs(RESIST_FIELDS) do
+				assert.are.equals(build.calcsTab.mainOutput[field], result.values[field].after, field)
+			end
+		end)
+
+		it("works out check boxes and numbers, as config_set would set them", function()
+			local options = { buffOnslaught = true, enemyFireResist = 40, conditionLowLife = true }
+			local before = configSnapshot()
+			local result = ok("simulate", { config = McpProtocol.Object(options), fields = { "Life", "LifeUnreserved" } })
+			assert.are.same(before, configSnapshot())
+			assert.are.equals(3, #result.simulated.config)
+			local done = ok("config_set", { options = McpProtocol.Object(options) })
+			assert.are.same(done.statChanges, result.statChanges)
+		end)
+
+		it("puts back what an option makes Path of Building fill in by itself, as the enemy's level and resistances", function()
+			local tab = build.configTab
+			local before = configSnapshot()
+			local options = McpProtocol.Object({ enemyIsBoss = "Uber", enemyLevel = 90 })
+			local result = ok("simulate", { config = options })
+			assert.are.same(before, configSnapshot())
+			assert.are.equals(2, #result.simulated.config)
+			local done = ok("config_set", { options = options })
+			assert.are.same(done.statChanges, result.statChanges)
+			assert.are_not.equals(before.enemyLevel, tab.enemyLevel)
+		end)
+
+		it("refuses a value the window would not take, with the reason", function()
+			local before = configSnapshot()
+			local message = fails("simulate", { config = McpProtocol.Object({ resistancePenalty = "Act 9", buffOnslaught = 1 }) })
+			assert.is_truthy(message:find("'resistancePenalty': is not one of the choices", 1, true), message)
+			assert.is_truthy(message:find("'buffOnslaught': needs true or false", 1, true), message)
+			assert.are.same(before, configSnapshot())
+		end)
+
+		it("says which options already have the value, and works out the others", function()
+			local message = fails("simulate", { config = McpProtocol.Object({ buffOnslaught = false }) })
+			assert.is_truthy(message:find("Nothing to simulate", 1, true), message)
+			assert.is_truthy(message:find("Already so, so not simulated: buffOnslaught", 1, true), message)
+			local result = ok("simulate", { config = McpProtocol.Object({ buffOnslaught = false, conditionLowLife = true }) })
+			assert.are.equals(1, #result.simulated.config)
+			assert.is_true(anyLine(result.notes, "Already so, so not simulated: buffOnslaught"))
+		end)
+
+		it("works out an item and options together", function()
+			local options = McpProtocol.Object({ resistancePenalty = "Act 2 (-10%)" })
+			local result = ok("simulate", { equip = { text = HELMET, slot = "Helmet" }, config = options, fields = RESIST_FIELDS })
+			equip(HELMET, "Helmet")
+			ok("config_set", { options = options })
+			for _, field in ipairs(RESIST_FIELDS) do
+				assert.are.equals(build.calcsTab.mainOutput[field], result.values[field].after, field)
+			end
+		end)
+	end)
 end)
