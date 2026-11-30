@@ -44,7 +44,7 @@ local function downloadFailure(importTab, what)
 	if not (main.api and main.api.authToken) or importTab.charImportMode == "AUTHENTICATION" then
 		T.Fail(NOT_SIGNED_IN)
 	end
-	T.Fail("Path of Building could not download %s: %s.", what, statusText(importTab))
+	T.Fail("Path of Building could not download %s: %s.", what, (statusText(importTab):gsub("%.+$", "")))
 end
 
 -- The Import tab, signed in and not busy; fails saying what to do otherwise.
