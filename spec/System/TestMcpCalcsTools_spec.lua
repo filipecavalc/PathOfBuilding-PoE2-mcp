@@ -641,4 +641,202 @@ describe("MCP calcs tools", function()
 			end
 		end)
 	end)
+	describe("calcs_breakdown", function()
+		-- The "...Calcs" choices an object holds, as the build saves them (not the skill lists shown).
+		local function calcsFields(object)
+			local fields = { }
+			for key, value in pairs(object) do
+				if type(key) == "string" and key:match("Calcs$") and key ~= "displaySkillListCalcs" then
+					fields[key] = type(value) == "table" and copyTable(value) or value
+				end
+			end
+			return fields
+		end
+
+		-- The Calcs tab's selection and the choices on the skill groups and gems, as saved with the build, and
+		-- the tab's numbers.
+		local function calcsSnapshot()
+			local groups = { }
+			for i, group in ipairs(build.skillsTab.socketGroupList) do
+				local gems = { }
+				for j, gem in ipairs(group.gemList) do
+					gems[j] = calcsFields(gem)
+				end
+				groups[i] = { group = calcsFields(group), gems = gems }
+			end
+			return {
+				input = copyTable(build.calcsTab.input),
+				groups = groups,
+				life = build.calcsTab.calcsOutput.Life,
+				modFlag = build.modFlag or false,
+				buildFlag = build.buildFlag or false,
+			}
+		end
+
+		-- A cell by its output name among a result's cells.
+		local function cellFor(cells, output)
+			for _, cell in ipairs(cells) do
+				if cell.output == output then
+					return cell
+				end
+			end
+		end
+
+		-- A number as the tab writes it (thousands separators).
+		local function number(text)
+			return tonumber((tostring(text):gsub(",", "")))
+		end
+
+		-- The values the Calcs tab shows now, as listed without choosing a view.
+		local function shownValues(filter)
+			local values = { }
+			for _, cell in ipairs(ok("calcs_breakdown", { filter = filter, limit = 200 }).cells) do
+				values[cell.id] = cell.value
+			end
+			return values
+		end
+
+		local function valuesOf(cells)
+			local values = { }
+			for _, cell in ipairs(cells) do
+				values[cell.id] = cell.value
+			end
+			return values
+		end
+
+		before_each(function()
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
+			equip(HELMET, "Helmet")
+			frame()
+			markSaved()
+		end)
+
+		it("lists the cells the tab shows, with the value it shows, in pages", function()
+			local before = calcsSnapshot()
+			local result = ok("calcs_breakdown", { filter = "life" })
+			assert.are.same(before, calcsSnapshot())
+			local life = cellFor(result.cells, "Life")
+			assert.is_truthy(life, "no Life cell")
+			assert.are.equals("Life", life.section)
+			assert.is_true(life.hasBreakdown)
+			assert.are.equals(math.floor(build.calcsTab.calcsOutput.Life + 0.5), number(life.value))
+			assert.is_true(contains(result.sections, "Life"))
+			assert.are.equals("EFFECTIVE", result.view.mode)
+			assert.are.equals("player", result.view.actor)
+			assert.are.equals("Fireball", result.view.activeSkill)
+			-- A subsection's title shows a value too: Life's unreserved and total
+			local title = result.cells[1]
+			assert.are.equals("Life/1/title", title.id)
+			assert.is_nil(title.row)
+			assert.is_truthy(title.value:find(tostring(math.floor(build.calcsTab.calcsOutput.Life + 0.5)), 1, true), title.value)
+
+			local all = ok("calcs_breakdown", { })
+			assert.are.equals(50, #all.cells)
+			assert.are.equals(50, all.page.next_offset)
+			local nextPage = ok("calcs_breakdown", { offset = 50 })
+			assert.are_not.equals(all.cells[1].id, nextPage.cells[1].id)
+		end)
+
+		it("narrows the cells to a section, and lists the hidden ones on request, without a value", function()
+			local result = ok("calcs_breakdown", { section = "resist", limit = 200 })
+			assert.is_true(#result.cells > 0)
+			for _, cell in ipairs(result.cells) do
+				assert.are.equals("Resist", cell.section)
+			end
+			local shown = ok("calcs_breakdown", { limit = 200 }).page.total
+			local hidden, offset, total = 0, 0, nil
+			repeat
+				local everything = ok("calcs_breakdown", { includeHidden = true, limit = 200, offset = offset })
+				total = everything.page.total
+				for _, cell in ipairs(everything.cells) do
+					if cell.shown == false then
+						hidden = hidden + 1
+						assert.is_nil(cell.value)
+					end
+				end
+				offset = everything.page.next_offset
+			until not offset
+			assert.are.equals(total - shown, hidden)
+			assert.is_true(hidden > 0)
+		end)
+
+		it("shows another calculation mode for the call, as choosing it in the tab would, putting the tab's back", function()
+			local before = calcsSnapshot()
+			local result = ok("calcs_breakdown", { mode = "UNBUFFED", limit = 200 })
+			assert.are.equals("UNBUFFED", result.view.mode)
+			assert.are.same(before, calcsSnapshot())
+			-- Chosen in the tab for real, it shows the same
+			local control = build.calcsTab.sectionList[1].controls.mode
+			control:SelByValue("UNBUFFED", "buffMode")
+			control.selFunc(control.selIndex, control.list[control.selIndex])
+			frame()
+			assert.are.same(shownValues(nil), valuesOf(result.cells))
+		end)
+
+		it("shows another skill group and its stat set for the call, as the tab's dropdowns would", function()
+			build.skillsTab:PasteSocketGroup("Raise Zombie 20/0  1")
+			frame()
+			local before = calcsSnapshot()
+			local result = ok("calcs_breakdown", { group = 2, limit = 200 })
+			assert.are.equals(2, result.view.group)
+			assert.are.same({ "Fireball", "Raise Zombie" }, result.view.groups)
+			-- Calculating the zombies fills in their choices; the build keeps the ones it had
+			assert.are.same(before, calcsSnapshot())
+			assert.is_true(result.view.hasMinion)
+			local minion = ok("calcs_breakdown", { group = 2, minion = true, limit = 200 })
+			assert.are.equals("minion", minion.view.actor)
+			-- Chosen in the tab for real, it shows the same
+			local controls = build.calcsTab.sectionList[1].controls
+			build.calcsTab.sectionList[1]:updateFunc()
+			controls.mainSocketGroup.selFunc(2, controls.mainSocketGroup.list[2])
+			frame()
+			assert.are.same(shownValues(nil), valuesOf(result.cells))
+			build.calcsTab.input.showMinion = true
+			frame()
+			assert.are.same(shownValues(nil), valuesOf(minion.cells))
+		end)
+
+		it("shows another stat set of the skill, as the Stat Set list would", function()
+			local fireball = ok("calcs_breakdown", { limit = 1 }).view
+			assert.are.same({ "Projectile", "Explosion", "Firebolts" }, fireball.statSets)
+			assert.are.equals("Projectile", fireball.statSet)
+			local before = calcsSnapshot()
+			local result = ok("calcs_breakdown", { statSet = "explosion", limit = 200 })
+			assert.are.equals("Explosion", result.view.statSet)
+			assert.are.same(before, calcsSnapshot())
+			-- Chosen in the tab for real, it shows the same
+			local controls = build.calcsTab.sectionList[1].controls
+			build.calcsTab.sectionList[1]:updateFunc()
+			controls.statSet.selFunc(2, controls.statSet.list[2])
+			frame()
+			assert.are.same(shownValues(nil), valuesOf(result.cells))
+		end)
+
+		it("leaves the breakdown the user pinned in the tab as it is", function()
+			local tab = build.calcsTab
+			local life
+			for _, section in ipairs(tab.sectionList) do
+				if section.id == "Life" then
+					life = section.subSection[1].data[1][1]
+				end
+			end
+			tab:SetDisplayStat(life, true)
+			build.skillsTab:PasteSocketGroup("Raise Zombie 20/0  1")
+			frame()
+			ok("calcs_breakdown", { group = 2, mode = "UNBUFFED" })
+			assert.are.equals(life, tab.displayData)
+			assert.is_true(tab.displayPinned)
+			assert.is_true(#tab.controls.breakdown.sectionList > 0)
+		end)
+
+		it("refuses a skill group, skill or minion the tab does not offer, with the choices", function()
+			local message = fails("calcs_breakdown", { group = 5 })
+			assert.is_truthy(message:find("group: No skill group is '5'", 1, true), message)
+			assert.is_truthy(message:find("Fireball", 1, true), message)
+			message = fails("calcs_breakdown", { activeSkill = "Frostbolt" })
+			assert.is_truthy(message:find("activeSkill: No active skill is 'Frostbolt'", 1, true), message)
+			message = fails("calcs_breakdown", { minion = true })
+			assert.is_truthy(message:find("no minion", 1, true), message)
+		end)
+	end)
 end)
