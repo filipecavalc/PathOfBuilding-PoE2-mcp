@@ -2,8 +2,9 @@
 
 This fork of Path of Building (PoE2) can run a small [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server,
 so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening and
-saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs. Every number comes from Path of Building's own calculations, and every
-change shows in the window as if it had been made by hand.
+saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs, what a change would do before
+making it, and the Calcs tab. Every number comes from Path of Building's own calculations, and every change shows in the window
+as if it had been made by hand.
 
 The server is **off by default**.
 
@@ -73,6 +74,8 @@ requests, so you can see what a client did.
 | `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
 | `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
 | `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
+| `simulate` | What a change would do, without making it: one item in a slot (or a slot emptied) or one character rune, flasks and charms turned on or off, passives removed and allocated, Configuration options; the side bar stats that change, as Path of Building's tooltips word them, the requirement warnings afterwards, and raw numbers before and after |
+| `calcs_breakdown` | The Calcs tab's cells with the values it shows, for the skill, mode and actor it details or another chosen for the call; one cell's breakdown, as hovering it shows it (the formula's lines, the tables of modifiers with their source, items, damage types) |
 
 The Skills tools work on the active skill set, through the Skills tab's own controls (the group list, the group's and
 each gem slot's controls, the side bar's main skill lists, the set selector and the Manage dialog), so every change shows
@@ -170,14 +173,39 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   attribute choices. Comparing trees, per-passive notes, importing tree links and the timeless jewel finder are not
   offered.
 
+`simulate` works a change out with the calculator Path of Building's tooltips use, so its numbers are the ones the window's
+tooltips show, and nothing in the build or the window changes.
+
+- An item, a rune, flasks and charms are taken and checked as `items_set` takes them (`equip`, `unequip`, `characterRune`,
+  `toggle`), passives as `tree_set` takes them (`allocate`, `remove`), options as `config_set` takes them (`config`); one
+  that cannot be made refuses the call. The calculator compares one slot at a time, so one item or one rune per call; the
+  rest combine with it.
+- Flasks and charms are switched as their check boxes are, for the calculation only. Passives are made on a copy of the tree,
+  worked out as the tree selector's tooltip works out another tree; an item's jewel socket is checked against the tree they
+  leave. Options are set as the Configuration tab's tooltips set them, then put back.
+- As the tooltips do, it keeps the character level as it is, even when the level is automatic (the result says so), and an
+  item in the weapon set Path of Building does not calculate with changes nothing (the result says so too).
+- Measured on real builds: at most 0.09 s and about 1 KB, so it answers at once. Gems are not simulated:
+  `skills_rank_supports` ranks them.
+
+`calcs_breakdown` reads the Calcs tab as it draws it: the cells' values, and a cell's breakdown through the tab's own
+breakdown pane, run on a stand-in so the user's pinned breakdown stays as it is.
+
+- It details the skill, stat set, part, mode and actor the tab has chosen, or another given for the call (`group`,
+  `activeSkill`, `statSet`, `skillPart`, `mode`, `minion`), chosen as the tab's dropdowns choose them. The tab's selection
+  and the choices a calculation fills in on the skill groups (which the build saves) are put back afterwards. The minion's
+  own choices (which minion, its skill) stay the tab's.
+- A cell is named by its id (as listed), the output it shows, its breakdown or its labels; several cells the tab shows for
+  one name are refused with their ids. A breakdown's tables show at most 100 rows each (real builds measured at most 35).
+
 Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
 them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
 characters at a time, `config_get` lists every option 50 at a time (up to 200), `skills_rank_supports` its candidates 25 at a time,
 `items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100),
-`tree_get` the allocated passives 100 at a time (up to 200), and `tree_search` and `tree_node_power` their passives 25 at a
-time (up to 100).
+`tree_get` the allocated passives 100 at a time (up to 200), `tree_search` and `tree_node_power` their passives 25 at a
+time (up to 100), and `calcs_breakdown` the Calcs tab's cells 50 at a time (up to 200; real builds have 240 to 330).
 
 ## Running from the repository
 
@@ -226,6 +254,8 @@ readOnly/destructive/idempotent/openWorld, modifies/usesDialog/replacesBuild, ne
 functions the window's controls call, so behaviour stays identical. Fail with `T.Fail(message)` and say what to do instead.
 Call `ctx:Changed()` after changing the build: the framework marks it unsaved, recalculates it and reports the side bar
 stats that changed. Measure the tool's results on real builds before setting `maxBytes`, and page long lists with `T.Page`.
+A tool that needs another tab's checks gets them through `T` from that tab's file (`simulate` uses `T.SimulateItems`,
+`T.SimulatePassives` and `T.SimulateConfig`), and its file loads after those files.
 
 **Tests.** `spec/System/TestMcp*_spec.lua` drive the protocol, the server (with a stand-in socket library) and the tools
 headless: `docker-compose up`, or `busted --lua=luajit -p TestMcp`. Headless, `Deflate`/`Inflate` and file searches are
