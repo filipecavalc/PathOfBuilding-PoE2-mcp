@@ -111,11 +111,15 @@ end
 
 -- The charms the calculation leaves out because the belt has no room for them: the active ones
 -- past the limit, in slot order (CalcPerform's mergeCharms).
-local function charmsNotCounted(tab, limit)
+-- itemIn(slot), when given, says which item is in a slot instead of the one it holds.
+local function charmsNotCounted(tab, limit, itemIn)
 	local notCounted, counted = { }, { }
 	local room = limit or 0
+	itemIn = itemIn or function(slot)
+		return tab.items[slot.selItemId]
+	end
 	for _, slot in ipairs(tab.orderedSlots) do
-		local item = slot.slotName:match("^Charm %d+$") and slot.active and tab.items[slot.selItemId]
+		local item = slot.slotName:match("^Charm %d+$") and slot.active and itemIn(slot)
 		if item and not counted[item] then
 			counted[item] = true
 			if room > 0 then
@@ -387,7 +391,8 @@ end
 -- Why the window does not show a slot now, as planned; nil when it shows it.
 local function hiddenReason(tab, plan, slot)
 	if slot.nodeId then
-		if not tab.build.spec.allocNodes[slot.nodeId] then
+		-- The passive tree the plan is for: the build's, or a copy with other passives allocated
+		if not (plan.spec or tab.build.spec).allocNodes[slot.nodeId] then
 			return "this passive tree socket is not allocated; allocate it in the Tree tab first"
 		end
 		return nil
@@ -1733,4 +1738,155 @@ itemTooltip = function(build, request)
 		comparison.replacing = rest and rest:match("%(replacing (.-)%)") or nil
 	end
 	return { name = item.name, lines = lines, comparisons = T.Array(comparisons), statDifferencesOff = not showing or nil }
+end
+
+-- simulate's arguments for the Items tab, as items_set takes them.
+T.SIMULATE_ITEMS_INPUT = {
+	equip = {
+		type = "object",
+		description = "One item to equip, as an items_set 'equip' change takes it: one of a build item, a new item's text, a "
+			.. "unique or a rare template; in 'slot', or the first empty slot that takes it outside the passive tree.",
+		properties = {
+			item = CHANGE_PROPERTIES.item,
+			text = { type = "string", maxLength = ITEM_TEXT_LONGEST, description = "A new item's text, as copying it in the game (Ctrl+C) or in Path of Building gives it." },
+			unique = CHANGE_PROPERTIES.unique,
+			rare = CHANGE_PROPERTIES.rare,
+			variants = VARIANTS_INPUT,
+			copyAugments = { type = "boolean", description = "A new item: false keeps its own anoint and runes; left out, they are copied as pasting does." },
+			slot = { type = "string", maxLength = 100, description = "The slot, by the window's name ('Ring 2', 'Flask 1', 'Helmet Jewel Socket 1'), "
+				.. "or a passive tree socket by its label ('Socket #2'); left out, the first empty slot that takes the item." },
+		},
+		additionalProperties = false,
+	},
+	unequip = { type = "string", maxLength = 100, description = "A slot whose item to take out, by the window's name." },
+	characterRune = {
+		type = "object",
+		description = "One of the character's rune slots and the rune to choose there, as items_set's 'character_rune' change.",
+		properties = {
+			slot = { type = "string", maxLength = 100, description = "The character's rune slot ('Helmet Rune #1')." },
+			rune = CHANGE_PROPERTIES.rune,
+		},
+		required = { "slot", "rune" },
+		additionalProperties = false,
+	},
+	toggle = { type = "array", maxItems = 10, items = { type = "string", maxLength = 100 }, description = "Flask and charm slots "
+		.. "('Flask 1', 'Charm 2') to turn on if off, or off if on, as their check boxes; the item given in 'equip' when it goes in that slot." },
+}
+
+--- simulate's Items tab changes, checked as items_set checks them, without changing the window: one item
+--- equipped (request.equip) or taken out of a slot (request.unequip), or one character rune
+--- (request.characterRune), and flasks or charms turned on or off (request.toggle). Returns override (for
+--- Path of Building's calculator), simulated (what the result says was simulated), notes, and
+--- withToggles(fn), which calls fn with the toggled slots' check boxes switched, as clicks would switch
+--- them, and switches them back. spec, when given, is the passive tree the jewel sockets are checked
+--- against (a copy with other passives allocated), instead of the build's.
+function T.SimulateItems(build, request, spec)
+	local tab = build.itemsTab
+	local plan = newPlan(tab, tab.activeItemSet, shownWeaponSet(tab))
+	plan.spec = spec
+	local override, simulated, notes = { }, { }, { }
+	if ((request.equip and 1 or 0) + (request.unequip and 1 or 0) + (request.characterRune and 1 or 0)) > 1 then
+		T.Fail("Path of Building's calculator compares one slot at a time: give one of 'equip', 'unequip' or 'characterRune' per call.")
+	end
+	local changedSlot, newItem
+	if request.equip then
+		local step = { request = request.equip }
+		ITEM_ACTIONS.equip.plan(tab, plan, step, "equip")
+		local slot, item = step.slot, step.item
+		local report = { slot = slot.slotName }
+		if step.new then
+			-- As items_set makes it, with the anoint and runes of the item in the slot
+			item, report.copied = makeNewItem(tab, request.equip, request.equip.slot and slot.slotName, "equip")
+		else
+			report.id = step.id
+		end
+		report.name = item.name
+		local replaced = tab.items[slot.selItemId]
+		if replaced == item then
+			t_insert(notes, s_format("'%s' is already in %s, so equipping it changes nothing.", item.name, slot.slotName))
+		end
+		report.replaced = replaced ~= item and itemSummary(replaced) or nil
+		override.repSlotName, override.repItem = slot.slotName, item
+		changedSlot, newItem = slot, item
+		simulated.equip = report
+	elseif request.unequip then
+		local slot = shownSlot(tab, plan, request.unequip, "unequip")
+		local item = tab.items[slot.selItemId]
+		if not item then
+			T.Fail("unequip: there is no item in %s.", slot.slotName)
+		end
+		plan.set[slot.slotName].selItemId = 0
+		-- The calculator takes the slot's item out when it is given no item for the slot
+		override.repSlotName = slot.slotName
+		changedSlot = slot
+		simulated.unequip = { slot = slot.slotName, id = item.id, name = item.name }
+	elseif request.characterRune then
+		local step = { request = request.characterRune }
+		ITEM_ACTIONS.character_rune.plan(tab, plan, step, "characterRune")
+		local rune = step.control.list[step.index]
+		local current = step.control:GetSelValue()
+		if rune == current then
+			t_insert(notes, s_format("%s already has %s, so choosing it changes nothing.", step.slotName, rune.name))
+		end
+		override.repSlotName, override.repRune = step.slotName, rune
+		simulated.characterRune = { slot = step.slotName, rune = rune.name,
+			replaced = current and current ~= rune and current.name ~= "None" and current.name or nil }
+	end
+	-- Every slot to switch is checked as items_set's 'activate' checks it, before any is switched
+	local toggled = { }
+	for _, ref in ipairs(request.toggle or { }) do
+		local step = { request = { slot = ref, active = true } }
+		ITEM_ACTIONS.activate.plan(tab, plan, step, "toggle")
+		local slot = step.slot
+		for _, other in ipairs(toggled) do
+			if other.slot == slot then
+				T.Fail("toggle: %s is given twice.", slot.slotName)
+			end
+		end
+		t_insert(toggled, { slot = slot, item = slot == changedSlot and newItem or plan.items[plan.set[slot.slotName].selItemId] })
+	end
+	local function withToggles(fn)
+		local wasActive = { }
+		for i, entry in ipairs(toggled) do
+			wasActive[i] = entry.slot.active
+			entry.slot.active = not entry.slot.active
+		end
+		local done, result = pcall(fn)
+		for i, entry in ipairs(toggled) do
+			entry.slot.active = wasActive[i]
+		end
+		if not done then
+			error(result, 0)
+		end
+		return result
+	end
+	if toggled[1] then
+		simulated.toggle = { }
+		-- The belt's room as calculated now: unknown for another belt until that is calculated
+		local limit = charmLimit(build)
+		local notCounted = { }
+		if not (changedSlot and changedSlot.slotName == "Belt") then
+			notCounted = withToggles(function()
+				return charmsNotCounted(tab, limit, function(slot)
+					return plan.items[plan.set[slot.slotName].selItemId]
+				end)
+			end)
+		end
+		for _, entry in ipairs(toggled) do
+			local active = not entry.slot.active
+			t_insert(simulated.toggle, { slot = entry.slot.slotName, name = entry.item.name, active = active })
+			if active and notCounted[entry.slot] then
+				t_insert(notes, s_format("The belt has room for %d charm%s, so Path of Building leaves out the one in %s, as the window does.",
+					limit or 0, limit == 1 and "" or "s", entry.slot.slotName))
+			end
+		end
+		simulated.toggle = T.Array(simulated.toggle)
+	end
+	-- Path of Building calculates with the main skill's weapon set
+	local weaponSet = changedSlot and (changedSlot.weaponSet or (changedSlot.parentSlot and changedSlot.parentSlot.weaponSet))
+	local calcWeaponSet = build.calcsTab.mainEnv and build.calcsTab.mainEnv.weaponSet
+	if weaponSet and calcWeaponSet and weaponSet ~= calcWeaponSet then
+		t_insert(notes, s_format("Path of Building calculates with weapon set %d, the main skill's, so %s changes nothing there.", calcWeaponSet, changedSlot.slotName))
+	end
+	return { override = override, simulated = simulated, notes = notes, withToggles = withToggles }
 end

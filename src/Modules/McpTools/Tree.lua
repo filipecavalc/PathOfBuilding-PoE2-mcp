@@ -694,11 +694,12 @@ end
 
 -- What planning on a copy records: nothing reaches the build or the window.
 local function planningRecord()
-	return {
-		attributesChanged = { },
-		Changed = function() end,
-		AscendancySwitched = function() end,
-	}
+	local record = { attributesChanged = { } }
+	function record:Changed() end
+	function record:AscendancySwitched(_, ascendancy)
+		self.ascendancySwitched = ascendancy
+	end
+	return record
 end
 
 -- What the changes record on the build's tree: each one is a step to undo, as a click.
@@ -800,6 +801,49 @@ local function jewelsLeft(build, removed)
 		end
 	end
 	return list[1] and list or nil
+end
+
+-- At most MAX_NODES passives per call, removals and allocations together.
+local function checkNodeCount(args)
+	if #(args.remove or { }) + #(args.allocate or { }) > MAX_NODES then
+		T.Fail("At most %d passives can be removed and allocated in one call; split the changes.", MAX_NODES)
+	end
+end
+
+-- Make the passive changes on a copy of a tree (of version, when it is to be converted), as they would be
+-- made on the build's: every one checked, so that one that cannot be made fails before the build changes.
+-- The window is left as it is. Returns the copy, whether anything would change, and what record noted.
+local function planOnCopy(build, spec, version, args)
+	local viewer = build.treeTab.viewer
+	local record = planningRecord()
+	local searchStrCached = viewer.searchStrCached
+	-- Jewel radii as the window sets them for the tree it shows (TreeTab:SetActiveSpec)
+	data.setJewelRadiiGlobally(version)
+	local planned, copyOrError, wouldChange = pcall(function()
+		local copy = planningCopy(build, spec, version)
+		return copy, applyChanges(copy, viewer, args, record)
+	end)
+	data.setJewelRadiiGlobally(build.spec.treeVersion)
+	-- The copy's changes reset the search highlight as the build's would; it has not changed
+	viewer.searchStrCached = searchStrCached
+	if not planned then
+		error(copyOrError, 0)
+	end
+	return copyOrError, wouldChange, record
+end
+
+-- What the passive changes did, from the tree's allocated state before them to spec as they left it, with
+-- what record noted: as tree_set and simulate report them.
+local function passiveChanges(build, spec, before, record)
+	local added, removed, moved = allocationChanges(spec, before, allocatedState(spec))
+	return {
+		added = T.Array(added),
+		removed = T.Array(removed),
+		moved = moved[1] and moved or nil,
+		attributesChanged = record.attributesChanged[1] and record.attributesChanged or nil,
+		ascendancySwitched = record.ascendancySwitched,
+		jewelsLeft = jewelsLeft(build, removed),
+	}
 end
 
 ------------------------------------------------------------------------------
@@ -975,6 +1019,8 @@ local TREE_INPUT = {
 	additionalProperties = false,
 }
 
+local REMOVE_INPUT = { type = "array", items = { type = { "integer", "string" } }, maxItems = MAX_NODES, description = "Allocated passives to remove, by id or exact name; the passives that depend on them go too." }
+
 local ALLOCATE_INPUT = {
 	type = "object",
 	properties = {
@@ -985,6 +1031,8 @@ local ALLOCATE_INPUT = {
 	required = { "node" },
 	additionalProperties = false,
 }
+
+local ALLOCATE_LIST_INPUT = { type = "array", items = ALLOCATE_INPUT, maxItems = MAX_NODES, description = "Passives to allocate, in order: [{node, weaponSet, attribute}]." }
 
 -- Measured on real builds: 30 passives allocated in one call on a level 93 Blood Mage, 2.1 KB and 0.4 s; a level 94
 -- Acolyte of Chayula's tree converted from 0_1, 33 passives not kept, 2.4 KB and 0.2 s.
@@ -1014,16 +1062,14 @@ T.Tool {
 	maxBytes = 16 * 1024,
 	input = {
 		tree = TREE_INPUT,
-		remove = { type = "array", items = { type = { "integer", "string" } }, maxItems = MAX_NODES, description = "Allocated passives to remove, by id or exact name; the passives that depend on them go too." },
-		allocate = { type = "array", items = ALLOCATE_INPUT, maxItems = MAX_NODES, description = "Passives to allocate, in order: [{node, weaponSet, attribute}]." },
+		remove = REMOVE_INPUT,
+		allocate = ALLOCATE_LIST_INPUT,
 	},
 	run = function(args, ctx)
 		local build = T.Build()
 		local treeTab = build.treeTab
 		local viewer = treeTab.viewer
-		if #(args.remove or { }) + #(args.allocate or { }) > MAX_NODES then
-			T.Fail("At most %d passives can be removed and allocated in one call; split the changes.", MAX_NODES)
-		end
+		checkNodeCount(args)
 		build:ProcessBuildFlag()
 
 		-- Every change checked first, the passive changes on a copy of the tree the tree action leaves
@@ -1031,18 +1077,7 @@ T.Tool {
 		local plan = args.tree and planTreeAction(build, args.tree)
 		local target = plan and plan.spec or build.spec
 		local version = plan and plan.version or target.treeVersion
-		local searchStrCached = viewer.searchStrCached
-		-- Jewel radii as the window sets them for the tree it shows (TreeTab:SetActiveSpec)
-		data.setJewelRadiiGlobally(version)
-		local planned, wouldChange = pcall(function()
-			return applyChanges(planningCopy(build, target, version), viewer, args, planningRecord())
-		end)
-		data.setJewelRadiiGlobally(build.spec.treeVersion)
-		-- The copy's changes reset the search highlight as the build's would; it has not changed
-		viewer.searchStrCached = searchStrCached
-		if not planned then
-			error(wouldChange, 0)
-		end
+		local _, wouldChange = planOnCopy(build, target, version, args)
 
 		local treeDone
 		if plan then
@@ -1059,22 +1094,15 @@ T.Tool {
 			applyChanges(spec, viewer, args, record)
 		end
 		build:ProcessBuildFlag()
-		local added, removed, moved = allocationChanges(spec, before, allocatedState(spec))
-		return {
-			tree = treeDone,
-			lost = plan and plan.lost and plan.lost[1] and plan.lost or nil,
-			activeTree = { index = treeTab.activeSpec, title = specTitle(spec) },
-			trees = plan and treeList(treeTab) or nil,
-			added = T.Array(added),
-			removed = T.Array(removed),
-			moved = moved[1] and moved or nil,
-			attributesChanged = record.attributesChanged[1] and record.attributesChanged or nil,
-			ascendancySwitched = record.ascendancySwitched,
-			jewelsLeft = jewelsLeft(build, removed),
-			ascendancy = ascendancyName(spec),
-			points = pointCounter(build),
-			warnings = pointWarnings(build),
-		}
+		local result = passiveChanges(build, spec, before, record)
+		result.tree = treeDone
+		result.lost = plan and plan.lost and plan.lost[1] and plan.lost or nil
+		result.activeTree = { index = treeTab.activeSpec, title = specTitle(spec) }
+		result.trees = plan and treeList(treeTab) or nil
+		result.ascendancy = ascendancyName(spec)
+		result.points = pointCounter(build)
+		result.warnings = pointWarnings(build)
+		return result
 	end,
 }
 
@@ -1304,3 +1332,42 @@ T.Tool {
 		end, POWER_TIMEOUT_SECONDS)
 	end,
 }
+
+------------------------------------------------------------------------------
+-- simulate
+------------------------------------------------------------------------------
+
+-- simulate's arguments for the passive tree, as tree_set takes them.
+T.SIMULATE_TREE_INPUT = {
+	remove = REMOVE_INPUT,
+	allocate = ALLOCATE_LIST_INPUT,
+}
+
+--- simulate's passive tree changes: tree_set's removals and allocations, checked and made as tree_set
+--- plans them, on a copy of the active tree, so the build's own tree is left as it is. Returns spec (the copy,
+--- for Path of Building's calculator, as the tree selector's tooltip works out another tree), simulated
+--- (what the result says was simulated), notes, and points(output), the top bar's point counter as it would
+--- show the copy once calculated as output.
+function T.SimulatePassives(build, request)
+	checkNodeCount(request)
+	local copy, _, record = planOnCopy(build, build.spec, build.spec.treeVersion, request)
+	local simulated = passiveChanges(build, copy, allocatedState(build.spec), record)
+	local notes = { }
+	if build.characterLevelAutoMode then
+		t_insert(notes, "The character level is automatic, so Path of Building would change it with the points used; "
+			.. "as its tooltips do, this works the change out at the level the build has now.")
+	end
+	-- As buildMode:EstimatePlayerProgress counts them for the top bar
+	local function points(output)
+		local used, ascendancyUsed, _, _, weaponSet1Used, weaponSet2Used = copy:CountAllocNodes()
+		local weaponSetMax = build.maxWeaponSets + (output.PassivePointsToWeaponSetPoints or 0)
+		return {
+			-- Weapon set points a passive in both sets takes are paid once
+			passives = { used = used - math.min(weaponSet1Used, weaponSet2Used), max = 99 + build.maxWeaponSets + (output.ExtraPoints or 0) },
+			weaponSet1 = { used = weaponSet1Used, max = weaponSetMax },
+			weaponSet2 = { used = weaponSet2Used, max = weaponSetMax },
+			ascendancy = { used = ascendancyUsed, max = 8 },
+		}
+	end
+	return { spec = copy, simulated = simulated, notes = notes, points = points }
+end

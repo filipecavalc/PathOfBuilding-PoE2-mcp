@@ -81,6 +81,7 @@ local INSTRUCTIONS = t_concat({
 	"For the passive tree (weapon set passives, attribute nodes, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
 	"To compare the open build with another (a guide, a saved build, a copy of itself), add it with compare_set and read the differences with compare_get.",
 	"import_character imports the user's own characters once they signed in on the Import/Export tab; only the user can sign in.",
+	"To see what an item, a rune, flasks or charms, passives or Configuration options would change before changing anything, use simulate; to see how a number is made, read the Calcs tab with calcs_breakdown and break a cell down with its 'stat'.",
 	"For the trade site, trade_query builds the Items tab Trader's weighted search for a slot, trade_search runs a search and measures the listings on the build, and trade_price prices an item pasted from the game; the trade site allows few searches, so search only when the user asks.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
@@ -194,6 +195,32 @@ local function tooltipLines(fill)
 	return McpProtocol.Array(collector.lines)
 end
 
+-- The side bar stats that differ between two calculations, as Path of Building's comparison tooltips word them.
+local function statChanges(build, base, output)
+	local lines = tooltipLines(function(tooltip)
+		build:AddStatComparesToTooltip(tooltip, base, output, "Changes:")
+	end)
+	if lines[1] == "Changes:" then
+		table.remove(lines, 1)
+	end
+	return lines
+end
+
+-- The side bar's warnings about attribute requirements a calculation does not meet, in its own words
+-- (the Strength, Dexterity and Intelligence Required stats' warnings).
+local function unmetRequirements(build, output)
+	local lines = { }
+	for _, statData in ipairs(build.displayStats) do
+		if statData.stat and statData.stat:match("^Req%a+$") and statData.warnFunc and statData.condFunc then
+			local value = output[statData.stat]
+			if value and statData.condFunc(value, output) then
+				t_insert(lines, statData.warnFunc(value, output))
+			end
+		end
+	end
+	return McpProtocol.Array(lines)
+end
+
 -- The helpers tool files receive as T.
 function Registry:Helpers()
 	local registry = self
@@ -206,6 +233,10 @@ function Registry:Helpers()
 	end
 	--- The text Path of Building writes into a tooltip, as lines: fill(tooltip) writes it.
 	T.TooltipLines = tooltipLines
+	--- The side bar stats that differ from base to output, as Path of Building's comparison tooltips word them.
+	T.StatChanges = statChanges
+	--- The side bar's warnings about attribute requirements output does not meet, in its own words.
+	T.UnmetRequirements = unmetRequirements
 
 	--- The set managers' name boxes (configuration, skill and item sets) take at most this many bytes.
 	T.SET_TITLE_LIMIT = 100
@@ -417,17 +448,6 @@ function Registry:Now()
 	return (self.deps.clock or GetTime)()
 end
 
--- Measure what a change did, as the side bar's comparison tooltip would show it.
-local function statChanges(build, outputBefore)
-	local lines = tooltipLines(function(tooltip)
-		build:AddStatComparesToTooltip(tooltip, outputBefore, build.calcsTab.mainOutput, "Changes:")
-	end)
-	if lines[1] == "Changes:" then
-		table.remove(lines, 1)
-	end
-	return lines
-end
-
 --- Run a tool with the shared guards and report through finish(result) or finish(nil, message).
 function Registry:Call(def, args, finish)
 	if def.needsBuild ~= false then
@@ -464,7 +484,7 @@ function Registry:Call(def, args, finish)
 				return finish(nil, message)
 			end
 			if outputBefore and type(result) == "table" and result.statChanges == nil then
-				result.statChanges = statChanges(build, outputBefore)
+				result.statChanges = statChanges(build, outputBefore, build.calcsTab.mainOutput)
 			end
 		end
 		if not ok then
@@ -587,6 +607,7 @@ end
 local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree",
 	"Compare",
 	"Import",
+	"Calcs",
 	"Trade",
 }
 

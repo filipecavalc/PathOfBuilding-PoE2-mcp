@@ -307,6 +307,7 @@ local NUMBER_BOX_LIMIT = 7
 --   default(data): the control's state at the tab's default
 --   holds(control, set, data, state): whether the option already is at that state
 --   set(control, data, state): put the control in that state as a click or typing does
+--   input(data, state): the value the control's change writes into the set's input for that state
 local CONTROL_KINDS = {
 	check = {
 		problem = function(data, value)
@@ -326,6 +327,9 @@ local CONTROL_KINDS = {
 		set = function(control, data, state)
 			control.state = state
 			control.changeFunc(state)
+		end,
+		input = function(data, state)
+			return state
 		end,
 	},
 	number = {
@@ -370,6 +374,9 @@ local CONTROL_KINDS = {
 		set = function(control, data, state)
 			control:SetText(state, true)
 		end,
+		input = function(data, state)
+			return tonumber(state)
+		end,
 	},
 	list = {
 		problem = function(data, value)
@@ -388,6 +395,9 @@ local CONTROL_KINDS = {
 		set = function(control, data, state)
 			control.selIndex = state
 			control.selFunc(state, data.list[state])
+		end,
+		input = function(data, state)
+			return data.list[state].val
 		end,
 	},
 }
@@ -679,6 +689,66 @@ end
 -- 50 bytes per set (real builds had up to 6).
 local MAX_OPTIONS_PER_CALL = 100
 
+-- Check the options a call gives ({ name, value } or { name, reset = true }) as the window's controls take
+-- values. Returns the requests for those the controls take, as the tab lists them top to bottom (an option
+-- others depend on comes first), and the rejections of the others, each with the reason.
+local function optionRequests(given)
+	local requests, rejected, nameFor = { }, { }, { }
+	for _, item in ipairs(given) do
+		local entry, reason, details = findOption(item.name)
+		if entry then
+			if nameFor[entry] then
+				reason, details = s_format("is the same option as '%s'", nameFor[entry]), nil
+			elseif not item.reset then
+				reason, details = controlKind(entry.data).problem(entry.data, item.value)
+			end
+		end
+		if reason then
+			local rejection = details or { }
+			rejection.option, rejection.reason = item.name, reason
+			t_insert(rejected, rejection)
+		else
+			nameFor[entry] = item.name
+			local kind = controlKind(entry.data)
+			local state
+			if item.reset then
+				state = kind.default(entry.data)
+			else
+				state = kind.state(entry.data, item.value)
+			end
+			t_insert(requests, { entry = entry, kind = kind, state = state })
+		end
+	end
+	t_sort(requests, function(a, b)
+		return a.entry.index < b.entry.index
+	end)
+	return requests, rejected
+end
+
+-- The rejections as one line of text each, for a failure message.
+local function rejectionLines(rejected)
+	local lines = { }
+	for _, rejection in ipairs(rejected) do
+		t_insert(lines, rejectionText(rejection))
+	end
+	return lines
+end
+
+-- The options a call gives, by name in order.
+local function givenOptions(options)
+	local given = { }
+	for name, value in pairs(options or { }) do
+		t_insert(given, { name = name, value = value })
+	end
+	t_sort(given, function(a, b)
+		return a.name < b.name
+	end)
+	return given
+end
+
+-- How config_set's 'options' and simulate's 'config' name the options and their values.
+local OPTIONS_INPUT_DESCRIPTION = "var name (from config_get) or label as shown, to the new value"
+
 T.Tool {
 	name = "config_set",
 	title = "Change Configuration options and sets",
@@ -709,7 +779,7 @@ T.Tool {
 	modifies = true,
 	input = {
 		options = { type = "object", additionalProperties = { type = { "boolean", "number", "string" } },
-			description = "Options to change: var name (from config_get) or label as shown, to the new value." },
+			description = "Options to change: " .. OPTIONS_INPUT_DESCRIPTION .. "." },
 		reset = { type = "array", items = { type = "string" }, description = "Options to put back to their default, by var or label." },
 		set = {
 			type = "object",
@@ -742,13 +812,7 @@ T.Tool {
 	run = function(args, ctx)
 		local build = T.Build()
 		local tab = build.configTab
-		local given = { }
-		for name, value in pairs(args.options or { }) do
-			t_insert(given, { name = name, value = value })
-		end
-		t_sort(given, function(a, b)
-			return a.name < b.name
-		end)
+		local given = givenOptions(args.options)
 		for _, name in ipairs(args.reset or { }) do
 			t_insert(given, { name = name, reset = true })
 		end
@@ -758,36 +822,7 @@ T.Tool {
 		elseif #given > MAX_OPTIONS_PER_CALL then
 			T.Fail("Change at most %d options in one call (%d were given); split them over several calls.", MAX_OPTIONS_PER_CALL, #given)
 		end
-		local requests, rejected, nameFor = { }, { }, { }
-		for _, item in ipairs(given) do
-			local entry, reason, details = findOption(item.name)
-			if entry then
-				if nameFor[entry] then
-					reason, details = s_format("is the same option as '%s'", nameFor[entry]), nil
-				elseif not item.reset then
-					reason, details = controlKind(entry.data).problem(entry.data, item.value)
-				end
-			end
-			if reason then
-				local rejection = details or { }
-				rejection.option, rejection.reason = item.name, reason
-				t_insert(rejected, rejection)
-			else
-				nameFor[entry] = item.name
-				local kind = controlKind(entry.data)
-				local state
-				if item.reset then
-					state = kind.default(entry.data)
-				else
-					state = kind.state(entry.data, item.value)
-				end
-				t_insert(requests, { entry = entry, kind = kind, state = state })
-			end
-		end
-		-- Top to bottom, as the tab lists them: an option others depend on comes first.
-		t_sort(requests, function(a, b)
-			return a.entry.index < b.entry.index
-		end)
+		local requests, rejected = optionRequests(given)
 		-- Everything is checked before anything changes: the options above, the set action, then the
 		-- custom modifier changes against the groups of the set it leaves active. The set action runs
 		-- first, so the options and modifier changes apply to that set.
@@ -820,10 +855,7 @@ T.Tool {
 			end
 		end
 		if not changed[1] and not setChange and not modifiersChanged and rejected[1] then
-			local lines = { }
-			for _, rejection in ipairs(rejected) do
-				t_insert(lines, rejectionText(rejection))
-			end
+			local lines = rejectionLines(rejected)
 			local already = unchanged[1] and s_format(" Already so: %s.", t_concat(unchanged, ", ")) or ""
 			T.Fail("Nothing was changed.%s %s", already, t_concat(lines, "; "))
 		end
@@ -902,3 +934,104 @@ T.Tool {
 		}
 	end,
 }
+
+------------------------------------------------------------------------------
+-- simulate
+------------------------------------------------------------------------------
+
+-- simulate's argument for the Configuration tab, as config_set's 'options' takes it.
+T.SIMULATE_CONFIG_INPUT = {
+	config = { type = "object", additionalProperties = { type = { "boolean", "number", "string" } },
+		description = "Configuration options for this calculation only, in the active configuration set: " .. OPTIONS_INPUT_DESCRIPTION
+			.. ", as config_set's 'options' takes them; put back afterwards." },
+}
+
+--- simulate's Configuration options: checked as config_set checks them, a value the window would not take
+--- refusing the call; set in the active configuration set only while fn works the change out, as the
+--- Configuration tab's tooltip works an option out, and put back. Returns simulated (each option as
+--- config_get lists it, with the value it has now as 'previous'; nil without options), notes, and
+--- withOptions(fn), which runs fn with the options set (fn alone without options).
+function T.SimulateConfig(build, options)
+	local tab = build.configTab
+	local set = activeSet(tab)
+	local given = givenOptions(options)
+	if #given > MAX_OPTIONS_PER_CALL then
+		T.Fail("config: give at most %d options in one call (%d were given); split them over several calls.", MAX_OPTIONS_PER_CALL, #given)
+	end
+	local requests, rejected = optionRequests(given)
+	if rejected[1] then
+		T.Fail("config: %s. Give values the window takes; config_get lists each option with its choices.", t_concat(rejectionLines(rejected), "; "))
+	end
+	local changes, unchanged = { }, { }
+	for _, request in ipairs(requests) do
+		local data = request.entry.data
+		if request.kind.holds(tab.varControls[data.var], set, data, request.state) then
+			t_insert(unchanged, data.var)
+		else
+			t_insert(changes, { entry = request.entry, input = request.kind.input(data, request.state), state = request.state })
+		end
+	end
+	local function withOptions(fn)
+		if not changes[1] then
+			return fn()
+		end
+		-- As the tab's tooltip: the inputs set and the modifiers built from them, then put back as they were,
+		-- with the build's recalculation flag that building them raises
+		local buildFlag, previousInputs, previousChoices = build.buildFlag, { }, { }
+		for i, change in ipairs(changes) do
+			local data = change.entry.data
+			previousInputs[i] = set.input[data.var]
+			set.input[data.var] = change.input
+			-- Some options read a list's choice from its control (the boss option's Uber and Pinnacle data)
+			if data.type == "list" then
+				local control = tab.varControls[data.var]
+				previousChoices[i] = control.selIndex
+				control.selIndex = change.state
+			end
+		end
+		local done, result = pcall(function()
+			tab:BuildModList()
+			return fn()
+		end)
+		for i = #changes, 1, -1 do
+			local data = changes[i].entry.data
+			set.input[data.var] = previousInputs[i]
+			if previousChoices[i] then
+				tab.varControls[data.var].selIndex = previousChoices[i]
+			end
+		end
+		tab:BuildModList()
+		build.buildFlag = buildFlag
+		if not done then
+			error(result, 0)
+		end
+		return result
+	end
+	local previous = { }
+	for i, change in ipairs(changes) do
+		previous[i] = describeOption(tab, set, change.entry).value
+	end
+	local simulated = withOptions(function()
+		local list = { }
+		for i, change in ipairs(changes) do
+			local option = describeOption(tab, set, change.entry)
+			option.previous = previous[i]
+			t_insert(list, option)
+		end
+		return list
+	end)
+	local notes, invalid = { }, { }
+	for _, option in ipairs(simulated) do
+		if option.invalid then
+			t_insert(invalid, option.var)
+		end
+	end
+	if unchanged[1] then
+		t_insert(notes, s_format("Already so, so not simulated: %s.", t_concat(unchanged, ", ")))
+	end
+	if invalid[1] then
+		t_insert(notes, s_format("The build as it is now, without the other changes simulated, does not use %s: the window shows "
+			.. "such an option in red, or hides it.", t_concat(invalid, ", ")))
+	end
+	return { simulated = simulated[1] and T.Array(simulated) or nil, notes = notes, withOptions = withOptions }
+end
