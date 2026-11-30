@@ -40,9 +40,9 @@ M.TRADED_MEDIUM = 50
 local EXALTED = "Metadata/Items/Currency/CurrencyAddModToRare"
 local DIVINE = "Metadata/Items/Currency/CurrencyModValues"
 
--- Item classes the game copies for items traded in bulk, on the Currency Exchange. (Talismans are weapons; the
--- talisman soul cores are Socketables.)
-local BULK_CLASSES = { "Currency", "Socketable", "Omen", "Gem", "Fragment", "Essence", "Catalyst", "Splinter", "Distilled" }
+-- Item classes the game copies for items traded in bulk, on the Currency Exchange (runes and soul cores are
+-- "Augment"; Talismans are weapons).
+local BULK_CLASSES = { "Currency", "Augment", "Socketable", "Omen", "Gem", "Fragment", "Essence", "Catalyst", "Splinter", "Distilled", "Wombgift" }
 
 -- The trade site's stat texts by id, from the data Path of Building ships.
 local statTexts
@@ -85,7 +85,7 @@ local function bulkItem(text, itemClass)
 end
 
 --- Read a pasted item. Returns the item, or nil and why: "bulk" (with the bulk item: name, itemClass, stack) or
---- "unreadable".
+--- "unreadable" (with the item class the game copied, if any).
 function M.ReadItem(text)
 	local itemClass = text:match("Item Class:%s*([^\r\n]+)")
 	if itemClass then
@@ -93,7 +93,7 @@ function M.ReadItem(text)
 			if itemClass:find(pattern, 1, true) and not itemClass:find("Charm", 1, true) then
 				local bulk = bulkItem(text, itemClass)
 				if not bulk then
-					return nil, "unreadable"
+					return nil, "unreadable", itemClass
 				end
 				return nil, "bulk", bulk
 			end
@@ -103,7 +103,7 @@ function M.ReadItem(text)
 		return new("Item"):Item(text)
 	end)
 	if not ok or not item.base then
-		return nil, "unreadable"
+		return nil, "unreadable", itemClass
 	end
 	return item
 end
@@ -453,6 +453,43 @@ end
 --- How much a Currency Exchange rate can be trusted, by the items traded in its hour.
 function M.TradedConfidence(traded)
 	return traded >= M.TRADED_HIGH and "high" or traded >= M.TRADED_MEDIUM and "medium" or "low"
+end
+
+--- The price from the trade site's currency exchange offers (ExchangeOffers, cheapest first), by the items in stock
+--- rather than by the offers, since a few offers at absurd prices are common there: quick sale is the cheapest offer, fair
+--- the price below which half the items in stock are offered, ceiling the price below which three quarters are; with a
+--- confidence and why.
+function M.StockSummary(offers)
+	local total = 0
+	for _, offer in ipairs(offers) do
+		total = total + m_max(offer.stock or 1, 1)
+	end
+	local function priceAt(share)
+		local counted = 0
+		for _, offer in ipairs(offers) do
+			counted = counted + m_max(offer.stock or 1, 1)
+			if counted >= total * share then
+				return offer.exalted
+			end
+		end
+		return offers[#offers].exalted
+	end
+	local summary = { quickSale = offers[1].exalted, fair = priceAt(0.5), ceiling = priceAt(0.75), reasons = { } }
+	t_insert(summary.reasons, string.format("%d offers online, %d in stock between them.", #offers, total))
+	if #offers >= M.FEW_LISTINGS and total >= 20 then
+		summary.confidence = "high"
+	elseif #offers >= 2 then
+		summary.confidence = "medium"
+	else
+		summary.confidence = "low"
+	end
+	if summary.ceiling > summary.quickSale * 3 then
+		t_insert(summary.reasons, string.format("Prices are spread out: %.3g to %.3g exalted orbs for most of the stock.", summary.quickSale, summary.ceiling))
+		if summary.confidence == "high" then
+			summary.confidence = "medium"
+		end
+	end
+	return summary
 end
 
 local function median(values, from, to)

@@ -722,7 +722,7 @@ Augments a Rare item with a new random modifier
 ]]
 
 		local LESSER_IRON_RUNE = [[
-Item Class: Socketable
+Item Class: Augment
 Rarity: Currency
 Lesser Iron Rune
 --------
@@ -838,7 +838,7 @@ Stack Size: 1/10
 			logIn()
 			local result = ok("trade_price", { item = LESSER_IRON_RUNE, league = "Forbidden Rites" })
 			assert.are.equals("trade_exchange", result.source)
-			assert.are.same({ name = "Lesser Iron Rune", itemClass = "Socketable", stack = 2 }, result.item)
+			assert.are.same({ name = "Lesser Iron Rune", itemClass = "Augment", stack = 2 }, result.item)
 			local exchanges = { }
 			for _, download in ipairs(downloads) do
 				if download.url:find("/api/trade2/exchange/", 1, true) then
@@ -847,16 +847,18 @@ Stack Size: 1/10
 			end
 			assert.are.equals(1, #exchanges)
 			assert.are.equals("https://www.pathofexile.com/api/trade2/exchange/poe2/Forbidden%20Rites", exchanges[1].url)
-			assert.is_truthy(exchanges[1].params.header:find("Authorization: Bearer test-token", 1, true))
+			-- without the login, which the trade site's currency exchange refuses
+			assert.is_nil(exchanges[1].params.header:find("Authorization", 1, true))
+			assert.are.equals("test-token", main.api.authToken)
 			assert.are.same({ "lesser-iron-rune" }, dkjson.decode(exchanges[1].params.body).query.want)
-			-- offers of 1, 10, 30 and 150 exalted orbs a rune
-			assert.are.equals(10, result.price.quickSale.each.exalted)
-			assert.are.equals(20, result.price.fair.each.exalted)
-			assert.are.equals(40, result.price.fair.stack.exalted)
-			assert.are.equals(60, result.price.ceiling.each.exalted)
+			-- offers of 1, 10, 30 and 150 exalted orbs a rune, with 3, 9, 2 and 1 in stock: by the stock, not the offers
+			assert.are.equals(1, result.price.quickSale.each.exalted)
+			assert.are.equals(10, result.price.fair.each.exalted)
+			assert.are.equals(20, result.price.fair.stack.exalted)
+			assert.are.equals(10, result.price.ceiling.each.exalted)
 			assert.are.equals(4, #result.offers)
 			assert.are.equals(1, result.offers[1].exalted)
-			assert.are.equals("low", result.confidence)
+			assert.are.equals("medium", result.confidence)
 			assert.is_truthy(result.reasons[1]:find("4 offers online, 15 in stock", 1, true))
 		end)
 
@@ -880,12 +882,12 @@ Stack Size: 1/10
 			assert.is_truthy(result.reasons[1]:find("Mystery Orb", 1, true))
 		end)
 
-		it("needs the login for the trade site's currency exchange", function()
+		it("asks the trade site's currency exchange with no login", function()
 			loadGrimPillars()
 			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
 			main.api.authToken = nil
-			local message = fails("trade_price", { item = LESSER_IRON_RUNE, league = "Forbidden Rites" })
-			assert.is_truthy(message:find("Authorize with Path of Exile", 1, true))
+			local result = ok("trade_price", { item = LESSER_IRON_RUNE, league = "Forbidden Rites" })
+			assert.are.equals("trade_exchange", result.source)
 		end)
 
 		it("fails when the Currency Exchange cannot be read", function()
@@ -941,14 +943,23 @@ Stack Size: 1/10
 		it("reads a bulk item without the trade site on a dry run", function()
 			loadGrimPillars()
 			local result = ok("trade_price", { item = LESSER_IRON_RUNE, dryRun = true })
-			assert.are.same({ name = "Lesser Iron Rune", itemClass = "Socketable", stack = 2 }, result.item)
+			assert.are.same({ name = "Lesser Iron Rune", itemClass = "Augment", stack = 2 }, result.item)
 			assert.are.equals(0, #downloads)
 		end)
 
-		it("refuses text it cannot read", function()
+		it("refuses text it cannot read, naming the class of an item it does not price", function()
 			loadGrimPillars()
 			local message = fails("trade_price", { item = "hello" })
 			assert.is_truthy(message:find("Ctrl+Alt+C", 1, true))
+			message = fails("trade_price", { item = [[
+Item Class: Tablet
+Rarity: Unique
+Cruel Hegemony
+Overseer Tablet
+--------
+Item Level: 81
+]] })
+			assert.is_truthy(message:find("'Tablet'", 1, true))
 		end)
 
 		it("prices the item from the cheapest recent comparable listings, every currency converted", function()

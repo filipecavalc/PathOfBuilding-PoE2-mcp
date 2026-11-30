@@ -660,7 +660,7 @@ end
 -- What to tell the client when the trade site refuses a request; check says what to look at.
 local function tradeSiteFailure(errMsg, check)
 	if errMsg:find("Authorization") or errMsg:find("Response code: 40[13]") then
-		return LOGIN_RENEWAL
+		return LOGIN_RENEWAL .. s_format(" (The trade site answered: %s.)", StripEscapes(errMsg))
 	end
 	return s_format("The trade site answered: %s. %s", StripEscapes(errMsg), check)
 end
@@ -1431,11 +1431,29 @@ local function exchangeSearch(requests, league, itemId, callback)
 	})
 end
 
+-- Send a request queue's requests without Path of Building's login: the trade site's currency exchange refuses it
+-- (403; the login's scope covers trade searches, not the exchange) and answers without one. TradeQueryRequests adds the
+-- login when it sends a request, so it is left out while the queue is processed, and put back at once.
+local function processWithoutLogin(requests, onRateLimit)
+	local api = main.api
+	local token = api and api.authToken
+	if api then
+		api.authToken = nil
+	end
+	local ok, err = pcall(requests.ProcessQueue, requests, onRateLimit)
+	if api then
+		api.authToken = token
+	end
+	if not ok then
+		error(err, 0)
+	end
+end
+
 -- A bulk item priced from the Currency Exchange's last hour when Path of Building names it, else from the offers on
 -- the trade site's currency exchange. Returns the work for T.Defer.
 local function priceBulk(args, bulk, resolve)
 	local state = { }
-	local loggedIn, requests, rateLimit, offers, failure
+	local requests, rateLimit, offers, failure
 	leagueAndRates(args, state)
 	local function result(fields)
 		fields.item = bulk
@@ -1471,17 +1489,10 @@ local function priceBulk(args, bulk, resolve)
 				reasons = T.Array({ s_format("Neither the Currency Exchange nor the trade site's currency exchange lists '%s' (cut skill and support gems are traded as items, which trade_price does not price).", bulk.name) }),
 			})
 		end
-		-- the trade site's currency exchange, which needs the login as its searches do
+		-- the trade site's currency exchange, through the same request queue and rate limiter, without the login
 		if not requests then
-			if not loginApi().authToken then
-				T.Fail(LOGIN_NEEDED)
-			end
-			loggedIn = loginWatch(openBuild())
 			requests = searchRequests(rateLimiter(), McpPricing.PRICED_LISTINGS)
 			rateLimit = rateLimitWatch()
-		end
-		if not loggedIn() then
-			return
 		end
 		if not offers then
 			if not rateLimit.started then
@@ -1494,22 +1505,19 @@ local function priceBulk(args, bulk, resolve)
 					end
 				end)
 			end
-			return requests:ProcessQueue(rateLimit.onRateLimit)
+			return processWithoutLogin(requests, rateLimit.onRateLimit)
 		end
 		T.Settle(resolve, function()
-			local prices, listed, stock = { }, { }, 0
+			local listed = { }
 			for _, offer in ipairs(offers) do
-				t_insert(prices, offer.exalted)
-				stock = stock + (offer.stock or 0)
 				if #listed < (args.listings or DEFAULT_LISTINGS) then
 					t_insert(listed, { exalted = round(offer.exalted, 3), divine = round(offer.exalted / rates.divine, 4), stock = offer.stock, seller = offer.seller, age = ageText(offer.listed) })
 				end
 			end
-			local summary = McpPricing.Summary(prices)
-			if not prices[1] then
+			if not offers[1] then
 				return result({ source = "trade_exchange", verdict = "not found", confidence = "low", reasons = T.Array({ "No one online offers it on the trade site's currency exchange." }) })
 			end
-			t_insert(summary.reasons, 1, s_format("%d offers online, %d in stock between them.", #prices, stock))
+			local summary = McpPricing.StockSummary(offers)
 			return result({
 				source = "trade_exchange",
 				price = {
@@ -1534,13 +1542,14 @@ T.Tool {
 		.. "the trade site for comparable listings of the last 3 days, loosens or tightens the search when it finds too few or too "
 		.. "many (at most 3 searches), and sums up the cheapest: quick sale, fair and ceiling prices in exalted and divine orbs "
 		.. "(Currency Exchange rates for every currency), with a confidence and why. 'filters' lists what the search used, with "
-		.. "keys to leave out with 'drop'. Needs Path of Building to be logged in to Path of Exile (except for currency priced "
-		.. "from the Currency Exchange data), but no build. Only reads "
+		.. "keys to leave out with 'drop'. Needs Path of Building to be logged in to Path of Exile (bulk items need no login), "
+		.. "but no build. Only reads "
 		.. "listings: nothing is bought, posted or sent to sellers. Verdict 'cheap': it sells for under an exalted orb; 'not "
 		.. "found': no recent comparable listings; 'not priced': listings only in currencies with no rate. Bulk items (currency, "
 		.. "runes, soul cores, gems, fragments, essences, omens) come back as verdict 'bulk', priced per item and for the stack: "
-		.. "from the Currency Exchange's last hour when Path of Building knows the item (no login needed), else from the "
-		.. "offers on the trade site's currency exchange; 'not priced' when neither lists it, 'not found' when no one offers it.",
+		.. "from the Currency Exchange's last hour when Path of Building knows the item, else from the offers on the trade "
+		.. "site's currency exchange (which refuses Path of Building's login, so it is asked without); 'not priced' when "
+		.. "neither lists it, 'not found' when no one offers it.",
 	readOnly = true,
 	openWorld = true,
 	needsBuild = false,
@@ -1571,6 +1580,8 @@ T.Tool {
 				runningSearch = resolve
 				return priceBulk(args, bulk, resolve)
 			end, 300)
+		elseif not item and bulk then
+			T.Fail("Path of Building cannot read items of the class '%s' (it reads equipment, jewels, flasks and charms; map items such as tablets and waystones are not priced). Price it on the trade site directly.", bulk)
 		elseif not item then
 			T.Fail("Path of Building could not read that item. Give the text the game copies with Ctrl+Alt+C (or Ctrl+C), whole.")
 		end

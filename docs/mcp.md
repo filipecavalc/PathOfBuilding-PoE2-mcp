@@ -54,8 +54,9 @@ requests, so you can see what a client did.
   session cookie is used. Their requests go through Path of Building's own queue and the trade site's rate limits, shared
   with the Trader: a call waits up to 2 minutes when the site asks it to, then gives up saying when to try again. They
   only read listings: nothing is bought, posted or sent to sellers. `trade_query` sends nothing to the trade site (it may
-  read the league list), and `trade_price` prices currency Path of Building knows from the Currency Exchange data, with
-  no login.
+  read the league list), and `trade_price` prices bulk items with no login: from the Currency Exchange data, or from the
+  trade site's currency exchange, which refuses Path of Building's login (its scope covers trade searches) and is asked
+  without it.
 
 ## Tools
 
@@ -236,8 +237,10 @@ own choices, results and the build's saved trade weights are left as they are.
   more than 300 items match (95%), at most 3 searches. Quick sale is the 2nd cheapest, fair the median of the cheapest 10
   and ceiling the 75th percentile of up to 20, converted with the Currency Exchange rates of every currency. `dryRun` shows
   the filters and the search without the site; `drop` leaves filters out. Bulk items are priced per item and for the
-  stack: those Path of Building names from the Currency Exchange's last hour, the others (runes, soul cores, gems) from the
-  offers on the trade site's currency exchange.
+  stack: those Path of Building names from the Currency Exchange's last hour, the others (runes, soul cores, gems,
+  wombgifts) from the offers on the trade site's currency exchange, counted by the items in stock rather than by the offers
+  (a few offers at absurd prices are common there): quick sale is the cheapest offer, fair the price below which half the
+  stock is offered, ceiling three quarters. Map items (tablets, waystones) are not priced.
 - The trade site allows few searches (measured: 5 in 10 seconds, 30 in 5 minutes, then a 30 minute lockout for the whole
   connection, the user's browser included), so the tools run one search at a time and a `trade_price` call at most 3.
 
