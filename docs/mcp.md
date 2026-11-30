@@ -2,8 +2,8 @@
 
 This fork of Path of Building (PoE2) can run a small [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server,
 so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening and
-saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs. Every number comes from Path of Building's own calculations, and every
-change shows in the window as if it had been made by hand.
+saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs, and the Items tab's Trader (trade site searches and
+pricing). Every number comes from Path of Building's own calculations, and every change shows in the window as if it had been made by hand.
 
 The server is **off by default**.
 
@@ -48,6 +48,13 @@ requests, so you can see what a client did.
   unsaved, so Path of Building asks before closing it. The server never saves on its own: only `build_save` writes build
   files, and it never replaces another existing file unless told to.
 - Build links are downloaded by Path of Building itself. Nothing is uploaded.
+- `trade_search` and `trade_price` search the Path of Exile 2 trade site with the Path of Exile login Path of Building
+  keeps (*Authorize with Path of Exile*, Import/Export tab or the Trader); the login never leaves Path of Building, and no
+  session cookie is used. Their requests go through Path of Building's own queue and the trade site's rate limits, shared
+  with the Trader: a call waits up to 2 minutes when the site asks it to, then gives up saying when to try again. They
+  only read listings: nothing is bought, posted or sent to sellers. `trade_query` sends nothing to the trade site (it may
+  read the league list), and `trade_price` prices currency Path of Building knows from the Currency Exchange data, with
+  no login.
 
 ## Tools
 
@@ -73,6 +80,9 @@ requests, so you can see what a client did.
 | `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
 | `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
 | `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
+| `trade_query` | The weighted trade search the Items tab's Trader ("Find best") builds for a slot, a jewel socket or one of its unique rows, with the Query Options dialog's choices and the stat weights: the query, the weighted stats in readable form and the trade site link (spread over frames so the window keeps responding) |
+| `trade_search` | Runs that search, a trade search link or a ready query on the trade site and measures every listing on the build as the Trader does: prices as listed and in exalted and divine orbs, when listed, the score per weighted stat, the seller's whisper or a link, and the item text to equip |
+| `trade_price` | Prices an item pasted from the game (Ctrl+Alt+C) for selling it, no build needed: comparable listings of the last 3 days, searched looser or tighter (at most 3 searches), summed up as quick sale, fair and ceiling prices with a confidence; bulk items (currency, runes, gems) from the Currency Exchange |
 
 The Skills tools work on the active skill set, through the Skills tab's own controls (the group list, the group's and
 each gem slot's controls, the side bar's main skill lists, the set selector and the Manage dialog), so every change shows
@@ -170,14 +180,39 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   attribute choices. Comparing trees, per-passive notes, importing tree links and the timeless jewel finder are not
   offered.
 
+The Trade tools work like the Items tab's Trader (*Trade for these items*), without opening it: its rows, its Query Options
+dialog, its stat weights, its Sort By and its Fetch Pages. What is not given is what the Trader last had, and the Trader's
+own choices, results and the build's saved trade weights are left as they are.
+
+- `trade_query` runs Path of Building's own weight generator, which calculates the build once per modifier that can appear
+  on the item, a little every frame (a few seconds; 2 to 3 seconds for Megalomaniac on real builds). If the build changes
+  meanwhile, it stops and says to run it again. A slot the Trader cannot weight (flasks, charms) is refused with its reason.
+- `trade_search` measures each listing on the build with the Trader's own code, on a stand-in for it, a few per frame. Its
+  listings come 20 at a time (`offset` pages through the same search for 15 minutes without asking the site again); one
+  call fetches at most 5 pages of 10. Prices are converted with the Currency Exchange rates the Trader uses, which have
+  none for Orbs of Transmutation and Augmentation: those listings show no converted price, and a price sort falls back to
+  stat value, as in the Trader. A link is read only when it carries its search, as the Trader's *Price Item* needs.
+- `trade_price` picks what drives the price: maximum life, resistances, skill levels and movement speed, weapon damage
+  (physical and elemental DPS), defences (armour, evasion, energy shield totals), spirit, rune sockets, then the rest, at
+  most 6, each at 80% of the item's value; a unique by name and its rolls (90%); a white base or a magic item without such
+  stats by its base and item level. It searches Instant Buyout listings of the last 3 days, cheapest first, loosens the
+  search when it finds fewer than 5 (leaving out the least important filter; a unique by name alone) and tightens it when
+  more than 300 items match (95%), at most 3 searches. Quick sale is the 2nd cheapest, fair the median of the cheapest 10
+  and ceiling the 75th percentile of up to 20, converted with the Currency Exchange rates of every currency. `dryRun` shows
+  the filters and the search without the site; `drop` leaves filters out. Bulk items are priced per item and for the
+  stack: those Path of Building names from the Currency Exchange's last hour, the others (runes, soul cores, gems) from the
+  offers on the trade site's currency exchange.
+- The trade site allows few searches (measured: 5 in 10 seconds, 30 in 5 minutes, then a 30 minute lockout for the whole
+  connection, the user's browser included), so the tools run one search at a time and a `trade_price` call at most 3.
+
 Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
 them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
 characters at a time, `config_get` lists every option 50 at a time (up to 200), `skills_rank_supports` its candidates 25 at a time,
 `items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100),
-`tree_get` the allocated passives 100 at a time (up to 200), and `tree_search` and `tree_node_power` their passives 25 at a
-time (up to 100).
+`tree_get` the allocated passives 100 at a time (up to 200), `tree_search` and `tree_node_power` their passives 25 at a
+time (up to 100), and `trade_search` its listings 20 at a time (up to 50).
 
 ## Running from the repository
 
@@ -207,6 +242,7 @@ copies of your builds in the repository's own builds folder (`src/Builds`), neve
 | `src/Modules/McpSettingsDialog.lua` | The *Local MCP server* dialog. |
 | `src/Modules/McpTools.lua` | The tool framework: registration, calls, dialogs, deferred results, size limits, paging. |
 | `src/Modules/McpTools/*.lua` | The tools, one file per area of the window. |
+| `src/Modules/McpPricing.lua` | `trade_price`'s pricing: reads the item, picks what drives its price, builds the searches, reads the Currency Exchange rates and sums up the listings. No requests. |
 
 **Protocol.** One endpoint, `POST /mcp`, answered with `application/json` (no event stream; `GET` and `DELETE` get 405). It
 serves protocol version 2026-07-28 (no `initialize`; version and client capabilities in every request's `_meta`, mirrored
@@ -229,5 +265,6 @@ stats that changed. Measure the tool's results on real builds before setting `ma
 
 **Tests.** `spec/System/TestMcp*_spec.lua` drive the protocol, the server (with a stand-in socket library) and the tools
 headless: `docker-compose up`, or `busted --lua=luajit -p TestMcp`. Headless, `Deflate`/`Inflate` and file searches are
-stubs and nothing downloads, so the specs stand in for them (on `_G`: busted gives each spec file its own environment).
+stubs and nothing downloads, so the specs stand in for them (on `_G`: busted gives each spec file its own environment); the
+Trade specs stand in for the trade site with its real answers, recorded in `spec/System/fixtures`.
 Lua changes need Path of Building restarted, and the client reconnected, to take effect.

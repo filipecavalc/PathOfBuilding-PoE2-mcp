@@ -79,6 +79,7 @@ local INSTRUCTIONS = t_concat({
 	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
 	"For items, item sets and weapon sets, read the Items tab with items_get first; items_db_search finds uniques and rare templates, and sorting it by a stat answers after a few seconds, while the window keeps working.",
 	"For the passive tree (weapon set passives, attribute nodes, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
+	"For the trade site, trade_query builds the Items tab Trader's weighted search for a slot, trade_search runs a search and measures the listings on the build, and trade_price prices an item pasted from the game; the trade site allows few searches, so search only when the user asks.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
 
