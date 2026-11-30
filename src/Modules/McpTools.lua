@@ -79,6 +79,8 @@ local INSTRUCTIONS = t_concat({
 	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
 	"For items, item sets and weapon sets, read the Items tab with items_get first; items_db_search finds uniques and rare templates, and sorting it by a stat answers after a few seconds, while the window keeps working.",
 	"For the passive tree (weapon set passives, attribute nodes, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
+	"To compare the open build with another (a guide, a saved build, a copy of itself), add it with compare_set and read the differences with compare_get.",
+	"import_character imports the user's own characters once they signed in on the Import/Export tab; only the user can sign in.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
 
@@ -581,7 +583,10 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree" }
+local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree",
+	"Compare",
+	"Import",
+}
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()
