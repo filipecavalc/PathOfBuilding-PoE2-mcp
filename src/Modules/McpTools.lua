@@ -485,7 +485,17 @@ function Registry:Call(def, args, finish)
 		local value, err = def.run(args, ctx)
 		if type(value) == "table" and value.mcpDeferred then
 			deferred = true
-			self:StartDeferred(def, value, complete)
+			-- complete answers through finish; if it raises before finish ran, answer with the failure.
+			local answered, answer = false, finish
+			finish = function(...)
+				answered = true
+				return answer(...)
+			end
+			self:StartDeferred(def, value, complete, function(err)
+				if not answered then
+					finish(nil, failureMessage(err) .. (ctx.changed and CHANGES_STAY or ""))
+				end
+			end)
 			return
 		end
 		return value, err
@@ -497,7 +507,8 @@ function Registry:Call(def, args, finish)
 end
 
 -- Wait for a deferred tool's answer; it completes exactly once, or fails on timeout.
-function Registry:StartDeferred(def, deferred, complete)
+-- fail(err) answers the call when complete itself raises.
+function Registry:StartDeferred(def, deferred, complete, fail)
 	local entry = { def = def, deadline = self:Now() + deferred.timeout * 1000, timeout = deferred.timeout }
 	entry.resolve = function(value, err)
 		if entry.done then
@@ -513,6 +524,10 @@ function Registry:StartDeferred(def, deferred, complete)
 		local completed, completeErr = pcall(complete, true, value, err)
 		if not completed then
 			ConPrintf("MCP server: %s", tostring(completeErr))
+			local failed, failErr = pcall(fail or function() end, completeErr)
+			if not failed then
+				ConPrintf("MCP server: %s", tostring(failErr))
+			end
 		end
 	end
 	local resolver = function(value, err)
