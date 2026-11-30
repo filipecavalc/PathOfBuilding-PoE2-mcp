@@ -6,6 +6,10 @@
 local T = ...
 
 local t_insert = table.insert
+local s_format = string.format
+
+local tradeHelpers = LoadModule("Classes/TradeHelpers")
+local calcsHelpers = LoadModule("Classes/CompareCalcsHelpers")
 
 -- Builds from codes, links and the builds folder, read as build_open reads them (the Build tools load first).
 local sources = assert(T.BuildSources, "the Compare tools need the Build tools")
@@ -401,6 +405,21 @@ T.Tool {
 	end,
 }
 
+-- What fn draws with DrawString, as { x, y, text } in the order drawn: the tab's own text without drawing it.
+local function drawnText(fn, ...)
+	local drawn = { }
+	local drawString = _G.DrawString
+	_G.DrawString = function(x, y, align, height, font, text)
+		t_insert(drawn, { x = x, y = y, text = clean(text) })
+	end
+	local ok, err = pcall(fn, ...)
+	_G.DrawString = drawString
+	if not ok then
+		error(err, 0)
+	end
+	return drawn
+end
+
 -- The Summary view's stat rows, as CompareTab:DrawStatList writes them: it is run with a DrawString that
 -- keeps the text instead of drawing it, so the rows, their order and their wording are the tab's own.
 local function statRows(build, entry, onlyDifferences)
@@ -417,23 +436,18 @@ local function statRows(build, entry, onlyDifferences)
 	local displayStats = (pMinion or cMinion) and build.minionDisplayStats or build.displayStats
 	local pActor = pMinion and pEnv.minion or pEnv.player
 	local cActor = cMinion and cEnv.minion or cEnv.player
+	-- Drawn at x 1 to 4: the columns
 	local columns = { "stat", "yours", "compared", "difference" }
 	local byY, order = { }, { }
-	local drawString = _G.DrawString
-	_G.DrawString = function(x, y, align, height, font, text)
-		local column = columns[x]
+	for _, drawn in ipairs(drawnText(ct.DrawStatList, ct, 0, displayStats, pOutput, cOutput, pActor, cActor, 1, 4, 2, 3)) do
+		local column = columns[drawn.x]
 		if column then
-			if not byY[y] then
-				byY[y] = { }
-				t_insert(order, y)
+			if not byY[drawn.y] then
+				byY[drawn.y] = { }
+				t_insert(order, drawn.y)
 			end
-			byY[y][column] = clean(text)
+			byY[drawn.y][column] = drawn.text
 		end
-	end
-	local ok, err = pcall(ct.DrawStatList, ct, 0, displayStats, pOutput, cOutput, pActor, cActor, 1, 4, 2, 3)
-	_G.DrawString = drawString
-	if not ok then
-		error(err, 0)
 	end
 	local rows = { }
 	for _, y in ipairs(order) do
@@ -448,18 +462,563 @@ local function statRows(build, entry, onlyDifferences)
 	return T.Array(rows)
 end
 
+------------------------------------------------------------------------------
+-- The tab's views: Tree, Items, Skills, Calcs and Config
+------------------------------------------------------------------------------
+
+local function isStart(node)
+	return node.type == "ClassStart" or node.type == "AscendClassStart"
+end
+
+-- Which list of the tree section a passive only one side has goes in; small passives are only counted.
+local function passiveKind(node)
+	if node.ascendancyName then
+		return "ascendancy"
+	elseif node.type == "Keystone" then
+		return "keystones"
+	elseif node.type == "Notable" then
+		return "notables"
+	elseif node.type == "Socket" then
+		return "jewelSockets"
+	end
+end
+
+local TREE_NODES_PAGE = 100
+local TREE_NODES_MAX = 200
+
+-- The Tree view's overlay as data: the passives only one side has allocated, those both have in other
+-- weapon sets (0 is the main tree), and the attribute nodes both have with another attribute chosen.
+local function compareTree(build, entry, args)
+	local pSpec, cSpec = build.spec, entry.spec
+	local function side()
+		return { keystones = { }, notables = { }, ascendancy = { }, jewelSockets = { }, smallPassives = 0 }
+	end
+	local result = {
+		yoursTree = clean(pSpec.title or "Default"),
+		comparedTree = clean(cSpec.title or "Default"),
+		onlyYours = side(),
+		onlyCompared = side(),
+		weaponSets = { },
+		attributes = { },
+	}
+	local nodes = { }
+	local function only(spec, other, list, sideName)
+		local ids = { }
+		for id, node in pairs(spec.allocNodes) do
+			if not isStart(node) and not other.allocNodes[id] then
+				t_insert(ids, id)
+			end
+		end
+		table.sort(ids)
+		for _, id in ipairs(ids) do
+			local node = spec.allocNodes[id]
+			local kind = passiveKind(node)
+			if kind then
+				t_insert(list[kind], { id = id, name = clean(node.dn) })
+			else
+				list.smallPassives = list.smallPassives + 1
+			end
+			if args.treeNodes then
+				t_insert(nodes, { id = id, name = clean(node.dn), type = node.type, ascendancy = node.ascendancyName, side = sideName })
+			end
+		end
+	end
+	only(pSpec, cSpec, result.onlyYours, "yours")
+	only(cSpec, pSpec, result.onlyCompared, "compared")
+	local both = { }
+	for id, node in pairs(pSpec.allocNodes) do
+		if not isStart(node) and cSpec.allocNodes[id] then
+			t_insert(both, id)
+		end
+	end
+	table.sort(both)
+	for _, id in ipairs(both) do
+		local pNode, cNode = pSpec.allocNodes[id], cSpec.allocNodes[id]
+		if (pNode.allocMode or 0) ~= (cNode.allocMode or 0) then
+			t_insert(result.weaponSets, { id = id, name = clean(pNode.dn), yours = pNode.allocMode or 0, compared = cNode.allocMode or 0 })
+		end
+		local base = pSpec.tree.nodes[id]
+		if base and base.isAttribute and clean(pNode.dn) ~= clean(cNode.dn) then
+			t_insert(result.attributes, { id = id, yours = clean(pNode.dn), compared = clean(cNode.dn) })
+		end
+	end
+	for _, name in ipairs({ "keystones", "notables", "ascendancy", "jewelSockets" }) do
+		result.onlyYours[name] = T.Array(result.onlyYours[name])
+		result.onlyCompared[name] = T.Array(result.onlyCompared[name])
+	end
+	result.weaponSets = T.Array(result.weaponSets)
+	result.attributes = T.Array(result.attributes)
+	result.inBoth = #both
+	if args.treeNodes then
+		result.nodes, result.page = T.Page(nodes, args.treeNodes, TREE_NODES_PAGE, TREE_NODES_MAX)
+	end
+	return result
+end
+
+-- The Items view's slots in its order (CompareTab:DrawItems), then the jewel sockets either side fills.
+local BASE_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt", "Flask 1", "Flask 2", "Charm 1", "Charm 2", "Charm 3" }
+
+local function itemSlots(build, entry)
+	local ct = build.compareTab
+	local slots = { }
+	local names = copyTable(BASE_SLOTS)
+	if ct:ShouldShowRing3(entry) then
+		t_insert(names, 12, "Ring 3")
+	end
+	local pEnv = build.calcsTab.mainEnv
+	local primaryHasRing3 = pEnv and pEnv.modDB:Flag(nil, "AdditionalRingSlot")
+	local function itemIn(tab, slotName)
+		local slot = tab.slots[slotName]
+		return slot and tab.items[slot.selItemId]
+	end
+	for _, name in ipairs(names) do
+		t_insert(slots, {
+			slot = name,
+			pItem = itemIn(build.itemsTab, name),
+			cItem = itemIn(entry.itemsTab, name),
+			-- The tab shows "Missing slot" for Ring 3 when the open build has no third ring slot.
+			notes = name == "Ring 3" and not primaryHasRing3 and { "The open build has no Ring 3 slot." } or nil,
+		})
+	end
+	for _, jewel in ipairs(ct:GetJewelComparisonSlots(entry)) do
+		local notes = { }
+		if jewel.pItem and not jewel.pNodeAllocated then
+			t_insert(notes, "Your tree does not allocate this socket.")
+		end
+		if jewel.cItem and not jewel.cNodeAllocated then
+			t_insert(notes, "The comparison's tree does not allocate this socket.")
+		end
+		t_insert(slots, { slot = clean(jewel.label), nodeId = jewel.nodeId, pItem = jewel.pItem, cItem = jewel.cItem, notes = notes[1] and notes or nil })
+	end
+	return slots
+end
+
+-- The Items view as data: per slot the item on each side and the tab's difference mark; one slot's items
+-- in full on request, with each mod line marked as the expanded mode marks it against the other side.
+local function itemInfo(item)
+	return item and { name = clean(item.name), base = clean(item.baseName), rarity = item.rarity }
+end
+
+-- The slot itemSlot names: a slot's name, a jewel socket's label, or "Jewel <node id>".
+local function findItemSlot(slots, ref)
+	local found, names = { }, { }
+	for _, slot in ipairs(slots) do
+		t_insert(names, slot.nodeId and s_format("'%s' (Jewel %d)", slot.slot, slot.nodeId) or "'" .. slot.slot .. "'")
+		if ref:lower() == slot.slot:lower() or (slot.nodeId and ref:lower() == ("jewel " .. slot.nodeId)) then
+			t_insert(found, slot)
+		end
+	end
+	if #found == 1 then
+		return found[1]
+	elseif found[1] then
+		local ids = { }
+		for _, slot in ipairs(found) do
+			t_insert(ids, "Jewel " .. slot.nodeId)
+		end
+		T.Fail("itemSlot: several jewel sockets are called '%s'; give one of %s.", ref, table.concat(ids, ", "))
+	end
+	T.Fail("itemSlot: no slot is '%s'. The slots are: %s.", ref, table.concat(names, ", "))
+end
+
+local function compareItems(build, entry, onlyDifferences, listSlots, slotName)
+	local ct = build.compareTab
+	local slots = itemSlots(build, entry)
+	local result = { }
+	if slotName then
+		local slot = findItemSlot(slots, slotName)
+		local function lines(item, other)
+			local list = { }
+			for _, drawn in ipairs(drawnText(ct.DrawItemExpanded, ct, item, 0, 0, 0, tradeHelpers.buildModMap(other))) do
+				t_insert(list, drawn.text)
+			end
+			return T.Array(list)
+		end
+		result.slot = { slot = slot.slot, nodeId = slot.nodeId, yours = lines(slot.pItem, slot.cItem), compared = lines(slot.cItem, slot.pItem), notes = slot.notes }
+	end
+	if listSlots then
+		local list = { }
+		for _, slot in ipairs(slots) do
+			local difference = clean(tradeHelpers.getSlotDiffLabel(slot.pItem, slot.cItem))
+			if not onlyDifferences or (difference ~= "(match)" and difference ~= "(both empty)") then
+				t_insert(list, {
+					slot = slot.slot,
+					nodeId = slot.nodeId,
+					yours = itemInfo(slot.pItem),
+					compared = itemInfo(slot.cItem),
+					difference = difference,
+					notes = slot.notes,
+				})
+			end
+		end
+		result.slots = T.Array(list)
+	end
+	return result
+end
+
+-- The Skills view as data (CompareTab:DrawSkills): groups paired by the gems they share, best pairs first,
+-- and each pair's gems aligned as the view lines them up: shared gems, then '+' gems only that side has,
+-- then '-' gems only the other side has.
+local function gemName(gem)
+	return gem.grantedEffect and gem.grantedEffect.name or gem.nameSpec
+end
+
+local function gemNameSet(group)
+	local set = { }
+	for _, gem in ipairs(group.gemList or { }) do
+		local name = gemName(gem)
+		if name then
+			set[name] = true
+		end
+	end
+	return set
+end
+
+local function similarity(a, b)
+	local union, shared = 0, 0
+	local all = { }
+	for name in pairs(a) do all[name] = true end
+	for name in pairs(b) do all[name] = true end
+	for name in pairs(all) do
+		union = union + 1
+		if a[name] and b[name] then
+			shared = shared + 1
+		end
+	end
+	return union == 0 and 0 or shared / union
+end
+
+local function gemText(entry)
+	if entry.status == "missing" then
+		return "- " .. entry.name
+	end
+	local gem = entry.gem
+	local granted = gem.grantedEffect or (gem.gemData and gem.gemData.grantedEffect)
+	local isSupport = granted and granted.support
+	local levelText = (not isSupport and gem.level) and (" " .. gem.level) or ""
+	local qualityText = gem.quality and ((isSupport and " " or "/") .. gem.quality) or ""
+	return clean((entry.status == "additional" and "+ " or "") .. (gemName(gem) or "?") .. levelText .. qualityText)
+end
+
+local function alignedGems(pGroup, cGroup, pSet, cSet)
+	local pList, cList = { }, { }
+	local cByName = { }
+	for _, gem in ipairs(cGroup and cGroup.gemList or { }) do
+		local name = gemName(gem)
+		if name and pSet[name] and not cByName[name] then
+			cByName[name] = gem
+		end
+	end
+	local emitted = { }
+	for _, gem in ipairs(pGroup and pGroup.gemList or { }) do
+		local name = gemName(gem)
+		if name and cSet[name] and not emitted[name] then
+			emitted[name] = true
+			t_insert(pList, { gem = gem, name = name, status = "common" })
+			t_insert(cList, { gem = cByName[name], name = name, status = "common" })
+		end
+	end
+	for _, gem in ipairs(pGroup and pGroup.gemList or { }) do
+		local name = gemName(gem)
+		if name and not cSet[name] then
+			t_insert(pList, { gem = gem, name = name, status = "additional" })
+		end
+	end
+	for _, gem in ipairs(cGroup and cGroup.gemList or { }) do
+		local name = gemName(gem)
+		if name and not pSet[name] then
+			t_insert(cList, { gem = gem, name = name, status = "additional" })
+		end
+	end
+	if pGroup and cGroup then
+		local pMissing, cMissing = { }, { }
+		for name in pairs(cSet) do
+			if not pSet[name] then t_insert(pMissing, name) end
+		end
+		for name in pairs(pSet) do
+			if not cSet[name] then t_insert(cMissing, name) end
+		end
+		table.sort(pMissing)
+		table.sort(cMissing)
+		for _, name in ipairs(pMissing) do
+			t_insert(pList, { name = name, status = "missing" })
+		end
+		for _, name in ipairs(cMissing) do
+			t_insert(cList, { name = name, status = "missing" })
+		end
+	end
+	local function texts(list)
+		local out = { }
+		for _, item in ipairs(list) do
+			t_insert(out, gemText(item))
+		end
+		return out
+	end
+	return texts(pList), texts(cList)
+end
+
+local function compareSkills(build, entry, onlyDifferences)
+	local pGroups, cGroups = build.skillsTab.socketGroupList, entry.skillsTab.socketGroupList
+	local pSets, cSets = { }, { }
+	for i, group in ipairs(pGroups) do pSets[i] = gemNameSet(group) end
+	for i, group in ipairs(cGroups) do cSets[i] = gemNameSet(group) end
+	local scores = { }
+	for pi = 1, #pGroups do
+		for ci = 1, #cGroups do
+			local score = similarity(pSets[pi], cSets[ci])
+			if score > 0 then
+				t_insert(scores, { p = pi, c = ci, score = score })
+			end
+		end
+	end
+	-- Best first; equal scores in group order, so that the answer is the same every time
+	table.sort(scores, function(a, b)
+		if a.score ~= b.score then
+			return a.score > b.score
+		end
+		return a.p < b.p or (a.p == b.p and a.c < b.c)
+	end)
+	local matched, pMatched, cMatched = { }, { }, { }
+	for _, score in ipairs(scores) do
+		if not pMatched[score.p] and not cMatched[score.c] then
+			t_insert(matched, { p = score.p, c = score.c })
+			pMatched[score.p], cMatched[score.c] = true, true
+		end
+	end
+	for i = 1, #pGroups do
+		if not pMatched[i] then t_insert(matched, { p = i }) end
+	end
+	for i = 1, #cGroups do
+		if not cMatched[i] then t_insert(matched, { c = i }) end
+	end
+	local function groupLabel(group, index)
+		local label = group.displayLabel or group.label or ("Group " .. index)
+		return clean(group.slot and (label .. " (" .. group.slot .. ")") or label)
+	end
+	local list = { }
+	for _, pair in ipairs(matched) do
+		local pGroup, cGroup = pair.p and pGroups[pair.p], pair.c and cGroups[pair.c]
+		local pGems, cGems = alignedGems(pGroup, cGroup, pair.p and pSets[pair.p] or { }, pair.c and cSets[pair.c] or { })
+		local differs = not pGroup or not cGroup or table.concat(pGems, "\n") ~= table.concat(cGems, "\n")
+		if differs or not onlyDifferences then
+			t_insert(list, {
+				yours = pGroup and { group = pair.p, label = groupLabel(pGroup, pair.p), gems = T.Array(pGems) },
+				compared = cGroup and { group = pair.c, label = groupLabel(cGroup, pair.c), gems = T.Array(cGems) },
+			})
+		end
+	end
+	return { groups = T.Array(list) }
+end
+
+-- Whether a Calcs row reads the same for both builds: its value, its modifiers and its breakdown
+-- (CompareTab's calcRowMatchesBetweenBuilds, which decides what "Show only differences" hides).
+local function calcRowMatches(build, entry, colData, pActor, cActor)
+	if not colData or not colData.format then
+		return false
+	end
+	local pOk, pValue = pcall(formatCalcStr, colData.format, pActor, colData)
+	local cOk, cValue = pcall(formatCalcStr, colData.format, cActor, colData)
+	if not pOk or not cOk or tostring(pValue or "") ~= tostring(cValue or "") then
+		return false
+	end
+	for _, sectionData in ipairs(colData) do
+		if sectionData.modName then
+			local pRows = calcsHelpers.TabulateMods(sectionData, pActor)
+			local cRows = calcsHelpers.TabulateMods(sectionData, cActor)
+			if #pRows ~= #cRows then
+				return false
+			end
+			local counts = { }
+			for _, row in ipairs(pRows) do
+				local key = calcsHelpers.ModRowKey(row) .. "|" .. tostring(row.value)
+				counts[key] = (counts[key] or 0) + 1
+			end
+			for _, row in ipairs(cRows) do
+				local key = calcsHelpers.ModRowKey(row) .. "|" .. tostring(row.value)
+				if not counts[key] then
+					return false
+				end
+				counts[key] = counts[key] > 1 and counts[key] - 1 or nil
+			end
+		end
+		if sectionData.breakdown then
+			local pLines = calcsHelpers.GetBreakdownLines(sectionData, build) or { }
+			local cLines = calcsHelpers.GetBreakdownLines(sectionData, entry) or { }
+			if #pLines ~= #cLines then
+				return false
+			end
+			for i = 1, #pLines do
+				if pLines[i] ~= cLines[i] then
+					return false
+				end
+			end
+		end
+	end
+	return true
+end
+
+local CALCS_PAGE = 50
+local CALCS_MAX = 200
+
+-- The Calcs view's rows (CompareTab:DrawCalcs), with each build's value as the view writes it; a filter
+-- keeps the rows whose section or label contains it.
+local function compareCalcs(build, entry, onlyDifferences, args)
+	local function filtered(text)
+		return not args.calcsFilter or text:lower():find(args.calcsFilter:lower(), 1, true)
+	end
+	local ct = build.compareTab
+	local pEnv, cEnv = build.calcsTab.calcsEnv, entry.calcsTab.calcsEnv
+	local rows = { }
+	local pActor = pEnv and ((build.calcsTab.input.showMinion and pEnv.minion) or pEnv.player)
+	local cActor = cEnv and ((entry.calcsTab.input.showMinion and cEnv.minion) or cEnv.player)
+	local function value(colData, actor)
+		local ok, text = pcall(formatCalcStr, colData.format, actor, colData)
+		return ok and text and clean(text) or nil
+	end
+	if pActor and cActor then
+		for _, secDef in ipairs(ct.calcSections) do
+			local subSections = secDef[5]
+			if build.calcsTab:CheckFlag(subSections[1].data, pActor) then
+				for _, subSec in ipairs(subSections) do
+					-- A subsection's own line (such as "4521/5000"), which "Show only differences" keeps when it differs
+					local extra = subSec.data and subSec.data.extra
+					if extra then
+						local pOk, pText = pcall(formatCalcStr, extra, pActor)
+						local cOk, cText = pcall(formatCalcStr, extra, cActor)
+						local same = pOk and cOk and tostring(pText or "") == tostring(cText or "")
+						if (not onlyDifferences or not same) and filtered(subSec.label) then
+							t_insert(rows, { section = clean(subSec.label), yours = pOk and clean(pText) or nil, compared = cOk and clean(cText) or nil })
+						end
+					end
+					for _, rowData in ipairs(subSec.data) do
+						if rowData.label and rowData[1] and rowData[1].format then
+							local pShown = build.calcsTab:CheckFlag(rowData, pActor)
+							local cShown = build.calcsTab:CheckFlag(rowData, cActor)
+							local keep = pShown or cShown
+							if keep and onlyDifferences and pShown and cShown then
+								keep = not calcRowMatches(build, entry, rowData[1], pActor, cActor)
+							end
+							local label = clean(rowData.label)
+							if keep and not filtered(subSec.label .. " " .. label) then
+								keep = false
+							end
+							if keep then
+								t_insert(rows, { section = clean(subSec.label), label = label, yours = value(rowData[1], pActor), compared = value(rowData[1], cActor) })
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	local page, paging = T.Page(rows, args, CALCS_PAGE, CALCS_MAX)
+	return { rows = page, page = paging }
+end
+
+-- Words that keep an option off the Config view unless it differs (CompareTab:RebuildConfigControls).
+local CONFIG_HIDDEN_WORDS = { "recently", "in the last", "in the past", "in last", "in past", "pvp" }
+local CONFIG_CONTROL_TYPES = { check = true, count = true, integer = true, countAllowZero = true, float = true, list = true }
+
+-- Whether the Config view lists an option when both builds have the same value (CompareTab:RebuildConfigControls):
+-- always when it has no condition and no word that hides it; with "Show All Configurations" also when it has
+-- no condition on an option, a skill or a legacy setting.
+local function configShown(varData, showAll)
+	local label = (varData.label or ""):lower()
+	for _, word in ipairs(CONFIG_HIDDEN_WORDS) do
+		if label:find(word, 1, true) then
+			return false
+		end
+	end
+	if showAll then
+		return not (varData.ifOption or varData.ifSkill or varData.ifSkillData or varData.ifSkillFlag or varData.legacy)
+	end
+	return not (varData.ifCond or varData.ifOption or varData.ifSkill or varData.ifSkillFlag or varData.ifSkillData
+		or varData.ifSkillList or varData.ifNode or varData.ifMod or varData.ifMult or varData.ifEnemyStat
+		or varData.ifEnemyCond or varData.legacy)
+end
+
+-- The Config view's options that differ (CompareTab:LayoutConfigView), each section's differing options
+-- first, with each build's value as its control shows it.
+local function compareConfig(build, entry, onlyDifferences, showAll)
+	local ct = build.compareTab
+	local pInput, cInput = build.configTab.input or { }, entry.configTab.input or { }
+	local function shown(varData, value, normalised)
+		if varData.type == "check" then
+			return clean(ct:FormatConfigValue(varData, normalised))
+		elseif varData.type == "list" then
+			return clean(ct:FormatConfigValue(varData, value == nil and varData.list[1] and varData.list[1].val or value))
+		end
+		-- A number box shows nothing when the option is not set
+		return value == nil and "" or tostring(value)
+	end
+	local options, differing, same = { }, { }, { }
+	local section
+	local function endSection()
+		for _, list in ipairs({ differing, same }) do
+			for _, option in ipairs(list) do
+				t_insert(options, option)
+			end
+		end
+		differing, same = { }, { }
+	end
+	for _, varData in ipairs(ct.configOptions) do
+		if varData.section then
+			endSection()
+			section = varData.section ~= "Custom Modifiers" and varData.section or nil
+		elseif section and varData.var and CONFIG_CONTROL_TYPES[varData.type] and (varData.type ~= "list" or varData.list) then
+			local pValue, cValue = pInput[varData.var], cInput[varData.var]
+			local pNormal, cNormal = ct:NormalizeConfigVals(varData, pValue, cValue)
+			local differs = tostring(pNormal) ~= tostring(cNormal)
+			if differs or (not onlyDifferences and configShown(varData, showAll)) then
+				t_insert(differs and differing or same, {
+					section = section,
+					var = varData.var,
+					label = clean(varData.label or varData.var),
+					yours = shown(varData, pValue, pNormal),
+					compared = shown(varData, cValue, cNormal),
+				})
+			end
+		end
+	end
+	endSection()
+	return { options = T.Array(options) }
+end
+
+local SECTIONS = { "tree", "items", "skills", "calcs", "config" }
+
 T.Tool {
 	name = "compare_get",
 	title = "Read the Compare tab",
 	description = "Reads the Compare tab: the builds compared with the open one (number, label, class, ascendancy, level, "
 		.. "their tree, item, skill and configuration sets and their main skill, which one the tab shows), and the Summary "
-		.. "view's stats for one of them, as the tab writes them (yours, the comparison's, the difference); only the stats "
-		.. "that differ unless onlyDifferences is false. Add comparisons with compare_set.",
+		.. "view's stats for one of them, as the tab writes them (yours, the comparison's, the difference). 'sections' adds "
+		.. "the tab's other views: 'tree' (keystones, notables, ascendancy passives and jewel sockets only one side has, "
+		.. "small passives counted, passives both have in another weapon set (0 = main tree) or with another attribute; "
+		.. "every differing passive in pages with treeNodes; jewels are under items), 'items' (each slot's item on both sides "
+		.. "(name, base, rarity) and the tab's mark: (match) = same name, (different), (missing) = only the comparison has "
+		.. "one, (extra) = only yours; jewel sockets by label and node id), 'skills' (skill groups paired as the tab pairs "
+		.. "them, gems marked '+' only on that side and '-' only on the other), 'calcs' (the Calcs rows with both values, a "
+		.. "subsection's own line without a label, filtered by calcsFilter, in pages) and 'config' (Configuration options with "
+		.. "both values as their controls show them; configShowAll as 'Show All Configurations'). Everything lists only what "
+		.. "differs unless onlyDifferences is false (the tree only counts the passives both have). 'itemSlot' gives "
+		.. "one slot's items in full, mod lines marked as the expanded Items view marks them. The tab's own view is left as "
+		.. "it is. Add comparisons with compare_set.",
 	readOnly = true,
 	idempotent = true,
 	input = {
 		comparison = { type = { "integer", "string" }, description = "The comparison to compare with, by number or label (default: the one the tab shows)." },
 		onlyDifferences = { type = "boolean", description = "Only what differs (default true)." },
+		sections = { type = "array", items = { type = "string", enum = SECTIONS }, maxItems = #SECTIONS, description = "The tab's other views to compare as well: 'tree', 'items', 'skills', 'calcs', 'config'." },
+		treeNodes = {
+			type = "object",
+			description = "tree: also every passive only one side has, in pages; {} for the first page.",
+			properties = T.PageArgs(TREE_NODES_PAGE, TREE_NODES_MAX),
+			additionalProperties = false,
+		},
+		itemSlot = { type = "string", description = "One slot's items in full, each mod line marked as the expanded Items view marks it: '+' only this side, '>' higher, '<' lower. A slot name ('Helmet', 'Ring 1'), a jewel socket's label, or 'Jewel <node id>'." },
+		calcsFilter = { type = "string", description = "calcs: only the rows whose section or label contains this text." },
+		configShowAll = { type = "boolean", description = "config with onlyDifferences false: also the equal options 'Show All Configurations' adds." },
+		limit = T.PageArgs(CALCS_PAGE, CALCS_MAX).limit,
+		offset = T.PageArgs(CALCS_PAGE, CALCS_MAX).offset,
 	},
 	run = function(args)
 		local build = T.Build()
@@ -471,7 +1030,28 @@ T.Tool {
 		if args.comparison ~= nil or ct:GetActiveCompare() then
 			local entry, index = findComparison(ct, args.comparison)
 			build:ProcessBuildFlag()
-			result.stats = { comparison = index, label = clean(entry.label), rows = statRows(build, rebuilt(entry), args.onlyDifferences ~= false) }
+			rebuilt(entry)
+			local onlyDifferences = args.onlyDifferences ~= false
+			result.stats = { comparison = index, label = clean(entry.label), rows = statRows(build, entry, onlyDifferences) }
+			local wanted = { }
+			for _, name in ipairs(args.sections or { }) do
+				wanted[name] = true
+			end
+			if wanted.tree then
+				result.tree = compareTree(build, entry, args)
+			end
+			if wanted.items or args.itemSlot then
+				result.items = compareItems(build, entry, onlyDifferences, wanted.items, args.itemSlot)
+			end
+			if wanted.skills then
+				result.skills = compareSkills(build, entry, onlyDifferences)
+			end
+			if wanted.calcs then
+				result.calcs = compareCalcs(build, entry, onlyDifferences, args)
+			end
+			if wanted.config then
+				result.config = compareConfig(build, entry, onlyDifferences, args.configShowAll)
+			end
 		end
 		return result
 	end,

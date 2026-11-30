@@ -3,6 +3,45 @@ local McpProtocol = LoadModule("Modules/McpProtocol")
 
 local registry
 
+-- The passive tree of a real PoE2 build (a level 93 Blood Mage): six nodes in each weapon set, forty
+-- attribute nodes, six jewel sockets (their jewels are not part of this copy).
+local GRIM_PILLARS = [[<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding2>
+	<Build ascendClassName="Blood Mage" characterLevelAutoMode="false" className="Witch" level="93" mainSocketGroup="1" targetVersion="0_1" viewMode="TREE"/>
+	<Tree activeSpec="1">
+		<Spec ascendClassId="2" ascendancyInternalId="Witch2" classId="1" classInternalId="1" masteryEffects="" nodes="94,535,722,1433,1755,2335,2672,2732,3165,3251,3472,3567,4140,4346,4519,4623,4739,4828,5284,5314,5501,7777,7960,8415,8616,10131,10159,10398,11672,11741,13407,13724,13823,14267,14446,15618,15775,16705,16790,18845,19044,19955,20677,21245,21984,22290,23040,23382,25026,26135,26196,26282,26383,26682,26739,28267,29009,29240,29502,29959,30117,30808,31223,31238,31765,31977,32054,32745,32763,33722,34621,36302,36379,38493,38537,38541,39037,39131,41669,41965,41972,43893,44455,45319,45569,45702,45885,45918,46088,46197,46554,46742,46819,47168,47931,47976,48524,48530,48552,48773,48821,50104,50192,51184,51741,52241,54447,54521,55596,55621,55947,56162,56265,57178,57513,57710,57821,58115,58183,59093,59362,59538,59822,60362,60515,61179,61333,61403,61419,61601,61834,62388,62677,65393" secondaryAscendClassId="nil" treeVersion="0_5">
+			<WeaponSet1 nodes="94,7777,26739,43893,52241,58115"/>
+			<WeaponSet2 nodes="19955,32054,41669,41972,44455,60515"/>
+			<Overrides>
+				<AttributeOverride dexNodes="30808" intNodes="1433,3251,4140,5314,8616,10131,11672,11741,14267,14446,15775,16705,23382,29009,29240,31238,33722,39037,39131,46554,46819,47931,48552,50104,57710,59093,59538,61403" strNodes="722,31765,45885,47168,47976,48773,51741,54521,57821,59362,62677"/>
+			</Overrides>
+		</Spec>
+	</Tree>
+</PathOfBuilding2>]]
+
+local HELMET = [[Rarity: RARE
+Onslaught Glance
+Ancestral Tiara
+Energy Shield: 349
+Item Level: 81
+Quality: 20
+LevelReq: 80
+Implicits: 0
+71% increased Energy Shield
++37 to maximum Life
++32 to maximum Mana
++35 to Intelligence]]
+local BELT = [[Rarity: RARE
+Hypnotic Trap
+Linen Belt
+Charm Slots: 1
+Item Level: 80
+LevelReq: 0
+Implicits: 2
+25% increased Mana Recovery from Flasks
+Has 1 Charm Slot
++110 to maximum Life]]
+
 -- Call a tool the way the protocol does; returns result, message.
 local function call(name, args)
 	local def = registry.tools.find(name)
@@ -51,6 +90,16 @@ end
 local function frame()
 	build.buildFlag = true
 	runCallback("OnFrame")
+end
+
+-- Add an item from its text and put it in a slot, as choosing it in the slot's list does.
+local function equip(text, slotName)
+	local item = new("Item"):Item(text)
+	build.itemsTab:AddItem(item, true)
+	build.itemsTab.slots[slotName]:SetSelItemId(item.id)
+	build.itemsTab:PopulateSlots()
+	frame()
+	return item
 end
 
 -- The XML of a new build at a level, as another build to compare with.
@@ -432,6 +481,232 @@ describe("MCP Compare tools", function()
 			assert.matches("on its own", fails("compare_set", { remove = 1, comparison = 2 }))
 			assert.matches("on its own", fails("compare_set", { remove = 1, treeSet = 1 }))
 			assert.are.equals(2, #compareTab().compareEntries)
+		end)
+	end)
+
+	local function find(list, field, value)
+		for _, entry in ipairs(list or { }) do
+			if entry[field] == value then
+				return entry
+			end
+		end
+	end
+
+	local function contains(list, pattern)
+		for _, line in ipairs(list or { }) do
+			if line:match(pattern) then
+				return true
+			end
+		end
+		return false
+	end
+
+	describe("compare_get tree", function()
+		-- Grim Pillars with keystone 45918 left out, the passives of Weapon Set 1 and 2 swapped (94 is in
+		-- Weapon Set 1), and attribute node 722 giving Dexterity instead of Strength.
+		local function grimVariant()
+			return (GRIM_PILLARS:gsub(",45918,", ","):gsub("<WeaponSet1 ", "<WeaponSetX "):gsub("<WeaponSet2 ", "<WeaponSet1 ")
+				:gsub("<WeaponSetX ", "<WeaponSet2 "):gsub('dexNodes="30808"', 'dexNodes="722,30808"')
+				:gsub('strNodes="722,', 'strNodes="'))
+		end
+
+		it("lists the passives only one side has, and the weapon set and attribute differences", function()
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			frame()
+			ok("compare_set", { add = { code = codeOf(grimVariant()), name = "Variant" } })
+			local tree = ok("compare_get", { sections = { "tree" } }).tree
+			assert.is_truthy(find(tree.onlyYours.keystones, "id", 45918))
+			assert.are.equals(0, #tree.onlyCompared.keystones)
+			assert.is_number(tree.onlyYours.smallPassives)
+			local moved = find(tree.weaponSets, "id", 94)
+			assert.are.equals(1, moved.yours)
+			assert.are.equals(2, moved.compared)
+			local attribute = find(tree.attributes, "id", 722)
+			assert.are.equals("Strength", attribute.yours)
+			assert.are.equals("Dexterity", attribute.compared)
+			assert.is_nil(find(tree.attributes, "id", 1433))
+		end)
+
+		it("lists every passive that differs in pages, on request", function()
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			frame()
+			ok("compare_set", { add = { code = codeOf(grimVariant()) } })
+			local tree = ok("compare_get", { sections = { "tree" }, treeNodes = { } }).tree
+			local keystone = find(tree.nodes, "id", 45918)
+			assert.are.equals("yours", keystone.side)
+			assert.are.equals("Keystone", keystone.type)
+			assert.are.equals(tree.page.total, #tree.nodes)
+		end)
+	end)
+
+	describe("compare_get items", function()
+		local function itemBuilds()
+			newBuild()
+			equip(HELMET:gsub("%+37 to maximum Life", "+50 to maximum Life"), "Helmet")
+			equip(BELT, "Belt")
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			equip(HELMET, "Helmet")
+			ok("compare_set", { add = { code = codeOf(xml) } })
+		end
+
+		it("lists the slots that differ, as the tab marks them", function()
+			itemBuilds()
+			local items = ok("compare_get", { sections = { "items" } }).items
+			local belt = find(items.slots, "slot", "Belt")
+			assert.is_nil(belt.yours)
+			assert.are.equals("Hypnotic Trap, Linen Belt", belt.compared.name)
+			assert.are.equals("Linen Belt", belt.compared.base)
+			assert.are.equals("RARE", belt.compared.rarity)
+			assert.are.equals("(missing)", belt.difference)
+			assert.is_nil(find(items.slots, "slot", "Helmet"))
+			local all = ok("compare_get", { sections = { "items" }, onlyDifferences = false }).items
+			assert.are.equals("(match)", find(all.slots, "slot", "Helmet").difference)
+		end)
+
+		it("gives one slot's items with their mod lines marked against the other side", function()
+			itemBuilds()
+			local slot = ok("compare_get", { itemSlot = "Helmet" }).items.slot
+			assert.are.equals("Helmet", slot.slot)
+			assert.is_true(contains(slot.yours, "^< %+37 to maximum Life$"), table.concat(slot.yours, " | "))
+			assert.is_true(contains(slot.compared, "^> %+50 to maximum Life$"))
+			assert.is_true(contains(slot.yours, "^Onslaught Glance"))
+			assert.is_false(contains(slot.yours, "^[<>+] %+35 to Intelligence"))
+			assert.matches("Ring 1", fails("compare_get", { itemSlot = "Nowhere" }))
+			-- With the slot list too when asked
+			local both = ok("compare_get", { sections = { "items" }, itemSlot = "Helmet" }).items
+			assert.is_truthy(both.slot)
+			assert.is_truthy(find(both.slots, "slot", "Belt"))
+		end)
+
+		it("compares the jewels in the tree's sockets, by label or node id", function()
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			equip("Rarity: RARE\nGlyph Gleam\nRuby\nItem Level: 80\n--\n+20 to maximum Life", "Jewel 7960")
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local items = ok("compare_get", { sections = { "items" } }).items
+			local jewel = find(items.slots, "nodeId", 7960)
+			assert.are.equals("Glyph Gleam, Ruby", jewel.yours.name)
+			assert.are.equals("(extra)", jewel.difference)
+			local slot = ok("compare_get", { itemSlot = "Jewel 7960" }).items.slot
+			assert.are.equals(7960, slot.nodeId)
+			assert.is_true(contains(slot.yours, "^%+ %+20 to maximum Life$"), table.concat(slot.yours, " | "))
+		end)
+	end)
+
+	describe("compare_get skills", function()
+		it("pairs the groups as the tab does, marking gems only one side has", function()
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Fireball 19/0  1\nPierce I 1/0  1")
+			build.skillsTab:PasteSocketGroup("Spark 20/0  1")
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1\nMagnified Area I 1/0  1")
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local skills = ok("compare_get", { sections = { "skills" } }).skills
+			assert.are.equals(2, #skills.groups)
+			local fireball = skills.groups[1]
+			assert.are.equals(1, fireball.yours.group)
+			assert.are.equals(1, fireball.compared.group)
+			assert.is_true(contains(fireball.yours.gems, "^Fireball 20/0$"), table.concat(fireball.yours.gems, " | "))
+			assert.is_true(contains(fireball.compared.gems, "^Fireball 19/0$"))
+			assert.is_true(contains(fireball.yours.gems, "^%+ Magnified Area I"))
+			assert.is_true(contains(fireball.yours.gems, "^%- Pierce I$"))
+			assert.is_true(contains(fireball.compared.gems, "^%+ Pierce I"))
+			local spark = skills.groups[2]
+			assert.is_nil(spark.yours)
+			assert.are.equals(2, spark.compared.group)
+		end)
+
+		it("leaves out groups that are the same", function()
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
+			frame()
+			ok("compare_set", { add = { current = true } })
+			assert.are.equals(0, #ok("compare_get", { sections = { "skills" } }).skills.groups)
+			assert.are.equals(1, #ok("compare_get", { sections = { "skills" }, onlyDifferences = false }).skills.groups)
+		end)
+	end)
+
+	describe("compare_get calcs and config", function()
+		it("gives the Calcs rows that differ, filtered and in pages", function()
+			local xml = otherBuildXML(70)
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local calcs = ok("compare_get", { sections = { "calcs" }, calcsFilter = "life", limit = 2 }).calcs
+			assert.are.equals(2, #calcs.rows)
+			assert.is_truthy(calcs.page.next_offset)
+			for _, row in ipairs(calcs.rows) do
+				-- A subsection's own line (such as "4521/5000") has no label
+				assert.is_truthy((row.section .. " " .. (row.label or "")):lower():find("life", 1, true))
+				assert.are_not.equals(row.yours, row.compared)
+			end
+			local next = ok("compare_get", { sections = { "calcs" }, calcsFilter = "life", limit = 2, offset = 2 }).calcs
+			assert.are.equals(2, next.page.offset)
+		end)
+
+		it("gives the Configuration options that differ, with both values as the tab shows them", function()
+			newBuild()
+			build.configTab.input.usePowerCharges = true
+			build.configTab.input.enemyLevel = 80
+			build.configTab:BuildModList()
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local config = ok("compare_get", { sections = { "config" } }).config
+			local charges = find(config.options, "var", "usePowerCharges")
+			assert.are.equals("No", charges.yours)
+			assert.are.equals("Yes", charges.compared)
+			assert.are.equals("80", find(config.options, "var", "enemyLevel").compared)
+			assert.are.equals("", find(config.options, "var", "enemyLevel").yours)
+			assert.is_nil(find(config.options, "var", "conditionMoving"))
+			-- Equal options as the view lists them: always, or with "Show All Configurations"
+			local all = ok("compare_get", { sections = { "config" }, onlyDifferences = false }).config
+			assert.are.equals("No", find(all.options, "var", "useFrenzyCharges").compared)
+			assert.is_nil(find(all.options, "var", "conditionMoving"))
+			local showAll = ok("compare_get", { sections = { "config" }, onlyDifferences = false, configShowAll = true }).config
+			assert.is_truthy(find(showAll.options, "var", "conditionMoving"))
+			-- Each section's differing options first
+			local section = find(all.options, "var", "usePowerCharges").section
+			local first = find(all.options, "section", section)
+			assert.are_not.equals(first.yours, first.compared)
+		end)
+
+		it("gives every Calcs row when asked", function()
+			newBuild()
+			frame()
+			ok("compare_set", { add = { current = true } })
+			assert.are.equals(0, ok("compare_get", { sections = { "calcs" } }).calcs.page.total)
+			local all = ok("compare_get", { sections = { "calcs" }, onlyDifferences = false, limit = 200 }).calcs
+			assert.is_true(all.page.total > 0)
+			assert.are.equals(all.rows[1].yours, all.rows[1].compared)
+		end)
+
+		it("leaves the tab's own view as it was", function()
+			local xml = otherBuildXML(70)
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local ct = compareTab()
+			ct.compareViewMode = "ITEMS"
+			ct.scrollY = 40
+			ct.calcsShowOnlyDifferences = false
+			ok("compare_get", { sections = { "tree", "items", "skills", "calcs", "config" }, itemSlot = "Helmet" })
+			assert.are.equals("ITEMS", ct.compareViewMode)
+			assert.are.equals(40, ct.scrollY)
+			assert.is_false(ct.calcsShowOnlyDifferences)
+			assert.are.equals(DrawString, _G.DrawString)
 		end)
 	end)
 end)
