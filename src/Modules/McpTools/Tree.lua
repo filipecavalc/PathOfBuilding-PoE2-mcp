@@ -718,23 +718,32 @@ local function buildRecord(build, ctx)
 end
 
 -- A copy of a tree to plan changes on, as the tree list's Copy makes one, with the passives items
--- allocate as the calculation gives them to the tree; the window is left as it is.
-local function planningCopy(build, spec)
-	local copy = new("PassiveSpec"):PassiveSpec(build, spec.treeVersion)
+-- allocate as the calculation gives them to the tree; the window is left as it is. With version, the copy
+-- is converted to it as TreeTab:ConvertToVersion converts a tree, which takes those passives as the tree's own.
+local function planningCopy(build, spec, version)
+	version = version or spec.treeVersion
+	local copy = new("PassiveSpec"):PassiveSpec(build, version)
 	copy.jewels = copyTable(spec.jewels)
 	local state = spec:CreateUndoState()
+	local classId, ascendClassId = state.classId, state.ascendClassId
+	if version ~= spec.treeVersion then
+		-- As RestoreUndoState finds the class and ascendancy in another tree version
+		classId = copy.tree.classIntegerIdMap[state.classInternalId]
+		local ascendancy = state.ascendancyInternalId ~= "" and copy.tree.internalAscendNameMap[state.ascendancyInternalId]
+		ascendClassId = ascendancy and ascendancy.ascendClassId or 0
+	end
 	local own, granted = { }, { }
 	for _, id in ipairs(state.hashList) do
 		local node = spec.allocNodes[id]
-		if node and node.isGrantedPassive and node.isFreeAllocate then
+		if node and node.isGrantedPassive and node.isFreeAllocate and version == spec.treeVersion then
 			granted[id] = node
 		else
 			t_insert(own, id)
 		end
 	end
 	-- RestoreUndoState's steps, without its new window title
-	copy:ImportFromNodeList(nil, state.classId, state.ascendClassId, state.secondaryAscendClassId, own, state.weaponSets,
-		state.hashOverrides, state.masteryEffects, state.treeVersion)
+	copy:ImportFromNodeList(nil, classId, ascendClassId, state.secondaryAscendClassId, own, state.weaponSets,
+		state.hashOverrides, state.masteryEffects, version)
 	copy:SetGrantedPassiveNodes(granted)
 	copy:BuildClusterJewelGraphs()
 	copy.attributeIndex = spec.attributeIndex
@@ -793,6 +802,179 @@ local function jewelsLeft(build, removed)
 	return list[1] and list or nil
 end
 
+------------------------------------------------------------------------------
+-- The tree list
+------------------------------------------------------------------------------
+
+-- What each tree list action takes besides 'action'.
+local TREE_ACTION_FIELDS = {
+	switch = { target = true },
+	new = { name = true },
+	copy = { target = true, name = true },
+	rename = { target = true, name = true },
+	delete = { target = true },
+	convert = { replaceOld = true },
+}
+
+-- The index of the tree a client names, by its index or title; the active one by default when allowed.
+local function findTree(treeTab, ref, verb, activeByDefault)
+	if ref == nil then
+		if activeByDefault then
+			return treeTab.activeSpec
+		end
+		T.Fail("tree: give the tree to %s with 'target' (its index or title; tree_get lists them).", verb)
+	end
+	local entries = { }
+	for index, spec in ipairs(treeTab.specList) do
+		t_insert(entries, { key = index, label = specTitle(spec) })
+	end
+	return T.FindEntry(entries, ref, "tree", "index", "tree: ")
+end
+
+-- The tree list's own control (the Manage trees dialog's list), with a tree selected in it.
+local function specListControl(treeTab, index)
+	local list = new("PassiveSpecListControl"):PassiveSpecListControl(nil, { 0, 0, 350, 200 }, treeTab)
+	if index then
+		list.selIndex = index
+		list.selValue = treeTab.specList[index]
+	end
+	return list
+end
+
+-- Fill in and save the name dialog PassiveSpecListControl:RenameSpec opened.
+local function saveTreeName(name)
+	local popup = main.popups[1]
+	popup.controls.edit:SetText(name, true)
+	popup.controls.save.onClick()
+end
+
+-- The passives a tree had allocated that its conversion did not keep (gone, or another passive now).
+local function lostInConversion(before, spec)
+	local lost = { }
+	for id, was in pairs(before) do
+		local node = spec.allocNodes[id]
+		if not node or clean(node.dn) ~= was.name then
+			t_insert(lost, { id = id, name = was.name })
+		end
+	end
+	t_sort(lost, byId)
+	return lost
+end
+
+-- Check a tree list request before anything changes. Returns its plan: the tree left active (spec), the
+-- tree version it will have (version, when converted), and run(), which acts as the tree selector, the
+-- Manage trees dialog and the convert buttons do and returns what was done, or nil when nothing changed;
+-- a conversion then also leaves the passives it did not keep in plan.lost.
+local function planTreeAction(build, request)
+	local treeTab = build.treeTab
+	local action = request.action
+	for key in pairs(request) do
+		if key ~= "action" and not TREE_ACTION_FIELDS[action][key] then
+			T.Fail("tree (%s): '%s' is not used by this action.", action, key)
+		end
+	end
+	local function title(index)
+		return specTitle(treeTab.specList[index])
+	end
+	if action == "switch" then
+		local index = findTree(treeTab, request.target, "switch to")
+		return { spec = treeTab.specList[index], run = function()
+			if index == treeTab.activeSpec then
+				return nil
+			end
+			-- As choosing it in the tree selector
+			treeTab.controls.specSelect.selFunc(index, treeTab.specList[index])
+			return s_format("'%s' (index %d) is now the active tree.", title(index), index)
+		end }
+	elseif action == "new" then
+		local name = T.CheckSetTitle(request.name)
+		return { spec = build.spec, run = function()
+			specListControl(treeTab).controls.new.onClick()
+			saveTreeName(name)
+			return s_format("Created the tree '%s' (index %d), with the class and ascendancy of the active tree. As in the window, "
+				.. "the active tree stays '%s'; switch to the new one with tree action 'switch'.", name, #treeTab.specList, title(treeTab.activeSpec))
+		end }
+	elseif action == "copy" then
+		local index = findTree(treeTab, request.target, "copy", true)
+		local source = title(index)
+		local name = T.CopyTitle(source, request.name)
+		return { spec = build.spec, run = function()
+			specListControl(treeTab, index).controls.copy.onClick()
+			saveTreeName(name)
+			return s_format("Copied the tree '%s' to '%s' (index %d). As in the window, the active tree stays '%s'.",
+				source, name, #treeTab.specList, title(treeTab.activeSpec))
+		end }
+	elseif action == "rename" then
+		local index = findTree(treeTab, request.target, "rename", true)
+		local old = title(index)
+		local name = T.CheckSetTitle(request.name)
+		return { spec = build.spec, run = function()
+			if old == name then
+				return nil
+			end
+			specListControl(treeTab, index).controls.rename.onClick()
+			saveTreeName(name)
+			return s_format("Renamed the tree '%s' to '%s'.", old, name)
+		end }
+	elseif action == "delete" then
+		local index = findTree(treeTab, request.target, "delete")
+		local deleted = title(index)
+		if #treeTab.specList == 1 then
+			T.Fail("tree: '%s' is the only tree and a build always keeps one; create or copy another tree first.", deleted)
+		end
+		local order = { }
+		for i = 1, #treeTab.specList do
+			order[i] = i
+		end
+		-- The window makes the tree before a deleted active one active, as the set services do
+		local _, nextActive = T.AfterDelete(order, index, treeTab.activeSpec)
+		return { spec = treeTab.specList[nextActive], run = function()
+			specListControl(treeTab, index).controls.delete.onClick()
+			-- Its confirmation's Delete
+			main.popups[1].controls.confirm.onClick()
+			return s_format("Deleted the tree '%s'; '%s' is the active tree.", deleted, title(treeTab.activeSpec))
+		end }
+	elseif action == "convert" then
+		local spec = build.spec
+		if not treeTab.showConvert then
+			T.Fail("tree: the active tree '%s' is already of the current version (%s); only older trees can be converted.",
+				specTitle(spec), spec.treeVersion)
+		end
+		local replaceOld = request.replaceOld == true
+		local plan = { spec = spec, version = latestTreeVersion }
+		function plan.run()
+			local before = allocatedState(spec)
+			local old = specTitle(spec)
+			if replaceOld then
+				-- The version list's Convert, which replaces the old tree
+				treeTab:OpenVersionConvertPopup(latestTreeVersion)
+				main.popups[1].controls.convert.onClick()
+			else
+				-- The Convert button above the tree, which keeps the old tree
+				treeTab.controls.specConvert.onClick()
+			end
+			plan.lost = lostInConversion(before, build.spec)
+			return s_format("Converted the tree '%s' from version %s to %s%s; %s", old, spec.treeVersion, latestTreeVersion,
+				replaceOld and ", replacing it" or ", keeping the old one before it in the list",
+				plan.lost[1] and s_format("%d passives were not kept (listed in 'lost').", #plan.lost) or "every passive was kept.")
+		end
+		return plan
+	end
+end
+
+local TREE_INPUT = {
+	type = "object",
+	description = "A tree list action, run first, so that the passive changes apply to the tree it leaves active.",
+	properties = {
+		action = { type = "string", enum = { "switch", "new", "copy", "rename", "delete", "convert" }, description = "What to do: as the tree selector, the Manage trees dialog, and the convert buttons of an older tree." },
+		target = { type = { "integer", "string" }, description = "The tree, by index or title (tree_get lists them); copy and rename default to the active tree." },
+		name = { type = "string", description = "The title for a new, copied or renamed tree; a copy without one is titled as the source with ' (Copy)'." },
+		replaceOld = { type = "boolean", description = "convert: replace the old tree, as the version list's Convert does (default false: as the Convert button above an older tree, which keeps it in the list)." },
+	},
+	required = { "action" },
+	additionalProperties = false,
+}
+
 local ALLOCATE_INPUT = {
 	type = "object",
 	properties = {
@@ -804,7 +986,8 @@ local ALLOCATE_INPUT = {
 	additionalProperties = false,
 }
 
--- Measured on a real build (a level 93 Blood Mage): 30 passives allocated in one call, 2.1 KB and 0.4 s.
+-- Measured on real builds: 30 passives allocated in one call on a level 93 Blood Mage, 2.1 KB and 0.4 s; a level 94
+-- Acolyte of Chayula's tree converted from 0_1, 33 passives not kept, 2.4 KB and 0.2 s.
 T.Tool {
 	name = "tree_set",
 	title = "Change the passive tree",
@@ -819,38 +1002,69 @@ T.Tool {
 		.. "in order; every change is checked before any is made, and one that cannot be made refuses the whole call. Passives "
 		.. "by id or exact name (tree_get, tree_search). The result lists what was added (with weapon set and attribute), "
 		.. "removed and moved, the top bar's point counter and Path of Building's point warnings, and the side bar's changes. "
-		.. "Each change can be undone with Ctrl+Z in the Tree tab.",
+		.. "Each change can be undone with Ctrl+Z in the Tree tab. 'tree' runs first and manages the tree list as the window "
+		.. "does: switch the active tree, create a new one or copy one (the active tree stays as it was, as in the window), "
+		.. "rename, delete (the window's confirmation is answered, so only when the user asked), or convert the active tree "
+		.. "when it is of an older version, keeping the old one as the button above it does unless 'replaceOld' (the result lists "
+		.. "the passives the conversion did not keep); the passive changes then "
+		.. "apply to the tree it leaves active. Tree list changes have no undo, as in the window.",
 	destructive = true,
 	modifies = true,
+	usesDialog = true,
 	maxBytes = 16 * 1024,
 	input = {
+		tree = TREE_INPUT,
 		remove = { type = "array", items = { type = { "integer", "string" } }, maxItems = MAX_NODES, description = "Allocated passives to remove, by id or exact name; the passives that depend on them go too." },
 		allocate = { type = "array", items = ALLOCATE_INPUT, maxItems = MAX_NODES, description = "Passives to allocate, in order: [{node, weaponSet, attribute}]." },
 	},
 	run = function(args, ctx)
 		local build = T.Build()
-		local spec = build.spec
-		local viewer = build.treeTab.viewer
+		local treeTab = build.treeTab
+		local viewer = treeTab.viewer
 		if #(args.remove or { }) + #(args.allocate or { }) > MAX_NODES then
 			T.Fail("At most %d passives can be removed and allocated in one call; split the changes.", MAX_NODES)
 		end
 		build:ProcessBuildFlag()
 
-		-- Every change on a copy first, so that one that cannot be made leaves the build as it was
+		-- Every change checked first, the passive changes on a copy of the tree the tree action leaves
+		-- active, so that one that cannot be made leaves the build as it was
+		local plan = args.tree and planTreeAction(build, args.tree)
+		local target = plan and plan.spec or build.spec
+		local version = plan and plan.version or target.treeVersion
 		local searchStrCached = viewer.searchStrCached
-		local copy = planningCopy(build, spec)
-		local wouldChange = applyChanges(copy, viewer, args, planningRecord())
+		-- Jewel radii as the window sets them for the tree it shows (TreeTab:SetActiveSpec)
+		data.setJewelRadiiGlobally(version)
+		local planned, wouldChange = pcall(function()
+			return applyChanges(planningCopy(build, target, version), viewer, args, planningRecord())
+		end)
+		data.setJewelRadiiGlobally(build.spec.treeVersion)
 		-- The copy's changes reset the search highlight as the build's would; it has not changed
 		viewer.searchStrCached = searchStrCached
+		if not planned then
+			error(wouldChange, 0)
+		end
 
+		local treeDone
+		if plan then
+			treeDone = plan.run()
+			if treeDone then
+				build.buildFlag = true
+				ctx:Changed()
+			end
+		end
+		local spec = build.spec
 		local before = allocatedState(spec)
 		local record = buildRecord(build, ctx)
 		if wouldChange then
 			applyChanges(spec, viewer, args, record)
-			build:ProcessBuildFlag()
 		end
+		build:ProcessBuildFlag()
 		local added, removed, moved = allocationChanges(spec, before, allocatedState(spec))
 		return {
+			tree = treeDone,
+			lost = plan and plan.lost and plan.lost[1] and plan.lost or nil,
+			activeTree = { index = treeTab.activeSpec, title = specTitle(spec) },
+			trees = plan and treeList(treeTab) or nil,
 			added = T.Array(added),
 			removed = T.Array(removed),
 			moved = moved[1] and moved or nil,
