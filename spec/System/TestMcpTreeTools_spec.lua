@@ -47,6 +47,19 @@ local function ok(name, args)
 	return result
 end
 
+local function fails(name, args)
+	local result, message = call(name, args)
+	assert.is_nil(result)
+	assert.is_string(message)
+	return message
+end
+
+-- Clear the unsaved flags, as saving the build does.
+local function markSaved()
+	build.modFlag = false
+	build.treeTab.modFlag = false
+end
+
 -- Let the build recalculate as a frame does.
 local function frame()
 	build.buildFlag = true
@@ -85,6 +98,48 @@ local function contains(list, value)
 		end
 	end
 	return false
+end
+
+-- The unallocated node of the main tree nearest the allocated one that passes wanted(node), with the
+-- lowest id among the nearest: the tests' stand-in for a passive a user picks.
+local function nearest(wanted, minPoints)
+	local best
+	for _, node in pairs(build.spec.nodes) do
+		local points = node.path and #node.path
+		if not node.alloc and points and points >= (minPoints or 1) and not node.ascendancyName and node.type ~= "OnlyImage"
+			and not node.unlockConstraint and wanted(node) then
+			if not best or points < #best.path or (points == #best.path and node.id < best.id) then
+				best = node
+			end
+		end
+	end
+	assert.is_truthy(best, "no such node")
+	return best
+end
+
+local function isAttribute(node)
+	return build.spec.tree.nodes[node.id].isAttribute and true or false
+end
+
+local function ofType(nodeType)
+	return function(node)
+		return node.type == nodeType and not isAttribute(node)
+	end
+end
+
+-- A notable whose shortest path goes through an attribute node.
+local function notableThroughAttribute()
+	return nearest(function(node)
+		if node.type ~= "Notable" then
+			return false
+		end
+		for _, pathNode in ipairs(node.path) do
+			if pathNode ~= node and isAttribute(pathNode) then
+				return true
+			end
+		end
+		return false
+	end)
 end
 
 local function sorted(list)
@@ -470,6 +525,271 @@ describe("MCP tree tools", function()
 			local def = registry.tools.find("tree_search")
 			local size = #McpProtocol.Encode(ok("tree_search", { types = { "notable" }, limit = 100 }))
 			assert.is_true(size < (def.maxBytes or 48 * 1024), "100 notables are " .. size .. " bytes")
+		end)
+	end)
+
+	describe("tree_set nodes", function()
+		local function allocated()
+			local list = { }
+			for id, node in pairs(build.spec.allocNodes) do
+				if node.type ~= "ClassStart" and node.type ~= "AscendClassStart" then
+					table.insert(list, id .. ":" .. (node.allocMode or 0) .. ":" .. node.dn)
+				end
+			end
+			table.sort(list)
+			return table.concat(list, ",")
+		end
+		local function entryWithId(list, id)
+			for _, entry in ipairs(list or { }) do
+				if entry.id == id then
+					return entry
+				end
+			end
+		end
+		local function sortedIds(nodes)
+			local list = { }
+			for _, node in ipairs(nodes) do
+				table.insert(list, node.id)
+			end
+			table.sort(list)
+			return list
+		end
+		local function ascendancyNode(name)
+			local best
+			for _, node in pairs(build.spec.nodes) do
+				if node.ascendancyName == name and node.type == "Notable" and not node.isMultipleChoiceOption and (not best or node.id < best.id) then
+					best = node
+				end
+			end
+			return best
+		end
+
+		it("allocates a node with the shortest path to it, as a click does", function()
+			local notable = nearest(ofType("Notable"), 3)
+			local path = sortedIds(notable.path)
+			build.spec:ResetUndo()
+			markSaved()
+			local result = ok("tree_set", { allocate = { { node = notable.id } } })
+			assert.is_true(notable.alloc)
+			assert.are.same(path, ids(result.added))
+			assert.are.equals(0, #result.removed)
+			assert.are.equals(#path, result.points.passives.used)
+			assert.is_true(build.modFlag)
+			assert.is_table(result.statChanges)
+			-- One step to undo in the Tree tab, as a click
+			build.spec:Undo()
+			assert.is_false(build.spec.nodes[notable.id].alloc)
+		end)
+
+		it("allocates by exact name, and refuses an ambiguous or unknown name listing the ids to give", function()
+			local notable = nearest(ofType("Notable"), 3)
+			ok("tree_set", { allocate = { { node = notable.dn:upper() } } })
+			assert.is_true(notable.alloc)
+			local message = fails("tree_set", { allocate = { { node = "Attribute" } } })
+			assert.is_truthy(message:find("Several", 1, true), message)
+			assert.is_truthy(message:find("allocate[0]", 1, true), message)
+			assert.is_truthy(message:match("%d%d+ %(%d+ points away"), message)
+			message = fails("tree_set", { allocate = { { node = "No Such Passive" } } })
+			assert.is_truthy(message:find("tree_search", 1, true), message)
+			message = fails("tree_set", { allocate = { { node = 99999999 } } })
+			assert.is_truthy(message:find("99999999", 1, true), message)
+		end)
+
+		it("allocates in a weapon set as Alt+scroll and a click do, leaving the window's mode as it was", function()
+			local first = nearest(ofType("Notable"), 3)
+			local points = #first.path
+			local result = ok("tree_set", { allocate = { { node = first.id, weaponSet = 1 } } })
+			assert.are.equals(1, build.spec.nodes[first.id].allocMode)
+			assert.are.equals(points, result.points.weaponSet1.used)
+			for _, node in ipairs(result.added) do
+				assert.are.equals(1, node.weaponSet)
+			end
+			assert.are.equals(0, build.spec.allocMode)
+			local second = nearest(function(node)
+				return node.type == "Notable" and node.id ~= first.id and not isAttribute(node)
+			end, 3)
+			result = ok("tree_set", { allocate = { { node = second.id, weaponSet = 2 } } })
+			assert.are.equals(2, build.spec.nodes[second.id].allocMode)
+			assert.is_true(result.points.weaponSet2.used > 0)
+		end)
+
+		it("refuses a keystone in a weapon set, or through weapon set passives, with the window's tip", function()
+			local keystone = nearest(ofType("Keystone"))
+			local before = allocated()
+			local message = fails("tree_set", { allocate = { { node = keystone.id, weaponSet = 1 } } })
+			assert.is_truthy(message:find("Cannot allocate keystones while weapon set 1 is selected", 1, true), message)
+			assert.are.equals(before, allocated())
+			-- Its path taken in a weapon set first
+			local onPath = keystone.path[2]
+			ok("tree_set", { allocate = { { node = onPath.id, weaponSet = 1, attribute = isAttribute(onPath) and "Strength" or nil } } })
+			message = fails("tree_set", { allocate = { { node = keystone.id } } })
+			assert.is_truthy(message:find("connected to weapon set nodes", 1, true), message)
+		end)
+
+		it("removes a node with every node that depends on it, and lists them with their weapon set", function()
+			local notable = nearest(ofType("Notable"), 4)
+			local first = notable.path[#notable.path]
+			ok("tree_set", { allocate = { { node = notable.id, weaponSet = 2 } } })
+			local dependents = sortedIds(first.depends)
+			local result = ok("tree_set", { remove = { first.id } })
+			assert.are.same(dependents, ids(result.removed))
+			assert.are.equals(2, entryWithId(result.removed, notable.id).weaponSet)
+			assert.is_false(notable.alloc)
+			assert.are.equals(0, result.points.weaponSet2.used)
+			local message = fails("tree_set", { remove = { first.id } })
+			assert.is_truthy(message:find("not allocated", 1, true), message)
+		end)
+
+		it("takes a node an earlier removal of the call took off as removed", function()
+			local notable = nearest(ofType("Notable"), 4)
+			local first = notable.path[#notable.path]
+			ok("tree_set", { allocate = { { node = notable.id } } })
+			local result = ok("tree_set", { remove = { first.id, notable.id } })
+			assert.is_truthy(entryWithId(result.removed, notable.id))
+			assert.are.equals(0, result.points.passives.used)
+		end)
+
+		it("moves a node to the other weapon set by removing and allocating it in one call", function()
+			local notable = nearest(ofType("Notable"), 3)
+			local first = notable.path[#notable.path]
+			ok("tree_set", { allocate = { { node = notable.id, weaponSet = 1 } } })
+			local message = fails("tree_set", { allocate = { { node = notable.id, weaponSet = 2 } } })
+			assert.is_truthy(message:find("remove", 1, true), message)
+			-- Without a weapon set means the main tree
+			message = fails("tree_set", { allocate = { { node = notable.id } } })
+			assert.is_truthy(message:find("the main tree", 1, true), message)
+			local result = ok("tree_set", { remove = { first.id }, allocate = { { node = notable.id, weaponSet = 2 } } })
+			assert.are.equals(2, build.spec.nodes[notable.id].allocMode)
+			assert.are.same({ id = notable.id, name = notable.dn, from = 1, to = 2 }, entryWithId(result.moved, notable.id))
+			for _, node in pairs(build.spec.allocNodes) do
+				assert.are_not.equal(1, node.allocMode)
+			end
+		end)
+
+		it("asks for the attribute of an attribute node allocated directly, and chooses it as the window's dialog does", function()
+			local attribute = nearest(isAttribute)
+			local message = fails("tree_set", { allocate = { { node = attribute.id } } })
+			assert.is_truthy(message:find("attribute", 1, true), message)
+			assert.is_truthy(message:find("Dexterity", 1, true), message)
+			local result = ok("tree_set", { allocate = { { node = attribute.id, attribute = "Dexterity" } } })
+			assert.are.equals("Dexterity", build.spec.nodes[attribute.id].dn)
+			assert.are.equals("Dexterity", entryWithId(result.added, attribute.id).attribute)
+			message = fails("tree_set", { allocate = { { node = nearest(ofType("Notable")).id, attribute = "Strength" } } })
+			assert.is_truthy(message:find("not an attribute node", 1, true), message)
+		end)
+
+		it("gives the attribute nodes on the path the last attribute chosen, Strength before any, and says so", function()
+			local notable = notableThroughAttribute()
+			local result = ok("tree_set", { allocate = { { node = notable.id } } })
+			local found = false
+			for _, node in ipairs(result.added) do
+				if isAttribute(build.spec.nodes[node.id]) then
+					found = true
+					assert.are.equals("Strength", node.attribute)
+				end
+			end
+			assert.is_true(found)
+			-- After a choice, the next path takes it
+			ok("tree_set", { allocate = { { node = nearest(isAttribute).id, attribute = "Intelligence" } } })
+			local nextNotable = notableThroughAttribute()
+			result = ok("tree_set", { allocate = { { node = nextNotable.id } } })
+			for _, node in ipairs(result.added) do
+				if isAttribute(build.spec.nodes[node.id]) then
+					assert.are.equals("Intelligence", node.attribute)
+				end
+			end
+		end)
+
+		it("changes an allocated attribute node's attribute, as the hotkeys do", function()
+			loadGrimPillars()
+			assert.are.equals("Strength", build.spec.nodes[722].dn)
+			markSaved()
+			local result = ok("tree_set", { allocate = { { node = 722, attribute = "Dexterity" } } })
+			assert.are.equals("Dexterity", build.spec.nodes[722].dn)
+			assert.are.same({ { id = 722, from = "Strength", to = "Dexterity" } }, result.attributesChanged)
+			assert.are.equals(0, #result.added)
+			assert.is_true(build.modFlag)
+			assert.is_truthy(build.spec.hashOverrides[722])
+		end)
+
+		it("switches to another ascendancy of the class as a click on its node does, one step to undo each", function()
+			build.spec:ResetUndo()
+			local deadeye = ascendancyNode("Deadeye")
+			local result = ok("tree_set", { allocate = { { node = deadeye.id } } })
+			assert.are.equals("Deadeye", build.spec.curAscendClassName)
+			assert.are.equals("Deadeye", result.ascendancySwitched)
+			assert.is_true(build.spec.nodes[deadeye.id].alloc)
+			build.spec:Undo()
+			assert.is_false(build.spec.nodes[deadeye.id].alloc)
+			assert.are.equals("Deadeye", build.spec.curAscendClassName)
+			build.spec:Undo()
+			assert.are.equals(0, build.spec.curAscendClassId)
+		end)
+
+		it("refuses another class's ascendancy, pointing to build_edit", function()
+			local message = fails("tree_set", { allocate = { { node = ascendancyNode("Blood Mage").id } } })
+			assert.is_truthy(message:find("build_edit", 1, true), message)
+		end)
+
+		it("allocates an ascendancy passive in the main tree whatever weapon set is asked, as the window does", function()
+			local pathfinder = ascendancyNode("Pathfinder")
+			local result = ok("tree_set", { allocate = { { node = pathfinder.id, weaponSet = 1 } } })
+			assert.are.equals(0, build.spec.nodes[pathfinder.id].allocMode)
+			assert.is_nil(entryWithId(result.added, pathfinder.id).weaponSet)
+		end)
+
+		it("plans with the jewel sockets an item allocates, and leaves them allocated", function()
+			loadGrimPillars()
+			equip("Rarity: UNIQUE\nVoices\nSapphire\nLimited to: 1\nAllocates 3 Sinister Jewel sockets", "Jewel 7960")
+			local granted = { }
+			for id, node in pairs(build.spec.allocNodes) do
+				if node.isGrantedPassive then
+					table.insert(granted, id)
+				end
+			end
+			table.sort(granted)
+			assert.are.equals(3, #granted)
+			local neighbour = nearest(ofType("Normal"))
+			local result = ok("tree_set", { allocate = { { node = neighbour.id } } })
+			assert.are.same({ neighbour.id }, ids(result.added))
+			assert.are.equals(0, #result.removed)
+			result = ok("tree_set", { remove = { neighbour.id } })
+			assert.are.same({ neighbour.id }, ids(result.removed))
+			for _, id in ipairs(granted) do
+				assert.is_true(build.spec.allocNodes[id] ~= nil and build.spec.allocNodes[id].isGrantedPassive)
+			end
+		end)
+
+		it("checks every change first: one that fails leaves the build and the window as they were", function()
+			loadGrimPillars()
+			markSaved()
+			local before = allocated()
+			local attributeIndex = build.spec.attributeIndex
+			local message = fails("tree_set", {
+				remove = { 535 },
+				allocate = { { node = 722, attribute = "Intelligence" }, { node = "No Such Passive" } },
+			})
+			assert.is_truthy(message:find("allocate[1]", 1, true), message)
+			assert.are.equals(before, allocated())
+			assert.are.equals("Strength", build.spec.nodes[722].dn)
+			assert.are.equals(attributeIndex, build.spec.attributeIndex)
+			assert.is_false(build.modFlag)
+		end)
+
+		it("leaves the build saved when nothing changes", function()
+			loadGrimPillars()
+			markSaved()
+			local result = ok("tree_set", { allocate = { { node = 722, attribute = "Strength" }, { node = 94, weaponSet = 1 } } })
+			assert.are.equals(0, #result.added)
+			assert.is_false(build.modFlag)
+		end)
+
+		it("refuses while a dialog is open", function()
+			loadGrimPillars()
+			main:OpenMessagePopup("Test", "A dialog")
+			local message = fails("tree_set", { remove = { 535 } })
+			assert.is_truthy(message:find("dialog", 1, true), message)
+			assert.is_true(build.spec.nodes[535].alloc)
 		end)
 	end)
 end)

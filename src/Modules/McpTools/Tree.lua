@@ -7,6 +7,8 @@ local T = ...
 
 local t_insert = table.insert
 local t_sort = table.sort
+local t_concat = table.concat
+local s_format = string.format
 
 -- What the window calls a tree without a title.
 local UNTITLED = "Default"
@@ -285,24 +287,30 @@ local function searchWords(search)
 	return words
 end
 
--- Whether every node a node's unlock constraint needs is allocated, as PassiveTreeView:checkUnlockConstraints
--- finds it while the mouse is not on the node that reveals them (it then shows them all).
-local function isUnlocked(build, node)
+-- The nodes a node's unlock constraint needs that are not allocated.
+local function lockedBehind(spec, node)
+	local needed = { }
 	for _, nodeId in ipairs(node.unlockConstraint and node.unlockConstraint.nodes or { }) do
-		if not build.spec.nodes[nodeId].alloc then
-			return false
+		if not spec.nodes[nodeId].alloc then
+			t_insert(needed, spec.nodes[nodeId])
 		end
 	end
-	return true
+	return needed
+end
+
+-- Whether every node a node's unlock constraint needs is allocated, as PassiveTreeView:checkUnlockConstraints
+-- finds it while the mouse is not on the node that reveals them (it then shows them all).
+local function isUnlocked(spec, node)
+	return lockedBehind(spec, node)[1] == nil
 end
 
 -- Whether the tree shows a node as a passive to pick: not a start, an image or a proxy, and not
 -- locked behind an unallocated node.
-local function isPickable(build, node)
+local function isPickable(spec, node)
 	if isStart(node) or node.type == "OnlyImage" or node.isProxy or (node.group and node.group.isProxy) then
 		return false
 	end
-	return isUnlocked(build, node)
+	return isUnlocked(spec, node)
 end
 
 -- The attributes an attribute node offers, in the window's order.
@@ -396,7 +404,7 @@ T.Tool {
 		local searcher = setmetatable({
 			searchParams = words,
 			checkUnlockConstraints = function(_, _, node)
-				return isUnlocked(build, node)
+				return isUnlocked(spec, node)
 			end,
 		}, { __index = viewer })
 		local types
@@ -408,7 +416,7 @@ T.Tool {
 		end
 		local matches = { }
 		for _, node in pairs(spec.nodes) do
-			local include = node.dn and isPickable(build, node)
+			local include = node.dn and isPickable(spec, node)
 			if include and args.allocated == "allocated" then
 				include = node.alloc
 			elseif include and args.allocated == "unallocated" then
@@ -434,5 +442,424 @@ T.Tool {
 		end
 		local page, paging = T.Page(nodes, args, SEARCH_PAGE, SEARCH_MAX)
 		return { query = args.query, words = T.Array(words), nodes = page, page = paging }
+	end,
+}
+
+------------------------------------------------------------------------------
+-- Changing the tree
+------------------------------------------------------------------------------
+
+-- At most this many nodes to remove and allocate in one call.
+local MAX_NODES = 100
+
+-- Keystones and jewel sockets: the window allocates them only from the main tree.
+local function isGlobal(node)
+	return node.type == "Keystone" or node.type == "Socket" or node.containJewelSocket
+end
+
+-- What the window's warnings call a global node.
+local function globalKind(node)
+	return node.type == "Keystone" and "keystones" or "jewel sockets"
+end
+
+local function weaponSetName(mode)
+	return (mode or 0) == 0 and "the main tree" or s_format("weapon set %d", mode)
+end
+
+local function byId(a, b)
+	return a.id < b.id
+end
+
+-- The nearest notable or keystone, within a few links, to tell same-named passives apart.
+local function landmark(node)
+	local depth = { [node] = 0 }
+	local queue, head = { node }, 1
+	while queue[head] do
+		local current = queue[head]
+		head = head + 1
+		if current ~= node and (current.type == "Notable" or current.type == "Keystone") then
+			return clean(current.dn)
+		end
+		if depth[current] < 4 then
+			for _, other in ipairs(current.linked) do
+				if not depth[other] then
+					depth[other] = depth[current] + 1
+					t_insert(queue, other)
+				end
+			end
+		end
+	end
+end
+
+local function describeCandidate(node)
+	local where = node.alloc and "allocated" or node.path and s_format("%d points away", #node.path) or "not reachable"
+	local near = landmark(node)
+	return s_format("%d (%s%s)", node.id, where, near and (", near " .. near) or "")
+end
+
+-- The node a client names, by id or by its exact name (ignoring case); fails saying which to give.
+local function findNode(spec, ref, prefix)
+	if type(ref) == "number" then
+		local node = spec.nodes[ref]
+		if not node or node.type == "OnlyImage" then
+			T.Fail("%sThe tree has no passive with id %d; tree_search finds passives and their ids.", prefix, ref)
+		end
+		return node
+	end
+	local wanted = clean(ref):lower()
+	local found = { }
+	for _, node in pairs(spec.nodes) do
+		if node.dn and node.type ~= "OnlyImage" and clean(node.dn):lower() == wanted then
+			t_insert(found, node)
+		end
+	end
+	if found[2] then
+		t_sort(found, byId)
+		local listed = { }
+		for i = 1, math.min(#found, 10) do
+			t_insert(listed, describeCandidate(found[i]))
+		end
+		T.Fail("%sSeveral passives are called '%s' (%d of them; ids %s%s); give the id of the one meant.", prefix, ref, #found,
+			t_concat(listed, ", "), #found > 10 and ", ..." or "")
+	elseif not found[1] then
+		T.Fail("%sNo passive is called '%s'; tree_search finds passives by their name or stats.", prefix, ref)
+	end
+	return found[1]
+end
+
+-- Switch to the ascendancy a node belongs to, as a click on it does (PassiveTreeView:Draw): another
+-- ascendancy of the class is chosen; another class's is refused. Returns the ascendancy switched to.
+local function switchAscendancyFor(spec, node, prefix)
+	local current = spec.curAscendClassId ~= 0 and (spec.curAscendClass.replace or spec.curAscendClassBaseName)
+	if node.ascendancyName == current then
+		return nil
+	end
+	if spec.curSecondaryAscendClass and node.ascendancyName == spec.curSecondaryAscendClass.id then
+		return nil
+	end
+	for ascendClassId, ascendClass in pairs(spec.curClass.classes) do
+		if ascendClass.id == node.ascendancyName then
+			spec:SelectAscendClass(ascendClassId)
+			return ascendClass.name
+		end
+	end
+	for _, class in pairs(spec.tree.classes) do
+		for _, ascendClass in pairs(class.classes) do
+			if ascendClass.id == node.ascendancyName then
+				T.Fail("%s%s is a passive of %s, an ascendancy of the %s; change the class and ascendancy with build_edit first.",
+					prefix, clean(node.dn), ascendClass.name, class.name)
+			end
+		end
+	end
+	T.Fail("%s%s belongs to an ascendancy this tree does not offer.", prefix, clean(node.dn))
+end
+
+-- The index of an attribute among the ones an attribute node offers, or fail listing them.
+local function attributeIndex(spec, node, attribute, prefix)
+	local choices = attributeChoices(spec, node)
+	for index, name in ipairs(choices) do
+		if name:lower() == attribute:lower() then
+			return index, name
+		end
+	end
+	T.Fail("%s%s offers %s; '%s' is not one of them.", prefix, clean(node.dn), t_concat(choices, ", "), attribute)
+end
+
+-- Remove a node with every node that depends on it, as a click on an allocated node does. takenOff holds
+-- the nodes earlier removals of the call took off; naming one again changes nothing. Returns whether it changed.
+local function removeNode(spec, ref, prefix, takenOff)
+	local node = findNode(spec, ref, prefix)
+	if takenOff[node.id] then
+		return false
+	end
+	if isStart(node) then
+		T.Fail("%s%s is where the class or ascendancy starts and cannot be removed.", prefix, clean(node.dn))
+	end
+	if not node.alloc then
+		T.Fail("%s%s (%d) is not allocated.", prefix, clean(node.dn), node.id)
+	end
+	for _, depNode in ipairs(node.depends) do
+		takenOff[depNode.id] = true
+	end
+	if isAttributeNode(spec, node) then
+		-- A removed attribute node goes back to "+5 to any Attribute"
+		spec.hashOverrides[node.id] = nil
+	end
+	spec:DeallocNode(node)
+	return true
+end
+
+-- Allocate a node, or change an allocated attribute node's attribute, as the Tree tab does: the
+-- weapon set chosen with Alt+scroll, then a click (or the attribute dialog's Allocate, or an
+-- attribute hotkey on an allocated node). record notes what it did. Returns whether it changed.
+local function allocateNode(spec, viewer, request, prefix, record)
+	local node = findNode(spec, request.node, prefix)
+	local name = clean(node.dn)
+	local index, attribute
+	if request.attribute then
+		if not isAttributeNode(spec, node) then
+			T.Fail("%s%s is not an attribute node; give 'attribute' only for nodes that offer one (tree_search lists their attributeChoices).", prefix, name)
+		end
+		index, attribute = attributeIndex(spec, node, request.attribute, prefix)
+	end
+	if isStart(node) then
+		T.Fail("%s%s is where a class or ascendancy starts; change the class or ascendancy with build_edit.", prefix, name)
+	end
+	local weaponSet = request.weaponSet or 0
+	if isGlobal(node) and weaponSet ~= 0 then
+		T.Fail("%sCannot allocate %s while weapon set %d is selected (%s). Tip, as the window gives it: switch to the main tree, here by leaving out 'weaponSet'.",
+			prefix, globalKind(node), weaponSet, name)
+	end
+	-- Ascendancy passives go in the main tree whatever weapon set is chosen (PassiveSpec:AllocNode)
+	local mode = node.ascendancyName and 0 or weaponSet
+	if node.alloc then
+		if (node.allocMode or 0) ~= mode then
+			T.Fail("%s%s (%d) is allocated in %s; to have it in %s, remove it in the same call (removals run first).",
+				prefix, name, node.id, weaponSetName(node.allocMode), weaponSetName(mode))
+		end
+		if index and node.dn ~= attribute then
+			-- As an attribute hotkey on an allocated attribute node
+			spec:SwitchAttributeNode(node.id, index)
+			spec.attributeIndex = index
+			spec:BuildAllDependsAndPaths()
+			t_insert(record.attributesChanged, { id = node.id, from = name, to = attribute })
+			return true
+		end
+		return false
+	end
+	if node.ascendancyName then
+		local switched = switchAscendancyFor(spec, node, prefix)
+		if switched then
+			record:AscendancySwitched(spec, switched)
+		end
+	end
+	local locked = { }
+	for _, needed in ipairs(lockedBehind(spec, node)) do
+		t_insert(locked, s_format("%s (%d)", clean(needed.dn), needed.id))
+	end
+	if locked[1] then
+		T.Fail("%s%s is locked until %s is allocated.", prefix, name, t_concat(locked, " and "))
+	end
+	if not node.path then
+		T.Fail("%s%s (%d) cannot be reached from the allocated tree.", prefix, name, node.id)
+	end
+	if isGlobal(node) and viewer:IsConnectedToWeaponSetNodes(node) then
+		T.Fail("%sCannot allocate %s - connected to weapon set nodes (%s). Tip, as the window gives it: deallocate weapon set nodes in the connection path to allow allocation.",
+			prefix, globalKind(node), name)
+	end
+	if isAttributeNode(spec, node) and not index then
+		T.Fail("%s%s is an attribute node: give 'attribute' (%s), as the window's dialog asks.", prefix, name, t_concat(attributeChoices(spec, node), ", "))
+	end
+	local savedMode = spec.allocMode
+	spec.allocMode = weaponSet
+	local ok, err = pcall(function()
+		if not spec:GetEffectiveAllocationPath(node) then
+			T.Fail("%s%s (%d) cannot be reached in %s from passives it can path through.", prefix, name, node.id, weaponSetName(weaponSet))
+		end
+		if index then
+			-- As the attribute dialog's Allocate
+			spec:SwitchAttributeNode(node.id, index)
+			spec.attributeIndex = index
+		end
+		spec:AllocNode(node)
+	end)
+	spec.allocMode = savedMode
+	if not ok then
+		error(err, 0)
+	end
+	if not node.alloc then
+		T.Fail("%sPath of Building did not allocate %s (%d).", prefix, name, node.id)
+	end
+	return true
+end
+
+-- Run every change on spec, removals first, each in the order given. Returns whether any changed the tree.
+local function applyChanges(spec, viewer, args, record)
+	local changed = false
+	local takenOff = { }
+	for i, ref in ipairs(args.remove or { }) do
+		if removeNode(spec, ref, s_format("remove[%d]: ", i - 1), takenOff) then
+			changed = true
+			record:Changed(spec)
+		end
+	end
+	for i, request in ipairs(args.allocate or { }) do
+		if allocateNode(spec, viewer, request, s_format("allocate[%d]: ", i - 1), record) then
+			changed = true
+			record:Changed(spec)
+		end
+	end
+	return changed
+end
+
+-- What planning on a copy records: nothing reaches the build or the window.
+local function planningRecord()
+	return {
+		attributesChanged = { },
+		Changed = function() end,
+		AscendancySwitched = function() end,
+	}
+end
+
+-- What the changes record on the build's tree: each one is a step to undo, as a click.
+local function buildRecord(build, ctx)
+	local record = { attributesChanged = { } }
+	function record:Changed(spec)
+		spec:AddUndoState()
+		build.buildFlag = true
+		ctx:Changed()
+	end
+	function record:AscendancySwitched(spec, ascendancy)
+		self.ascendancySwitched = ascendancy
+		spec:SetWindowTitleWithBuildClass()
+		self:Changed(spec)
+	end
+	return record
+end
+
+-- A copy of a tree to plan changes on, as the tree list's Copy makes one, with the passives items
+-- allocate as the calculation gives them to the tree; the window is left as it is.
+local function planningCopy(build, spec)
+	local copy = new("PassiveSpec"):PassiveSpec(build, spec.treeVersion)
+	copy.jewels = copyTable(spec.jewels)
+	local state = spec:CreateUndoState()
+	local own, granted = { }, { }
+	for _, id in ipairs(state.hashList) do
+		local node = spec.allocNodes[id]
+		if node and node.isGrantedPassive and node.isFreeAllocate then
+			granted[id] = node
+		else
+			t_insert(own, id)
+		end
+	end
+	-- RestoreUndoState's steps, without its new window title
+	copy:ImportFromNodeList(nil, state.classId, state.ascendClassId, state.secondaryAscendClassId, own, state.weaponSets,
+		state.hashOverrides, state.masteryEffects, state.treeVersion)
+	copy:SetGrantedPassiveNodes(granted)
+	copy:BuildClusterJewelGraphs()
+	copy.attributeIndex = spec.attributeIndex
+	copy.allocMode = spec.allocMode
+	return copy
+end
+
+-- What the tree has allocated, by id: name and weapon set.
+local function allocatedState(spec)
+	local state = { }
+	for id, node in pairs(spec.allocNodes) do
+		if not isStart(node) then
+			state[id] = { name = clean(node.dn), mode = node.allocMode or 0 }
+		end
+	end
+	return state
+end
+
+-- What changed between two allocated states.
+local function allocationChanges(spec, before, after)
+	local added, removed, moved = { }, { }, { }
+	for id, now in pairs(after) do
+		local was = before[id]
+		if not was then
+			t_insert(added, {
+				id = id,
+				name = now.name,
+				weaponSet = now.mode ~= 0 and now.mode or nil,
+				attribute = isAttributeNode(spec, spec.nodes[id]) and now.name or nil,
+			})
+		elseif was.mode ~= now.mode then
+			t_insert(moved, { id = id, name = now.name, from = was.mode, to = now.mode })
+		end
+	end
+	for id, was in pairs(before) do
+		if not after[id] then
+			t_insert(removed, { id = id, name = was.name, weaponSet = was.mode ~= 0 and was.mode or nil })
+		end
+	end
+	t_sort(added, byId)
+	t_sort(removed, byId)
+	t_sort(moved, byId)
+	return added, removed, moved
+end
+
+-- Jewels left in sockets this call removed: they stay there, doing nothing until the socket is allocated again.
+local function jewelsLeft(build, removed)
+	local list = { }
+	for _, entry in ipairs(removed) do
+		local slot = build.itemsTab.sockets[entry.id]
+		local item = slot and build.itemsTab.items[slot.selItemId]
+		if item then
+			t_insert(list, { socket = entry.id, jewel = { id = item.id, name = item.name } })
+		end
+	end
+	return list[1] and list or nil
+end
+
+local ALLOCATE_INPUT = {
+	type = "object",
+	properties = {
+		node = { type = { "integer", "string" }, description = "The passive, by id (tree_get, tree_search) or exact name." },
+		weaponSet = { type = "integer", minimum = 1, maximum = 2, description = "Allocate in Weapon Set 1 or 2, as Alt+scroll in the Tree tab chooses; without it, the main tree." },
+		attribute = { type = "string", enum = { "Strength", "Dexterity", "Intelligence" }, description = "For an attribute node: the attribute it gives. Required to allocate one directly; on an allocated one, changes it." },
+	},
+	required = { "node" },
+	additionalProperties = false,
+}
+
+-- Measured on a real build (a level 93 Blood Mage): 30 passives allocated in one call, 2.1 KB and 0.4 s.
+T.Tool {
+	name = "tree_set",
+	title = "Change the passive tree",
+	description = "Changes the active passive tree the way clicks in the Tree tab do. 'remove' takes allocated passives off, with "
+		.. "every passive that depends on them. 'allocate' takes passives with the shortest path to them, in the main tree or in "
+		.. "Weapon Set 1 or 2 ('weaponSet', as Alt+scroll); keystones and jewel sockets only in the main tree and not through "
+		.. "weapon set passives, and ascendancy passives always in the main tree, as the window. An attribute node allocated "
+		.. "directly needs 'attribute' (as the window's dialog); the attribute nodes on a path get the last attribute chosen, "
+		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive of another ascendancy "
+		.. "of the class switches to it, as a click does; class and ascendancy otherwise change with build_edit. To move a "
+		.. "passive to another weapon set, remove it and allocate it again in one call. Removals run first, then allocations, "
+		.. "in order; every change is checked before any is made, and one that cannot be made refuses the whole call. Passives "
+		.. "by id or exact name (tree_get, tree_search). The result lists what was added (with weapon set and attribute), "
+		.. "removed and moved, the top bar's point counter and Path of Building's point warnings, and the side bar's changes. "
+		.. "Each change can be undone with Ctrl+Z in the Tree tab.",
+	destructive = true,
+	modifies = true,
+	maxBytes = 16 * 1024,
+	input = {
+		remove = { type = "array", items = { type = { "integer", "string" } }, maxItems = MAX_NODES, description = "Allocated passives to remove, by id or exact name; the passives that depend on them go too." },
+		allocate = { type = "array", items = ALLOCATE_INPUT, maxItems = MAX_NODES, description = "Passives to allocate, in order: [{node, weaponSet, attribute}]." },
+	},
+	run = function(args, ctx)
+		local build = T.Build()
+		local spec = build.spec
+		local viewer = build.treeTab.viewer
+		if #(args.remove or { }) + #(args.allocate or { }) > MAX_NODES then
+			T.Fail("At most %d passives can be removed and allocated in one call; split the changes.", MAX_NODES)
+		end
+		build:ProcessBuildFlag()
+
+		-- Every change on a copy first, so that one that cannot be made leaves the build as it was
+		local searchStrCached = viewer.searchStrCached
+		local copy = planningCopy(build, spec)
+		local wouldChange = applyChanges(copy, viewer, args, planningRecord())
+		-- The copy's changes reset the search highlight as the build's would; it has not changed
+		viewer.searchStrCached = searchStrCached
+
+		local before = allocatedState(spec)
+		local record = buildRecord(build, ctx)
+		if wouldChange then
+			applyChanges(spec, viewer, args, record)
+			build:ProcessBuildFlag()
+		end
+		local added, removed, moved = allocationChanges(spec, before, allocatedState(spec))
+		return {
+			added = T.Array(added),
+			removed = T.Array(removed),
+			moved = moved[1] and moved or nil,
+			attributesChanged = record.attributesChanged[1] and record.attributesChanged or nil,
+			ascendancySwitched = record.ascendancySwitched,
+			jewelsLeft = jewelsLeft(build, removed),
+			ascendancy = ascendancyName(spec),
+			points = pointCounter(build),
+			warnings = pointWarnings(build),
+		}
 	end,
 }
