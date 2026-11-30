@@ -25,6 +25,7 @@ local GRIM_PILLARS = [[<?xml version="1.0" encoding="UTF-8"?>
 local GRIM_PILLARS_WS1 = { 94, 7777, 26739, 43893, 52241, 58115 }
 local GRIM_PILLARS_WS2 = { 19955, 32054, 41669, 41972, 44455, 60515 }
 local GRIM_PILLARS_SOCKETS = { 7960, 21984, 26196, 32763, 61419, 61834 }
+local GRIM_PILLARS_KEYSTONES = { 45918, 46742, 57513 }
 
 -- Call a tool the way the protocol does; returns result, message.
 local function call(name, args)
@@ -305,6 +306,170 @@ describe("MCP tree tools", function()
 			assert.is_true(size < 6000, "summary is " .. size .. " bytes")
 			size = #McpProtocol.Encode(ok("tree_get", { detail = "nodes", limit = 200 }))
 			assert.is_true(size < (def.maxBytes or 48 * 1024), "all nodes are " .. size .. " bytes")
+		end)
+	end)
+
+	describe("tree_search", function()
+		local function search(args)
+			args.limit = args.limit or 100
+			local all = { }
+			local offset = 0
+			local result
+			while offset do
+				args.offset = offset
+				result = ok("tree_search", args)
+				for _, node in ipairs(result.nodes) do
+					table.insert(all, node)
+				end
+				offset = result.page.next_offset
+			end
+			return all, result
+		end
+		local function byId(list)
+			local map = { }
+			for _, node in ipairs(list) do
+				map[node.id] = node
+			end
+			return map
+		end
+
+		it("finds nodes as the Tree tab's search box does, with the points needed to reach each", function()
+			loadGrimPillars()
+			local viewer = build.treeTab.viewer
+			local nodes = search({ query = "life regeneration" })
+			assert.is_true(#nodes > 0)
+			-- The window's own matching: every word in the name, stats, modifier names or type
+			local proxy = setmetatable({ searchParams = { "life", "regeneration" } }, { __index = viewer })
+			local expected = 0
+			for _, node in pairs(build.spec.nodes) do
+				if node.type ~= "AscendClassStart" and not node.isProxy and not (node.group and node.group.isProxy)
+					and viewer.DoesNodeMatchSearchParams(proxy, build, node) then
+					expected = expected + 1
+				end
+			end
+			assert.are.equals(expected, #nodes)
+			for _, node in ipairs(nodes) do
+				local real = build.spec.nodes[node.id]
+				assert.are.equals(real.dn, node.name)
+				assert.are.equals(real.alloc and true or false, node.allocated)
+				if not real.alloc and real.path then
+					assert.are.equals(#real.path, node.pointsNeeded)
+				end
+			end
+			-- Allocated first, then the nearest
+			local seenUnallocated, last = false, 0
+			for _, node in ipairs(nodes) do
+				if not node.allocated then
+					seenUnallocated = true
+					if node.pointsNeeded then
+						assert.is_true(node.pointsNeeded >= last)
+						last = node.pointsNeeded
+					end
+				else
+					assert.is_false(seenUnallocated)
+				end
+			end
+		end)
+
+		it("takes a quoted phrase as one word", function()
+			loadGrimPillars()
+			local phrase = search({ query = "\"maximum life\"" })
+			local words = search({ query = "maximum life" })
+			assert.is_true(#phrase > 0)
+			assert.is_true(#phrase <= #words)
+			for _, node in ipairs(phrase) do
+				local text = (node.name .. " " .. table.concat(node.stats, " ")):lower()
+				assert.is_truthy(text:find("maximum life", 1, true) or build.spec.nodes[node.id].type == "Socket", node.name)
+			end
+		end)
+
+		it("filters by allocation, node type and weapon set", function()
+			loadGrimPillars()
+			local keystones = search({ types = { "keystone" } })
+			assert.is_true(#keystones > 10)
+			for _, node in ipairs(keystones) do
+				assert.are.equals("Keystone", node.type)
+				assert.is_nil(node.ascendancy)
+			end
+			local allocatedKeystones = search({ types = { "keystone" }, allocated = "allocated" })
+			assert.are.same(GRIM_PILLARS_KEYSTONES, ids(allocatedKeystones))
+			local ascendancy = search({ types = { "ascendancy" }, allocated = "allocated" })
+			for _, node in ipairs(ascendancy) do
+				assert.are.equals("Blood Mage", node.ascendancy)
+			end
+			assert.are.same(GRIM_PILLARS_WS1, ids(search({ weaponSet = 1 })))
+			assert.are.same(GRIM_PILLARS_WS2, ids(search({ weaponSet = 2 })))
+			local main = search({ weaponSet = 0, types = { "keystone" } })
+			assert.are.same(GRIM_PILLARS_KEYSTONES, ids(main))
+			for _, node in ipairs(search({ weaponSet = 1 })) do
+				assert.are.equals(1, node.weaponSet)
+				assert.is_true(node.allocated)
+			end
+		end)
+
+		it("lists an attribute node's choices, and the one chosen when allocated", function()
+			loadGrimPillars()
+			local nodes = byId(search({ types = { "attribute" } }))
+			assert.is_true(nodes[722].attribute)
+			assert.are.same({ "Strength", "Dexterity", "Intelligence" }, nodes[722].attributeChoices)
+			assert.are.equals("Strength", nodes[722].name)
+			assert.is_true(nodes[722].allocated)
+			local unallocated
+			for _, node in pairs(nodes) do
+				if not node.allocated then
+					unallocated = node
+					break
+				end
+			end
+			assert.are.equals("Attribute", unallocated.name)
+			assert.are.same({ "Strength", "Dexterity", "Intelligence" }, unallocated.attributeChoices)
+			for _, node in pairs(nodes) do
+				assert.is_true(build.spec.tree.nodes[node.id].isAttribute)
+			end
+		end)
+
+		it("says when a node cannot be reached from the allocated tree", function()
+			-- Every passive of the main tree can be reached from the class start; another ascendancy's cannot
+			local nodes = search({ types = { "ascendancy" } })
+			local unreachable = 0
+			for _, node in ipairs(nodes) do
+				if not build.spec.nodes[node.id].path then
+					unreachable = unreachable + 1
+					assert.is_nil(node.pointsNeeded)
+					assert.is_false(node.reachable)
+				else
+					assert.is_nil(node.reachable)
+				end
+			end
+			assert.is_true(unreachable > 0)
+		end)
+
+		it("marks the nodes an item allocates, as the window draws them", function()
+			local notable = build.spec.tree.notableMap["heartbreaking"]
+			equip("Rarity: RARE\nGrim Charm\nCrimson Amulet\nImplicits: 0\nAllocates Heartbreaking", "Amulet")
+			assert.is_truthy(build.calcsTab.mainEnv.grantedPassives[notable.id])
+			local found = byId(search({ query = "\"heartbreaking\"" }))[notable.id]
+			assert.is_true(found.grantedByItem)
+			assert.is_false(found.allocated)
+			assert.is_nil(found.pointsNeeded)
+			assert.is_nil(found.reachable)
+		end)
+
+		it("lists every node passing the filters without a query, in pages", function()
+			local result = ok("tree_search", { types = { "notable" }, limit = 10 })
+			assert.are.equals(10, #result.nodes)
+			assert.are.equals(10, result.page.next_offset)
+			assert.is_true(result.page.total > 500)
+			local second = ok("tree_search", { types = { "notable" }, limit = 10, offset = 10 })
+			assert.are.not_equal(result.nodes[1].id, second.nodes[1].id)
+			-- Starts and image-only nodes are not passives to pick
+			for _, node in ipairs(search({ })) do
+				local real = build.spec.nodes[node.id]
+				assert.is_true(real.type ~= "ClassStart" and real.type ~= "AscendClassStart" and real.type ~= "OnlyImage", node.name)
+			end
+			local def = registry.tools.find("tree_search")
+			local size = #McpProtocol.Encode(ok("tree_search", { types = { "notable" }, limit = 100 }))
+			assert.is_true(size < (def.maxBytes or 48 * 1024), "100 notables are " .. size .. " bytes")
 		end)
 	end)
 end)
