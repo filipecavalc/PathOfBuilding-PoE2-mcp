@@ -1,5 +1,7 @@
 local McpTools = LoadModule("Modules/McpTools")
 local McpProtocol = LoadModule("Modules/McpProtocol")
+local dkjson = require "dkjson"
+local tradeHelpers = LoadModule("Classes/TradeHelpers")
 
 local registry
 
@@ -15,9 +17,27 @@ local GRIM_PILLARS = readFixture("McpTrade - Grim Pillars.xml")
 -- The trade site's league list as it answered on 2026-11-30 (api/trade2/data/leagues).
 local LEAGUES = [[{"result":[{"id":"Forbidden Rites","realm":"poe2","text":"Forbidden Rites"},{"id":"HC Forbidden Rites","realm":"poe2","text":"HC Forbidden Rites"},{"id":"Runes of Aldur","realm":"poe2","text":"Runes of Aldur"},{"id":"HC Runes of Aldur","realm":"poe2","text":"HC Runes of Aldur"},{"id":"Standard","realm":"poe2","text":"Standard"},{"id":"Hardcore","realm":"poe2","text":"Hardcore"}]}]]
 
--- The pages asked for, and the answers the stand-in site gives (url -> { body } or { error }).
-local downloads, site
-local realDownloadPage, realDeflate
+-- Real PoE2 listings of rare rings, fetched on 2026-11-30 (api/trade2/fetch), with the sellers renamed; the fourth
+-- is made an in-person listing, with a whisper.
+local LISTINGS = dkjson.decode(readFixture("McpTrade - ring listings.json")).result
+local LISTING_IDS = { }
+local LISTING_BY_ID = { }
+for _, entry in ipairs(LISTINGS) do
+	table.insert(LISTING_IDS, entry.id)
+	LISTING_BY_ID[entry.id] = entry
+end
+-- The trade site's currency names and the Currency Exchange's markets between them for Forbidden Rites, as they
+-- answered on 2026-11-30 (Transmutation and Augmentation have no market with a Chaos or Divine Orb).
+local TRADE_STATIC = readFixture("McpTrade - trade static.json")
+local CURRENCY_EXCHANGE = readFixture("McpTrade - currency exchange.json")
+local RATE_LIMIT_HEADERS = "X-Rate-Limit-Policy: trade-search-request-limit\nX-Rate-Limit-Rules: Ip\nX-Rate-Limit-Ip: 5:10:60,15:60:300,30:300:1800\nX-Rate-Limit-Ip-State: 1:10:0,1:60:0,1:300:0"
+
+-- The pages asked for, and the answers the stand-in site gives: site[url] = { status, header, body, error }, or
+-- routes[pattern] = function(url, params, captures...) returning one.
+local downloads, site, routes
+-- What the stand-in trade site's searches answer: the listing ids and the total, or a whole answer (search.answer)
+local search
+local realDownloadPage, realDeflate, realInflate
 
 -- Let the build recalculate as a frame does.
 local function frame()
@@ -75,24 +95,53 @@ describe("MCP trade tools", function()
 			LoadModule("Modules/McpTools/Trade", T)
 		end))
 		downloads = { }
-		site = { ["https://www.pathofexile.com/api/trade2/data/leagues"] = { body = LEAGUES } }
+		search = { ids = LISTING_IDS, total = 150 }
+		site = {
+			["https://www.pathofexile.com/api/trade2/data/leagues"] = { body = LEAGUES },
+			["https://www.pathofexile.com/api/trade2/data/static"] = { body = TRADE_STATIC },
+		}
+		routes = {
+			["^https://web%.poecdn%.com/api/currency%-exchange/poe2/%d+$"] = function()
+				return { body = CURRENCY_EXCHANGE }
+			end,
+			["^https://www%.pathofexile%.com/api/trade2/search/poe2/(.+)$"] = function()
+				if search.answer then
+					return search.answer
+				end
+				return { header = RATE_LIMIT_HEADERS, body = dkjson.encode({ id = "QID", total = search.total, result = search.ids, inexact = true }) }
+			end,
+			["^https://www%.pathofexile%.com/api/trade2/fetch/([^?]+)%?query=(.+)$"] = function(url, params, ids)
+				local result = { }
+				for id in ids:gmatch("[^,]+") do
+					table.insert(result, LISTING_BY_ID[id])
+				end
+				return { body = dkjson.encode({ result = result }) }
+			end,
+		}
 		realDownloadPage = launch.DownloadPage
 		launch.DownloadPage = function(self, url, callback, params)
 			table.insert(downloads, { url = url, params = params })
 			local answer = site[url]
+			for pattern, route in pairs(routes) do
+				if not answer and url:match(pattern) then
+					answer = route(url, params, url:match(pattern))
+				end
+			end
 			if not answer then
 				return callback({ header = "HTTP/1.1 404 Not Found", body = "" }, "Response code: 404")
 			end
-			callback({ header = "HTTP/1.1 200 OK", body = answer.body or "" }, answer.error)
+			local header = "HTTP/1.1 " .. (answer.status or "200 OK") .. (answer.header and "\n" .. answer.header or "")
+			callback({ header = header, body = answer.body or "" }, answer.error)
 		end
-		-- Headless, Deflate is a stub; stand in for it so links can be made.
-		realDeflate = _G.Deflate
+		-- Headless, Deflate and Inflate are stubs; stand in for them so links can be made and read.
+		realDeflate, realInflate = _G.Deflate, _G.Inflate
 		_G.Deflate = function(text) return "Z" .. text end
+		_G.Inflate = function(data) return data:sub(1, 1) == "Z" and data:sub(2) or nil end
 	end)
 
 	after_each(function()
 		launch.DownloadPage = realDownloadPage
-		_G.Deflate = realDeflate
+		_G.Deflate, _G.Inflate = realDeflate, realInflate
 	end)
 
 	describe("trade_query", function()
@@ -283,6 +332,292 @@ describe("MCP trade tools", function()
 			local result = ok("trade_query", { slot = "Belt" })
 			assert.are.equals("Forbidden Rites", result.league)
 			assert.are.equals("https://www.pathofexile.com/api/trade2/data/leagues", downloads[1].url)
+		end)
+	end)
+
+	describe("trade_search", function()
+		local realApi
+
+		-- Path of Building logged in to Path of Exile, with a stand-in token that is not about to expire.
+		local function logIn()
+			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
+			main.api.authToken, main.api.refreshToken, main.api.tokenExpiry = "test-token", "test-refresh", os.time() + 3600
+		end
+
+		after_each(function()
+			if realApi then
+				main.api.authToken, main.api.refreshToken, main.api.tokenExpiry = realApi.authToken, realApi.refreshToken, realApi.tokenExpiry
+				realApi = nil
+			end
+		end)
+
+		-- The requests sent to the trade site's search or fetch endpoint.
+		local function requested(kind)
+			local list = { }
+			for _, download in ipairs(downloads) do
+				if download.url:find("/api/trade2/" .. kind .. "/", 1, true) then
+					table.insert(list, download)
+				end
+			end
+			return list
+		end
+
+		it("runs the Trader's weighted search and measures every listing on the build", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites" })
+			local searches = requested("search")
+			assert.are.equals(1, #searches)
+			assert.are.equals("https://www.pathofexile.com/api/trade2/search/poe2/Forbidden%20Rites", searches[1].url)
+			assert.is_truthy(searches[1].params.header:find("Authorization: Bearer test-token", 1, true))
+			local body = dkjson.decode(searches[1].params.body)
+			assert.are.same({ ["statgroup.0"] = "desc" }, body.sort)
+			assert.are.equals("weight", body.query.stats[1].type)
+			-- two pages of ten, as the Trader's default
+			assert.are.equals(2, #requested("fetch"))
+			assert.are.equals("generated", result.searched)
+			assert.are.equals("Forbidden Rites", result.league)
+			assert.are.equals("https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/QID", result.link)
+			assert.are.equals("stat_value", result.sortBy)
+			assert.is_true(result.found > 10)
+			assert.are.equals(result.found, #result.listings)
+			local previous, whispered
+			for rank, listing in ipairs(result.listings) do
+				assert.are.equals(rank, listing.rank)
+				assert.is_string(listing.item)
+				assert.is_string(listing.seller)
+				assert.is_string(listing.listed)
+				assert.is_number(listing.price.amount)
+				assert.is_number(listing.score)
+				assert.are.equals(2, #listing.stats)
+				if previous then
+					assert.is_true(listing.score <= previous + 0.1)
+				end
+				previous = listing.score
+				if listing.whisper then
+					whispered = true
+					assert.is_nil(listing.link)
+				else
+					assert.is_truthy(listing.link:find("^https://www%.pathofexile%.com/trade2/search/poe2/Forbidden%%20Rites/"))
+				end
+				-- regal orbs have a Currency Exchange rate; transmutation orbs have none
+				if listing.price.currency == "regal" then
+					assert.is_number(listing.divine)
+					assert.is_number(listing.exalted)
+				elseif listing.price.currency == "transmute" then
+					assert.is_nil(listing.divine)
+				end
+			end
+			assert.is_true(whispered)
+		end)
+
+		it("refuses without the Path of Exile login, before asking the trade site anything", function()
+			loadGrimPillars()
+			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
+			main.api.authToken = nil
+			local message = fails("trade_search", { slot = "Ring 1", league = "Forbidden Rites" })
+			assert.is_truthy(message:find("Authorize with Path of Exile", 1, true))
+			assert.are.equals(0, #downloads)
+		end)
+
+		it("runs a pasted trade link in the link's league, as Price Item does", function()
+			loadGrimPillars()
+			logIn()
+			local code = tradeHelpers.B64GzipEncode(dkjson.encode({ status = { option = "securable" }, stats = { { type = "and", filters = { } } }, filters = { type_filters = { filters = { category = { option = "accessory.ring" } } } } }))
+			local result = ok("trade_search", { slot = "Ring 1", link = "https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/" .. code })
+			assert.are.equals("link", result.searched)
+			assert.are.equals("Forbidden Rites", result.league)
+			local searches = requested("search")
+			assert.are.equals("https://www.pathofexile.com/api/trade2/search/poe2/Forbidden%20Rites", searches[1].url)
+			local body = dkjson.decode(searches[1].params.body)
+			assert.are.same({ price = "asc" }, body.sort)
+			assert.are.equals("accessory.ring", body.query.filters.type_filters.filters.category.option)
+			assert.is_true(#result.listings > 0)
+		end)
+
+		it("refuses Query Options with a link or a ready query", function()
+			loadGrimPillars()
+			logIn()
+			local message = fails("trade_search", { slot = "Ring 1", query = { type = "Gold Ring" }, maxPrice = 3 })
+			assert.is_truthy(message:find("maxPrice", 1, true))
+			assert.are.equals(0, #downloads)
+		end)
+
+		it("runs a ready query sorted by price, and sorts by price when every currency has a rate", function()
+			loadGrimPillars()
+			logIn()
+			-- the regal orb listings only
+			search.ids = { }
+			for _, entry in ipairs(LISTINGS) do
+				if entry.listing.price.currency == "regal" then
+					table.insert(search.ids, entry.id)
+				end
+			end
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Lazuli Ring" }, sortBy = "price" })
+			local body = dkjson.decode(requested("search")[1].params.body)
+			assert.are.same({ price = "asc" }, body.sort)
+			assert.are.same({ type = "Lazuli Ring" }, body.query)
+			assert.are.equals("query", result.searched)
+			assert.are.equals("price", result.sortBy)
+			assert.is_nil(result.notes)
+			-- the listings Path of Building can read, cheapest first
+			assert.is_true(result.found > 5 and result.found <= #search.ids)
+			assert.are.equals(result.found, #result.listings)
+			for rank = 2, #result.listings do
+				assert.is_true(result.listings[rank].divine >= result.listings[rank - 1].divine)
+			end
+		end)
+
+		it("falls back to stat value as the Trader does when a currency has no rate", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" }, sortBy = "price" })
+			assert.are.equals("stat_value", result.sortBy)
+			assert.is_truthy(result.notes[1]:find("no Currency Exchange rate", 1, true))
+		end)
+
+		it("fetches the pages asked for and returns the best listings asked for", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" }, pages = 1, limit = 3 })
+			assert.are.equals(1, #requested("fetch"))
+			assert.is_true(result.found <= 10)
+			assert.are.equals(3, #result.listings)
+		end)
+
+		it("gives up when the trade site asks to wait longer than it waits", function()
+			loadGrimPillars()
+			logIn()
+			search.answer = { status = "429 Too Many Requests", header = "Retry-After: 600\n" .. RATE_LIMIT_HEADERS, body = "{}", error = "Response code: 429" }
+			local message = fails("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" } })
+			assert.is_truthy(message:find("try again in 600 seconds", 1, true))
+		end)
+
+		it("waits when the trade site asks for a short wait", function()
+			loadGrimPillars()
+			logIn()
+			local realTime = os.time
+			local now = realTime()
+			finally(function()
+				os.time = realTime
+			end)
+			-- a clock that moves a second every frame
+			os.time = function(date)
+				if date then
+					return realTime(date)
+				end
+				return now
+			end
+			search.answer = { status = "429 Too Many Requests", header = "Retry-After: 3\n" .. RATE_LIMIT_HEADERS, body = "{}", error = "Response code: 429" }
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" } }, function()
+				now = now + 1
+				if #requested("search") == 1 then
+					search.answer = nil
+				end
+			end)
+			assert.are.equals(2, #requested("search"))
+			assert.is_true(#result.listings > 0)
+		end)
+
+		it("leaves the Trader's results, fetch count and the build as they were", function()
+			loadGrimPillars()
+			logIn()
+			local tradeQuery = build.itemsTab.tradeQuery
+			local fetchCount = tradeQuery.tradeQueryRequests.maxFetchPerSearch
+			ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" }, pages = 3 })
+			assert.are.equals(fetchCount, tradeQuery.tradeQueryRequests.maxFetchPerSearch)
+			assert.are.same({ }, tradeQuery.resultTbl)
+			assert.are.same({ }, tradeQuery.sortedResultTbl)
+			assert.is_false(build.modFlag)
+		end)
+
+		-- The regal orb listings, which all have a Currency Exchange rate.
+		local function regalListings()
+			local ids = { }
+			for _, entry in ipairs(LISTINGS) do
+				if entry.listing.price.currency == "regal" then
+					table.insert(ids, entry.id)
+				end
+			end
+			return ids
+		end
+
+		it("sorts by stat value per price, and in the trade site's order, as the Trader's Sort By does", function()
+			loadGrimPillars()
+			logIn()
+			search.ids = regalListings()
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" }, sortBy = "stat_value_per_price" })
+			assert.are.equals("stat_value_per_price", result.sortBy)
+			assert.is_nil(result.notes)
+			result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" }, sortBy = "weighted_sum" })
+			assert.are.equals("weighted_sum", result.sortBy)
+			-- the order the trade site gave, less the listings Path of Building cannot read
+			local position = { }
+			for index, id in ipairs(search.ids) do
+				position[LISTING_BY_ID[id].listing.account.name] = index
+			end
+			for rank = 2, #result.listings do
+				assert.is_true(position[result.listings[rank].seller] > position[result.listings[rank - 1].seller])
+			end
+		end)
+
+		it("says how long ago each listing was listed", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" } })
+			for _, listing in ipairs(result.listings) do
+				assert.is_truthy(listing.age:find("^%d+ days$") or listing.age:find("^%d+ hours$") or listing.age == "under an hour")
+			end
+		end)
+
+		it("pages through the last search's listings without asking the trade site again", function()
+			loadGrimPillars()
+			logIn()
+			local args = { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" }, limit = 5 }
+			local first = ok("trade_search", args)
+			assert.are.equals(5, #first.listings)
+			assert.are.equals(5, first.next_offset)
+			local requests = #downloads
+			args.offset = first.next_offset
+			local second = ok("trade_search", args)
+			assert.are.equals(requests, #downloads)
+			assert.are.equals(6, second.listings[1].rank)
+			assert.are.equals(first.found, second.found)
+			-- another search runs anew
+			ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Gold Ring" }, offset = 5 })
+			assert.is_true(#downloads > requests)
+		end)
+
+		it("refuses links it cannot read, before asking the trade site anything", function()
+			loadGrimPillars()
+			logIn()
+			local message = fails("trade_search", { slot = "Ring 1", link = "https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/Ab3dE9fG" })
+			assert.is_truthy(message:find("'query'", 1, true))
+			message = fails("trade_search", { slot = "Ring 1", link = "https://www.pathofexile.com/trade2/search/xbox/Standard/Ab3dE9fG" })
+			assert.is_truthy(message:find("realm", 1, true))
+			message = fails("trade_search", { slot = "Ring 1", link = "https://www.pathofexile.com/trade/search/Standard/Ab3dE9fG" })
+			assert.is_truthy(message:find("trade2/search/poe2", 1, true))
+			message = fails("trade_search", { slot = "Ring 1", link = "https://www.pathofexile.com/trade2/search/poe2/Standard/x", query = { type = "Gold Ring" } })
+			assert.is_truthy(message:find("not both", 1, true))
+			assert.are.equals(0, #downloads)
+		end)
+
+		it("offers the anoint behaviour only for the amulet, as the dialog does", function()
+			loadGrimPillars()
+			logIn()
+			local message = fails("trade_search", { slot = "Ring 1", league = "Forbidden Rites", anointBehaviour = "Remove" })
+			assert.is_truthy(message:find("amulet", 1, true))
+		end)
+
+		it("stops when the build changes during the search", function()
+			loadGrimPillars()
+			logIn()
+			local message = fails("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" } }, function(frames)
+				if frames == 0 then
+					build.buildFlag = true
+				end
+			end)
+			assert.is_truthy(message:find("run it again", 1, true))
 		end)
 	end)
 end)
