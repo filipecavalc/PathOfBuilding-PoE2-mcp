@@ -35,7 +35,8 @@ local RATE_LIMIT_HEADERS = "X-Rate-Limit-Policy: trade-search-request-limit\nX-R
 -- The pages asked for, and the answers the stand-in site gives: site[url] = { status, header, body, error }, or
 -- routes[pattern] = function(url, params, captures...) returning one.
 local downloads, site, routes
--- What the stand-in trade site's searches answer: the listing ids and the total, or a whole answer (search.answer)
+-- What the stand-in trade site's searches answer: the listing ids and the total, those of each search in turn
+-- (search.sequence), or a whole answer (search.answer)
 local search
 local realDownloadPage, realDeflate, realInflate
 
@@ -108,7 +109,8 @@ describe("MCP trade tools", function()
 				if search.answer then
 					return search.answer
 				end
-				return { header = RATE_LIMIT_HEADERS, body = dkjson.encode({ id = "QID", total = search.total, result = search.ids, inexact = true }) }
+				local step = search.sequence and table.remove(search.sequence, 1) or search
+				return { header = RATE_LIMIT_HEADERS, body = dkjson.encode({ id = "QID", total = step.total, result = step.ids, inexact = true }) }
 			end,
 			["^https://www%.pathofexile%.com/api/trade2/fetch/([^?]+)%?query=(.+)$"] = function(url, params, ids)
 				local result = { }
@@ -618,6 +620,382 @@ describe("MCP trade tools", function()
 				end
 			end)
 			assert.is_truthy(message:find("run it again", 1, true))
+		end)
+	end)
+
+	describe("trade_price", function()
+		local McpPricing = LoadModule("Modules/McpPricing")
+		local realApi
+
+		-- A rare ring as the game copies it (Ctrl+C), from one of the real listings.
+		local RARE_RING = [[
+Item Class: Rings
+Rarity: Rare
+Spirit Knot
+Ruby Ring
+--------
+Requires: Level 44
+--------
+Item Level: 55
+--------
++23% to Fire Resistance (implicit)
+--------
+7% increased Fire Damage
++67 to maximum Life
++101 to maximum Mana
++29% to Fire Resistance
++9% to Cold Resistance
+51% increased Mana Regeneration Rate
+]]
+		local UNIQUE_AMULET = [[
+Item Class: Amulets
+Rarity: Unique
+Astramentis
+Stellar Amulet
+--------
+Requires: Level 64
+--------
+Item Level: 79
+--------
++6 to all Attributes (implicit)
+--------
++92 to all Attributes
+-4 Physical Damage taken from Attack Hits
+]]
+		local NORMAL_RING = [[
+Item Class: Rings
+Rarity: Normal
+Prismatic Ring
+--------
+Requires: Level 35
+--------
+Item Level: 82
+]]
+		local EXALTED_ORB = [[
+Item Class: Stackable Currency
+Rarity: Currency
+Exalted Orb
+--------
+Stack Size: 3/5000
+--------
+Augments a Rare item with a new random modifier
+]]
+
+		local function logIn()
+			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
+			main.api.authToken, main.api.refreshToken, main.api.tokenExpiry = "test-token", "test-refresh", os.time() + 3600
+		end
+
+		after_each(function()
+			if realApi then
+				main.api.authToken, main.api.refreshToken, main.api.tokenExpiry = realApi.authToken, realApi.refreshToken, realApi.tokenExpiry
+				realApi = nil
+			end
+		end)
+
+		local function searchBodies()
+			local bodies = { }
+			for _, download in ipairs(downloads) do
+				if download.url:find("/api/trade2/search/", 1, true) then
+					table.insert(bodies, (dkjson.decode(download.params.body)))
+				end
+			end
+			return bodies
+		end
+
+		local function filterFor(filters, key)
+			for _, filter in ipairs(filters) do
+				if filter.key == key then
+					return filter
+				end
+			end
+		end
+
+		it("reads a pasted item and shows what drives its price, without the trade site", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = RARE_RING, dryRun = true })
+			assert.are.equals("Spirit Knot", result.item.name)
+			assert.are.equals("Ruby Ring", result.item.base)
+			-- maximum life first, at 80% of the item's
+			assert.are.same({ key = "explicit.stat_3299347043", text = "# to maximum Life", line = "+67 to maximum Life", value = 67, min = 53, searched = true }, result.filters[1])
+			local fireRes = filterFor(result.filters, "explicit.stat_3372524247")
+			assert.are.equals(23, fireRes.min)
+			assert.is_truthy(filterFor(result.filters, "implicit.stat_3372524247"))
+			local query = result.query
+			assert.are.equals("accessory.ring", query.filters.type_filters.filters.category.option)
+			assert.are.equals("nonunique", query.filters.type_filters.filters.rarity.option)
+			assert.are.equals("false", query.filters.misc_filters.filters.corrupted.option)
+			assert.are.equals("3days", query.filters.trade_filters.filters.indexed.option)
+			assert.are.equals("securable", query.status.option)
+			assert.are.equals(math.min(#result.filters, McpPricing.MAX_FILTERS), #query.stats[1].filters)
+			assert.are.equals(0, #downloads)
+		end)
+
+		it("finds a unique by name and searches its rolls", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = UNIQUE_AMULET, dryRun = true })
+			assert.are.equals("Astramentis", result.query.name)
+			assert.are.equals("Stellar Amulet", result.query.type)
+			assert.are.equals(1, #result.filters)
+			assert.are.equals(82, result.filters[1].min)
+			assert.is_truthy(result.filters[1].text:find("all Attributes", 1, true))
+		end)
+
+		it("prices a base to craft on by its base and item level", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = NORMAL_RING, dryRun = true })
+			assert.are.equals("Prismatic Ring", result.query.type)
+			assert.are.same({ min = 82 }, result.query.filters.type_filters.filters.ilvl)
+		end)
+
+		it("leaves bulk items to the Currency Exchange", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_price", { item = EXALTED_ORB })
+			assert.are.equals("bulk", result.verdict)
+			assert.are.equals("Stackable Currency", result.itemClass)
+			assert.are.equals(0, #downloads)
+		end)
+
+		it("refuses text it cannot read", function()
+			loadGrimPillars()
+			local message = fails("trade_price", { item = "hello" })
+			assert.is_truthy(message:find("Ctrl+Alt+C", 1, true))
+		end)
+
+		it("prices the item from the cheapest recent comparable listings, every currency converted", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
+			local bodies = searchBodies()
+			assert.are.equals(1, #bodies)
+			assert.are.same({ price = "asc" }, bodies[1].sort)
+			assert.are.equals("3days", bodies[1].query.filters.trade_filters.filters.indexed.option)
+			assert.are.equals("Forbidden Rites", result.league)
+			-- the Currency Exchange rates of Forbidden Rites, for transmutation and augmentation orbs too
+			local rates = McpPricing.ExchangeRates(dkjson.decode(TRADE_STATIC), dkjson.decode(CURRENCY_EXCHANGE), "Forbidden Rites")
+			assert.is_number(rates.byId.transmute)
+			assert.is_number(rates.byId.aug)
+			local prices = { }
+			for _, entry in ipairs(LISTINGS) do
+				table.insert(prices, entry.listing.price.amount * rates.byId[entry.listing.price.currency])
+			end
+			local summary = McpPricing.Summary(prices)
+			assert.are.equals(math.floor(summary.fair * 100 + 0.5) / 100, result.price.fair.exalted)
+			assert.are.equals(math.floor(summary.quickSale * 100 + 0.5) / 100, result.price.quickSale.exalted)
+			assert.is_true(result.price.ceiling.exalted >= result.price.fair.exalted)
+			assert.are.equals("cheap", result.verdict)
+			assert.is_true(result.divineInExalted > 100)
+			assert.are.equals(8, #result.listings)
+			assert.is_string(result.listings[1].item)
+			assert.is_string(result.listings[1].age)
+			assert.are.equals("https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/QID", result.link)
+			assert.are.equals(1, #result.searches)
+		end)
+
+		it("loosens the search when it finds few listings, leaving out the least important filter", function()
+			loadGrimPillars()
+			logIn()
+			search.ids = { LISTING_IDS[1], LISTING_IDS[2] }
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
+			assert.are.equals(3, #result.searches)
+			assert.are.equals(#result.searches[1].filters - 1, #result.searches[2].filters)
+			assert.are.equals(#result.searches[2].filters - 1, #result.searches[3].filters)
+			assert.is_truthy(result.notes[1]:find("Loosened", 1, true))
+			assert.are.equals("low", result.confidence)
+			local bodies = searchBodies()
+			assert.are.equals(#bodies[1].query.stats[1].filters - 1, #bodies[2].query.stats[1].filters)
+		end)
+
+		it("tightens the search when it matches many items", function()
+			loadGrimPillars()
+			logIn()
+			search.total = 5000
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
+			assert.are.equals(2, #result.searches)
+			assert.are.equals(McpPricing.TIGHT, result.searches[2].share)
+			assert.are.equals(63, filterFor(result.filters, "explicit.stat_3299347043").min)
+			assert.is_truthy(result.notes[1]:find("Tightened", 1, true))
+		end)
+
+		it("keeps the search before a tightened one that finds too few", function()
+			loadGrimPillars()
+			logIn()
+			search.sequence = { { ids = LISTING_IDS, total = 5000 }, { ids = { LISTING_IDS[1] }, total = 1 } }
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
+			assert.are.equals(2, #result.searches)
+			assert.are.equals(53, filterFor(result.filters, "explicit.stat_3299347043").min)
+			assert.is_truthy(result.notes[2]:find("before it", 1, true))
+		end)
+
+		it("leaves out the filters asked, and refuses one the item does not have", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = RARE_RING, dryRun = true, drop = { "explicit.stat_3299347043" } })
+			assert.is_nil(filterFor(result.filters, "explicit.stat_3299347043"))
+			local message = fails("trade_price", { item = RARE_RING, dryRun = true, drop = { "nothing" } })
+			assert.is_truthy(message:find("explicit.stat_3299347043", 1, true))
+		end)
+
+		it("runs a ready query once", function()
+			loadGrimPillars()
+			logIn()
+			search.ids = { LISTING_IDS[1], LISTING_IDS[2] }
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites", query = { type = "Ruby Ring" } })
+			assert.are.equals(1, #result.searches)
+			assert.are.same({ type = "Ruby Ring" }, searchBodies()[1].query)
+			assert.is_nil(result.filters)
+		end)
+
+		it("needs the Path of Exile login, but no build", function()
+			loadGrimPillars()
+			realApi = { authToken = main.api.authToken, refreshToken = main.api.refreshToken, tokenExpiry = main.api.tokenExpiry }
+			main.api.authToken = nil
+			local message = fails("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
+			assert.is_truthy(message:find("Authorize with Path of Exile", 1, true))
+			assert.are.equals(0, #downloads)
+			assert.is_false(registry.tools.find("trade_price").needsBuild)
+		end)
+
+		local MAGIC_RING = [[
+Item Class: Rings
+Rarity: Magic
+Hale Sapphire Ring of the Lynx
+--------
+Requires: Level 30
+--------
+Item Level: 45
+--------
++20% to Cold Resistance (implicit)
+--------
++35 to maximum Life
++15 to Dexterity
+]]
+		local ES_HELMET = [[
+Item Class: Helmets
+Rarity: Rare
+Onslaught Glance
+Ancestral Tiara
+--------
+Energy Shield: 349 (augmented)
+--------
+Requires: Level 80
+--------
+Item Level: 81
+--------
++61 to maximum Energy Shield
+71% increased Energy Shield
++37 to maximum Life
++23% to Lightning Resistance
+]]
+		local BOW = [[
+Item Class: Bows
+Rarity: Rare
+Death Song
+Recurve Bow
+--------
+Requires: Level 30
+--------
+Item Level: 50
+--------
+Adds 10 to 20 Physical Damage
+50% increased Physical Damage
++25% to Cold Resistance
+]]
+		local STAFF = [[
+Item Class: Staves
+Rarity: Rare
+Grim Branch
+Ashen Staff
+--------
+Requires: Level 10
+--------
+Item Level: 20
+--------
+Grants Skill: Level 5 Firebolt (implicit)
+--------
++1 to Level of all Fire Spell Skills
+]]
+
+		it("prices a magic item by its stats", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = MAGIC_RING, dryRun = true })
+			assert.are.equals("MAGIC", result.item.rarity)
+			assert.are.equals("explicit.stat_3299347043", result.filters[1].key)
+			assert.are.equals(28, result.filters[1].min)
+			assert.are.equals("accessory.ring", result.query.filters.type_filters.filters.category.option)
+			assert.is_nil(result.query.type)
+		end)
+
+		it("searches armour by its defences, not the lines that make them", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = ES_HELMET, dryRun = true })
+			local es = filterFor(result.filters, "es")
+			assert.is_truthy(es)
+			-- Path of Building's own energy shield for the item, flat and increased lines included
+			assert.is_true(es.value > 150)
+			for _, filter in ipairs(result.filters) do
+				assert.is_falsy(filter.text:find("(Local)", 1, true), filter.text)
+			end
+			-- life, then resistances, then the defences
+			assert.are.equals("explicit.stat_3299347043", result.filters[1].key)
+			assert.is_truthy(result.filters[2].text:find("Resistance", 1, true))
+			assert.are.equals("es", result.filters[3].key)
+			assert.are.equals("armour.helmet", result.query.filters.type_filters.filters.category.option)
+		end)
+
+		it("searches a weapon by its damage, and finds the category of caster weapons", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = BOW, dryRun = true })
+			assert.is_truthy(filterFor(result.filters, "pdps"))
+			assert.are.equals("weapon.bow", result.query.filters.type_filters.filters.category.option)
+			result = ok("trade_price", { item = STAFF, dryRun = true })
+			assert.are.equals("weapon.staff", result.query.filters.type_filters.filters.category.option)
+		end)
+
+		it("prices a unique, by name alone when its rolls find too few", function()
+			loadGrimPillars()
+			logIn()
+			search.sequence = { { ids = { LISTING_IDS[1] }, total = 1 }, { ids = LISTING_IDS, total = 150 } }
+			local result = ok("trade_price", { item = UNIQUE_AMULET, league = "Forbidden Rites" })
+			assert.are.equals(2, #result.searches)
+			assert.are.equals(1, #result.searches[1].filters)
+			assert.are.equals(0, #result.searches[2].filters)
+			local bodies = searchBodies()
+			assert.are.equals("Astramentis", bodies[2].query.name)
+			assert.are.equals(0, #bodies[2].query.stats[1].filters)
+			assert.is_truthy(result.notes[1]:find("name alone", 1, true))
+		end)
+
+		it("says so when nothing recent compares", function()
+			loadGrimPillars()
+			logIn()
+			search.ids, search.total = { }, 0
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites", maxSearches = 1 })
+			assert.are.equals("not found", result.verdict)
+			assert.is_nil(result.price)
+			assert.are.equals("low", result.confidence)
+		end)
+
+		it("gives the listings cheapest first, by the Currency Exchange rates", function()
+			loadGrimPillars()
+			logIn()
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites", listings = 20 })
+			assert.are.equals(20, #result.listings)
+			for rank = 2, #result.listings do
+				assert.is_true(result.listings[rank].exalted >= result.listings[rank - 1].exalted)
+			end
+		end)
+
+		it("prices with no build open", function()
+			logIn()
+			main:SetMode("LIST")
+			runCallback("OnFrame")
+			finally(function()
+				loadGrimPillars()
+			end)
+			assert.are_not.equals("BUILD", main.mode)
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
+			assert.are.equals("cheap", result.verdict)
 		end)
 	end)
 end)

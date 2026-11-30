@@ -7,6 +7,7 @@ local T = ...
 
 local dkjson = require "dkjson"
 local tradeHelpers = LoadModule("Classes/TradeHelpers")
+local McpPricing = LoadModule("Modules/McpPricing")
 
 local t_insert = table.insert
 local t_concat = table.concat
@@ -51,20 +52,6 @@ end
 -- A trade stat's text as a client may write it: also with the "+" the game shows before a number.
 local function plainStat(text)
 	return (plain(text):gsub("%+#", "#"))
-end
-
--- The trade site's stat texts by id, from the data Path of Building ships.
-local statTexts
-local function statText(id)
-	if not statTexts then
-		statTexts = { }
-		for _, category in ipairs(tradeHelpers.getTradeStats() or { }) do
-			for _, entry in ipairs(category.entries) do
-				statTexts[entry.id] = entry.text
-			end
-		end
-	end
-	return statTexts[id]
 end
 
 -- The stats the Trader can weight by (its "Adjust search weights" list).
@@ -506,7 +493,7 @@ local function queryResult(build, search)
 	local weightGroup = query.stats[1]
 	local weightedStats = { }
 	for _, filter in ipairs(weightGroup.filters) do
-		t_insert(weightedStats, { id = filter.id, text = statText(filter.id), weight = filter.value.weight })
+		t_insert(weightedStats, { id = filter.id, text = McpPricing.StatText(filter.id), weight = filter.value.weight })
 	end
 	local statWeightsUsed = { }
 	for _, entry in ipairs(search.weights) do
@@ -529,7 +516,7 @@ local function queryResult(build, search)
 		local listed = { }
 		for i = #weightGroup.filters + 1, math.min(#search.modWeights, #weightGroup.filters + LEFT_OUT_LISTED) do
 			local entry = search.modWeights[i]
-			t_insert(listed, { id = entry.tradeModId, text = statText(entry.tradeModId), weight = entry.weight })
+			t_insert(listed, { id = entry.tradeModId, text = McpPricing.StatText(entry.tradeModId), weight = entry.weight })
 		end
 		result.leftOut = { count = leftOut, stats = T.Array(listed) }
 	end
@@ -540,9 +527,9 @@ local function queryResult(build, search)
 	return result
 end
 
--- The resolve of the weighted search or trade search being worked out, if any: one at a time.
+-- The resolve of the trade tool call being worked out (weighted search, trade search or pricing), if any: one at a time.
 local runningSearch
-local SEARCH_RUNNING = "Another weighted search or trade search is still being worked out; wait for it, then try again."
+local SEARCH_RUNNING = "Another trade tool (weighted search, trade search or pricing) is still working; wait for it, then try again."
 
 T.Tool {
 	name = "trade_query",
@@ -612,6 +599,77 @@ local LOGIN_NEEDED = "Path of Building is not logged in to Path of Exile, which 
 local LOGIN_RENEWAL = "Path of Building's Path of Exile login could not be renewed. Ask the user to log in again with "
 	.. "'Authorize with Path of Exile' (Import/Export tab), or the login button of the Items tab's Trader, then try again."
 
+-- Path of Building's Path of Exile login, made from the saved one as the Import tab and the Trader make it when they open
+-- (with no build open, neither has).
+local function loginApi()
+	if not main.api then
+		main.api = new("PoEAPI"):PoEAPI(main.lastToken, main.lastRefreshToken, main.tokenExpiry)
+	end
+	return main.api
+end
+
+-- Keep a login PoEAPI:ValidateAuth renewed: the next start needs the new one. With a build open, the Import tab's
+-- SaveApiSettings does it; with none, what it does is done here.
+local function saveRenewedLogin(build)
+	if build then
+		return build.importTab:SaveApiSettings()
+	end
+	main.lastToken, main.lastRefreshToken, main.tokenExpiry = main.api.authToken, main.api.refreshToken, main.api.tokenExpiry
+	main:SaveSettings()
+end
+
+-- The login renewed as the Trader and the Import tab renew it (PoEAPI:ValidateAuth). Returns ready(), false while
+-- it is being renewed and true once it is; it fails when the login is gone or cannot be renewed.
+local function loginWatch(build)
+	local answer
+	local asked = os.time()
+	main.api:ValidateAuth(function(valid, updateSettings)
+		answer = { valid = valid, update = updateSettings }
+	end)
+	return function()
+		if not answer then
+			if os.time() - asked > LOGIN_WAIT then
+				T.Fail(LOGIN_RENEWAL)
+			end
+			return false
+		elseif not answer.valid then
+			T.Fail(LOGIN_RENEWAL)
+		elseif answer.update then
+			answer.update = false
+			saveRenewedLogin(build)
+		end
+		return true
+	end
+end
+
+-- Watches the trade site's rate limit for TradeQueryRequests:ProcessQueue: once a search starts (start()), a wait that
+-- would end more than RATE_LIMIT_WAIT seconds later sets failure, saying when to try again.
+local function rateLimitWatch()
+	local watch = { }
+	function watch.start()
+		watch.started = os.time()
+	end
+	function watch.onRateLimit(seconds)
+		if os.time() + seconds > watch.started + RATE_LIMIT_WAIT then
+			watch.failure = s_format("The trade site asks Path of Building to wait %d more seconds (its rate limit); try again in %d seconds.", seconds, seconds)
+		end
+	end
+	return watch
+end
+
+-- What to tell the client when the trade site refuses a request; check says what to look at.
+local function tradeSiteFailure(errMsg, check)
+	if errMsg:find("Authorization") or errMsg:find("Response code: 40[13]") then
+		return LOGIN_RENEWAL
+	end
+	return s_format("The trade site answered: %s. %s", StripEscapes(errMsg), check)
+end
+
+-- The query a client gave: the object the trade site sends as 'query', or the whole request with 'query' inside.
+local function readyQuery(args)
+	return args.query.query or args.query
+end
+
 -- A part of a link's path in plain text ("Forbidden%20Rites" -> "Forbidden Rites").
 local function decodeLinkPart(text)
 	return (text:gsub("%+", " "):gsub("%%(%x%x)", function(hex)
@@ -667,12 +725,12 @@ local function ageText(indexed)
 	return s_format("%d days", hours / 24)
 end
 
--- The trade site's request queue for one call: its own queue and fetch count, the Trader's rate limiter (so both stay
--- under the site's limits together). It also keeps what Path of Building's listing reader leaves out: when each listing
+-- The trade site's request queue for one call: its own queue and fetch count, and the Trader's rate limiter (so both
+-- stay under the site's limits together). It also keeps what Path of Building's listing reader leaves out: when each listing
 -- was listed.
-local function searchRequests(tradeQuery, pages)
-	local requests = new("TradeQueryRequests"):TradeQueryRequests(tradeQuery.tradeQueryRequests.rateLimiter)
-	requests.maxFetchPerSearch = 10 * pages
+local function searchRequests(rateLimiter, fetchCount)
+	local requests = new("TradeQueryRequests"):TradeQueryRequests(rateLimiter)
+	requests.maxFetchPerSearch = fetchCount
 	requests.listed = { }
 	local fetchBlock = requests.FetchResultBlock
 	function requests:FetchResultBlock(url, callback)
@@ -932,35 +990,23 @@ local function searchListings(build, args, resolve)
 		end)
 	end
 
-	-- The login, renewed as the Trader and the Import tab renew it
-	local auth
-	local authAsked = os.time()
-	main.api:ValidateAuth(function(valid, updateSettings)
-		auth = { valid = valid, update = updateSettings }
-	end)
-
+	local loggedIn = loginWatch(build)
 	local spec, revision = build.spec, build.outputRevision
-	local requests = searchRequests(tradeQuery, pages)
-	local started, standIn, ratesBefore, fetched, failure
+	local requests = searchRequests(tradeQuery.tradeQueryRequests.rateLimiter, 10 * pages)
+	local rateLimit = rateLimitWatch()
+	local standIn, ratesBefore, fetched, failure
 	local measured = 0
-	local function onRateLimit(seconds)
-		if os.time() + seconds > started + RATE_LIMIT_WAIT then
-			failure = s_format("The trade site asks Path of Building to wait %d more seconds (its rate limit); try again in %d seconds.", seconds, seconds)
-		end
-	end
 	local function onListings(items, errMsg)
 		if errMsg == "No Matching Results Found" then
 			fetched = { }
-		elseif errMsg and (errMsg:find("Authorization") or errMsg:find("Response code: 40[13]")) then
-			failure = LOGIN_RENEWAL
 		elseif errMsg then
-			failure = s_format("The trade site answered: %s. Check the search (for a ready query or a link, its filters), then try again.", StripEscapes(errMsg))
+			failure = tradeSiteFailure(errMsg, "Check the search (for a ready query or a link, its filters), then try again.")
 		else
 			fetched = items
 		end
 	end
 	local function startSearch()
-		started = os.time()
+		rateLimit.start()
 		standIn = traderStandIn(tradeQuery, itemsTab, search, generator(itemsTab))
 		ratesBefore = tradeQuery.pbCurrencyConversion[REALM]
 		standIn:PullCXData()
@@ -970,29 +1016,20 @@ local function searchListings(build, args, resolve)
 		elseif search.kind == "link" then
 			requests:SearchWithURL(search.link, onListings)
 		else
-			local query = args.query.query or args.query
+			local query = readyQuery(args)
 			requests:SearchWithQuery(REALM, search.league, dkjson.encode({ query = query, sort = args.query.sort or { price = "asc" } }), onListings, params)
 		end
 	end
 
 	return function()
-		if failure then
-			T.Fail(failure)
+		if failure or rateLimit.failure then
+			T.Fail(failure or rateLimit.failure)
 		end
 		if generating then
 			return generating()
 		end
-		if not auth then
-			if os.time() - authAsked > LOGIN_WAIT then
-				T.Fail(LOGIN_RENEWAL)
-			end
+		if not loggedIn() then
 			return
-		elseif not auth.valid then
-			T.Fail(LOGIN_RENEWAL)
-		elseif auth.update then
-			-- a renewed login is saved as the Import tab saves it, or the next start would use the old one
-			auth.update = false
-			build.importTab:SaveApiSettings()
 		end
 		if search.leagueErr then
 			T.Fail(search.leagueErr)
@@ -1007,7 +1044,7 @@ local function searchListings(build, args, resolve)
 			startSearch()
 		end
 		if not fetched then
-			requests:ProcessQueue(onRateLimit)
+			requests:ProcessQueue(rateLimit.onRateLimit)
 			return
 		end
 		-- Measure the listings on the build, a few each frame
@@ -1070,7 +1107,7 @@ T.Tool {
 			and build.spec == lastSearch.spec and build.outputRevision == lastSearch.revision then
 			return pagedResult(copyTable(lastSearch.result, true), lastSearch.listings, args)
 		end
-		if not (main.api and main.api.authToken) then
+		if not loginApi().authToken then
 			T.Fail(LOGIN_NEEDED)
 		end
 		if runningSearch and not T.Answered(runningSearch) then
@@ -1079,6 +1116,369 @@ T.Tool {
 		return T.Defer(function(resolve)
 			runningSearch = resolve
 			return searchListings(build, args, resolve)
+		end, 300)
+	end,
+}
+
+-- trade_price: an item pasted from the game priced on the trade site (McpPricing works out the searches and the price).
+
+-- The open build, if any: trade_price needs none.
+local function openBuild()
+	local build = main.modes["BUILD"]
+	return main.mode == "BUILD" and build and build.itemsTab and build.itemsTab.tradeQuery and build or nil
+end
+
+-- The rate limiter for the trade site: the open build's Trader's, so both stay under the site's limits together; with
+-- no build open there is no Trader, and this one is kept for later calls.
+local ownRateLimiter
+local function rateLimiter()
+	local build = openBuild()
+	if build then
+		return build.itemsTab.tradeQuery.tradeQueryRequests.rateLimiter
+	end
+	ownRateLimiter = ownRateLimiter or new("TradeQueryRateLimiter"):TradeQueryRateLimiter()
+	return ownRateLimiter
+end
+
+-- The Currency Exchange rates of a league in exalted orbs (McpPricing.ExchangeRates), downloaded at most once an hour
+-- from where TradeQuery:PullCXData downloads them. PullCXData is not used: it keeps only the currencies that trade with
+-- Chaos or Divine Orbs, which leaves out Transmutation and Augmentation Orbs, common prices of cheap items. As with
+-- PullCXData, these two downloads are not trade searches and go outside the rate limiter.
+-- callback(rates) or callback(nil, why).
+local exchangeCache = { }
+local function exchangeRates(league, callback)
+	local now = os.time()
+	local cached = exchangeCache[league]
+	if cached and now - cached.time < RATES_SECONDS then
+		return callback(cached.rates)
+	end
+	launch:DownloadPage(HOST .. "api/trade2/data/static", function(response, errMsg)
+		local static = not errMsg and dkjson.decode(response.body or "")
+		if type(static) ~= "table" then
+			return callback(nil, "the trade site's currency names could not be read (" .. tostring(errMsg or "unreadable answer") .. ")")
+		end
+		local hour = 60 * 60
+		local url = "https://web.poecdn.com/api/currency-exchange/" .. REALM .. "/" .. ((math.floor(now / hour) - 1) * hour)
+		launch:DownloadPage(url, function(response, errMsg)
+			local exchange = not errMsg and dkjson.decode(response.body or "")
+			local rates = type(exchange) == "table" and McpPricing.ExchangeRates(static, exchange, league)
+			if not rates then
+				return callback(nil, "the Currency Exchange rates could not be read (" .. tostring(errMsg or "no Divine Orb market in this league") .. ")")
+			end
+			exchangeCache[league] = { time = now, rates = rates }
+			callback(rates)
+		end)
+	end)
+end
+
+local PRICE_STATUSES = { "securable", "available", "any" }
+local DEFAULT_LISTINGS = 8
+
+-- A price in exalted orbs, and in divine orbs with the rates.
+local function inOrbs(exalted, rates)
+	return { exalted = round(exalted, 2), divine = round(exalted / rates.divine, 3) }
+end
+
+-- A filter as the result shows it, at a share of the item's value.
+local function filterEntry(driver, share)
+	return { key = driver.key, text = driver.text, line = driver.line, value = driver.value, min = McpPricing.Minimum(driver, share) }
+end
+
+local function itemSummary(item)
+	return {
+		name = item.title or item.name,
+		base = item.baseName,
+		rarity = item.rarity,
+		itemLevel = item.itemLevel,
+		corrupted = item.corrupted or nil,
+	}
+end
+
+-- The first search's query, or a failure when the trade site has no category for the item.
+local function priceQuery(item, drivers, status, share)
+	local query = McpPricing.Query(item, drivers, { status = status, share = share })
+	if not query then
+		T.Fail("The trade site has no category Path of Building knows for %s (%s); give the search as 'query'.", item.baseName, tostring(item.type))
+	end
+	return query
+end
+
+-- The price from a search's listings: the result trade_price returns.
+local function priceResult(item, unmatched, args, state, rates, requests)
+	local chosen = state.chosen
+	local converted, unconverted = { }, 0
+	for _, listing in ipairs(chosen.listings) do
+		local value = rates.byId[listing.currency]
+		if value then
+			t_insert(converted, { listing = listing, exalted = listing.amount * value })
+		else
+			unconverted = unconverted + 1
+		end
+	end
+	-- the trade site sorts by its own idea of each currency's worth; the rates decide here
+	t_sort(converted, function(a, b) return a.exalted < b.exalted end)
+	local prices, listings = { }, { }
+	for _, entry in ipairs(converted) do
+		t_insert(prices, entry.exalted)
+		if #listings < (args.listings or DEFAULT_LISTINGS) then
+			local listing = entry.listing
+			t_insert(listings, {
+				price = { amount = listing.amount, currency = listing.currency },
+				exalted = round(entry.exalted, 2),
+				divine = round(entry.exalted / rates.divine, 3),
+				age = ageText(requests.listed[listing.id]),
+				seller = listing.trader,
+				item = listing.item_string,
+			})
+		end
+	end
+	local summary = McpPricing.Summary(prices)
+	if unconverted > 0 then
+		if not prices[1] then
+			summary.verdict = "not priced"
+			summary.reasons = { }
+		end
+		t_insert(summary.reasons, s_format("%d listings were in currencies with no Currency Exchange rate and are left out.", unconverted))
+	end
+	local searched = { }
+	for _, search in ipairs(state.searches) do
+		local filters = { }
+		for _, driver in ipairs(search.drivers) do
+			t_insert(filters, driver.text)
+		end
+		t_insert(searched, { filters = T.Array(filters), share = search.share, total = search.total, listings = #search.listings })
+	end
+	local used = { }
+	for _, driver in ipairs(chosen.drivers) do
+		t_insert(used, filterEntry(driver, chosen.share))
+	end
+	return {
+		item = itemSummary(item),
+		verdict = summary.verdict,
+		league = state.league,
+		status = state.status,
+		price = summary.quickSale and {
+			quickSale = inOrbs(summary.quickSale, rates),
+			fair = inOrbs(summary.fair, rates),
+			ceiling = inOrbs(summary.ceiling, rates),
+		} or nil,
+		confidence = summary.confidence,
+		reasons = T.Array(summary.reasons),
+		notes = state.notes[1] and T.Array(state.notes) or nil,
+		filters = not args.query and T.Array(used) or nil,
+		unmatched = unmatched[1] and T.Array(unmatched) or nil,
+		searches = T.Array(searched),
+		divineInExalted = round(rates.divine, 1),
+		link = chosen.id and requests:buildUrl(HOST .. "trade2/search", REALM, state.league, chosen.id) or nil,
+		listings = T.Array(listings),
+	}
+end
+
+-- The searches for an item, run one after another; each next one is looser or tighter, as the last one's listings
+-- show. Returns the work for T.Defer.
+local function priceItem(args, item, drivers, unmatched, resolve)
+	local requests = searchRequests(rateLimiter(), McpPricing.PRICED_LISTINGS)
+	local maxSearches = args.query and 1 or (args.maxSearches or McpPricing.MAX_SEARCHES)
+	local unique = McpPricing.IsUnique(item)
+	local state = { status = args.status or "securable", searches = { }, notes = { } }
+	-- the share of the item's value each filter asks for
+	local share = McpPricing.FirstShare(item)
+	local active = { }
+	for _, driver in ipairs(drivers) do
+		if #active < McpPricing.MAX_FILTERS then
+			t_insert(active, driver)
+		end
+	end
+	local query = args.query and readyQuery(args) or priceQuery(item, active, state.status, share)
+	local loggedIn = loginWatch(openBuild())
+	local rateLimit = rateLimitWatch()
+	local rates, ratesErr, failure, current
+	findLeague(openBuild() and openBuild().itemsTab.tradeQuery or { }, args.league, function(found, err)
+		state.league, state.leagueErr = found, err
+		if found then
+			exchangeRates(found, function(value, why)
+				rates, ratesErr = value or false, why
+			end)
+		end
+	end)
+	local function search()
+		current = { query = query, share = share, drivers = copyTable(active, true), previous = current }
+		t_insert(state.searches, current)
+		rateLimit.start()
+		requests:PerformSearch(REALM, state.league, dkjson.encode({ query = query, sort = { price = "asc" } }), function(response, errMsg)
+			if errMsg == "No Matching Results Found" then
+				current.total, current.listings, current.id = 0, { }, response and response.id
+			elseif errMsg then
+				failure = tradeSiteFailure(errMsg, "Check the item text (or the query), then try again.")
+			else
+				current.total, current.id = response.total, response.id
+				requests:FetchResults(response.result, response.id, function(listings, fetchErr)
+					if fetchErr then
+						failure = tradeSiteFailure(fetchErr, "Try again.")
+					else
+						current.listings = listings
+					end
+				end)
+			end
+		end)
+	end
+	-- Changes the search for the next one when the last one calls for it; returns whether there is a next one.
+	local function adjusted()
+		if #state.searches >= maxSearches or args.query then
+			return false
+		elseif current.previous and current.share > current.previous.share then
+			-- after tightening, the price comes from this search or, with too few listings, the one before
+			return false
+		end
+		if #current.listings < McpPricing.FEW_LISTINGS and active[1] then
+			if unique then
+				-- loosen: the name alone
+				active = { }
+				t_insert(state.notes, "Loosened: searched by name alone, without the rolls.")
+			elseif #active > 1 then
+				-- loosen: leave out the least important filter
+				local dropped = table.remove(active)
+				t_insert(state.notes, s_format("Loosened: left out %s.", dropped.text))
+			else
+				return false
+			end
+		elseif current.total > McpPricing.MANY_ITEMS and share < McpPricing.TIGHT and active[1] then
+			share = McpPricing.TIGHT
+			t_insert(state.notes, s_format("Tightened: %d items matched, so every filter asks for %d%% of the item's value.", current.total, McpPricing.TIGHT * 100))
+		else
+			return false
+		end
+		query = priceQuery(item, active, state.status, share)
+		return true
+	end
+
+	return function()
+		if failure or rateLimit.failure then
+			T.Fail(failure or rateLimit.failure)
+		end
+		if not loggedIn() then
+			return
+		end
+		if state.leagueErr then
+			T.Fail(state.leagueErr)
+		elseif not state.league then
+			return
+		end
+		if not current then
+			search()
+		end
+		if not current.listings then
+			requests:ProcessQueue(rateLimit.onRateLimit)
+			return
+		end
+		if not state.chosen then
+			if adjusted() then
+				return search()
+			end
+			state.chosen = current
+			if current.previous and current.share > current.previous.share and #current.listings < McpPricing.FEW_LISTINGS then
+				state.chosen = current.previous
+				t_insert(state.notes, "The tightened search found too few listings, so the price comes from the search before it.")
+			end
+		end
+		if rates == nil then
+			return
+		elseif ratesErr then
+			T.Fail("Path of Building could not convert the prices: %s. Try again later.", ratesErr)
+		end
+		T.Settle(resolve, priceResult, item, unmatched, args, state, rates, requests)
+	end
+end
+
+T.Tool {
+	name = "trade_price",
+	title = "Price an item on the trade site",
+	description = "Prices an item pasted from Path of Exile 2 (the text Ctrl+Alt+C copies; Ctrl+C works too) for selling it: Path of "
+		.. "Building reads it, picks what drives its price (the stats buyers filter by: life, resistances, skill levels, weapon "
+		.. "damage, defences, spirit, rune sockets; a unique's name and rolls; base and item level for a base to craft on), searches "
+		.. "the trade site for comparable listings of the last 3 days, loosens or tightens the search when it finds too few or too "
+		.. "many (at most 3 searches), and sums up the cheapest: quick sale, fair and ceiling prices in exalted and divine orbs "
+		.. "(Currency Exchange rates for every currency), with a confidence and why. 'filters' lists what the search used, with "
+		.. "keys to leave out with 'drop'. Needs Path of Building to be logged in to Path of Exile, but no build. Only reads "
+		.. "listings: nothing is bought, posted or sent to sellers. Verdict 'cheap': it sells for under an exalted orb; 'not "
+		.. "found': no recent comparable listings; 'not priced': listings only in currencies with no rate; 'bulk': currency, "
+		.. "runes, gems and the like, which are traded on the Currency Exchange.",
+	readOnly = true,
+	openWorld = true,
+	needsBuild = false,
+	input = {
+		item = { type = "string", maxLength = 20000, description = "The item text as the game copies it (Ctrl+Alt+C, or Ctrl+C)." },
+		league = { type = "string", maxLength = 100, description = "Trade league (default: the open build's Trader's, else the first seasonal league on the trade site)." },
+		status = { type = "string", enum = PRICE_STATUSES, description = "Listings to compare with: securable = Instant Buyout (default), available = Instant Buyout and in person, any." },
+		maxSearches = { type = "integer", minimum = 1, maximum = McpPricing.MAX_SEARCHES, description = "Most searches to run (default 3)." },
+		drop = { type = "array", maxItems = 10, items = { type = "string", maxLength = 200 }, description = "Filters to leave out, by key (as in 'filters' of an earlier answer, or the dry run's)." },
+		query = { type = "object", description = "A ready trade site query (the object the trade site sends as 'query'); skips the automatic search and runs it once, with the price worked out from its listings." },
+		listings = { type = "integer", minimum = 0, maximum = McpPricing.PRICED_LISTINGS, description = "Cheapest listings to return (default 8)." },
+		dryRun = { type = "boolean", description = "Only read the item and return what drives its price and the first search, without contacting the trade site." },
+	},
+	required = { "item" },
+	-- Measured on real PoE2 ring listings: 8.4 KB with 20 listings (about 0.35 KB each) and the search summary; longer
+	-- items (armour, weapons) about double
+	maxBytes = 32 * 1024,
+	run = function(args)
+		local item, why, itemClass = McpPricing.ReadItem(args.item)
+		if why == "bulk" then
+			return {
+				verdict = "bulk",
+				itemClass = itemClass,
+				reasons = T.Array({ "Items of this class are traded in bulk on the Currency Exchange, not priced from trade listings." }),
+			}
+		elseif not item then
+			T.Fail("Path of Building could not read that item. Give the text the game copies with Ctrl+Alt+C (or Ctrl+C), whole.")
+		end
+		local drivers, unmatched = McpPricing.Drivers(item)
+		if args.drop then
+			local keys = { }
+			for _, key in ipairs(args.drop) do
+				keys[key] = true
+			end
+			local kept = { }
+			for _, driver in ipairs(drivers) do
+				if keys[driver.key] then
+					keys[driver.key] = nil
+				else
+					t_insert(kept, driver)
+				end
+			end
+			local unknown = next(keys)
+			if unknown then
+				local known = { }
+				for _, driver in ipairs(drivers) do
+					t_insert(known, s_format("'%s' (%s)", driver.key, driver.text))
+				end
+				T.Fail("'%s' is not one of this item's filters. They are: %s.", unknown, t_concat(known, ", "))
+			end
+			drivers = kept
+		end
+		if args.dryRun then
+			local share = McpPricing.FirstShare(item)
+			local filters = { }
+			for index, driver in ipairs(drivers) do
+				local entry = filterEntry(driver, share)
+				entry.searched = index <= McpPricing.MAX_FILTERS
+				t_insert(filters, entry)
+			end
+			return {
+				item = itemSummary(item),
+				filters = T.Array(filters),
+				unmatched = unmatched[1] and T.Array(unmatched) or nil,
+				query = args.query and readyQuery(args) or priceQuery(item, drivers, args.status, share),
+			}
+		end
+		if not loginApi().authToken then
+			T.Fail(LOGIN_NEEDED)
+		end
+		if runningSearch and not T.Answered(runningSearch) then
+			T.Fail(SEARCH_RUNNING)
+		end
+		return T.Defer(function(resolve)
+			runningSearch = resolve
+			return priceItem(args, item, drivers, unmatched, resolve)
 		end, 300)
 	end,
 }
