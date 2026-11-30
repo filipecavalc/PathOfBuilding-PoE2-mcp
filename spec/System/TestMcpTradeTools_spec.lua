@@ -668,6 +668,40 @@ Item Level: 79
 +92 to all Attributes
 -4 Physical Damage taken from Attack Hits
 ]]
+		-- A unique on a runeforged base, copied with Ctrl+Alt+C (its ranges in the text)
+		local RUNEFORGED_UNIQUE = [[
+Item Class: One Hand Maces
+Rarity: Unique
+Trenchtimbre
+Runeforged Spiked Club
+--------
+Quality: +20% (augmented)
+Physical Damage: 85-142 (augmented)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.93 (augmented)
+--------
+Requires: Level 40, 72 Str
+--------
+Sockets: S S
+--------
+Item Level: 80
+--------
+Minions gain 20% of their Physical Damage as Extra Lightning Damage (rune)
+--------
+{ Unique Modifier — Damage, Physical, Attack }
+Adds 15(13-15) to 25(22-25) Physical Damage
+{ Unique Modifier — Attack, Speed }
+29(20-30)% increased Attack Speed
+{ Unique Modifier — Minion, Gem }
++2(1-2) to Level of all Minion Skills
+{ Unique Modifier — Attack, Speed }
+Increases and Reductions to Minion Attack Speed also affect you — Unscalable Value
+--------
+Ezomyte loyalty was not given to distant leaders.
+It was earned by comrades in arms.
+--------
+Corrupted
+]]
 		local NORMAL_RING = [[
 Item Class: Rings
 Rarity: Normal
@@ -750,7 +784,7 @@ Stack Size: 1/10
 			assert.are.equals("Spirit Knot", result.item.name)
 			assert.are.equals("Ruby Ring", result.item.base)
 			-- maximum life first, at 80% of the item's
-			assert.are.same({ key = "explicit.stat_3299347043", text = "# to maximum Life", line = "+67 to maximum Life", value = 67, min = 53, searched = true }, result.filters[1])
+			assert.are.same({ key = "explicit.stat_3299347043", text = "# to maximum Life", line = "+67 to maximum Life", value = 67, min = 54, searched = true }, result.filters[1])
 			local fireRes = filterFor(result.filters, "explicit.stat_3372524247")
 			assert.are.equals(23, fireRes.min)
 			assert.is_truthy(filterFor(result.filters, "implicit.stat_3372524247"))
@@ -770,7 +804,7 @@ Stack Size: 1/10
 			assert.are.equals("Astramentis", result.query.name)
 			assert.are.equals("Stellar Amulet", result.query.type)
 			assert.are.equals(1, #result.filters)
-			assert.are.equals(82, result.filters[1].min)
+			assert.are.equals(83, result.filters[1].min)
 			assert.is_truthy(result.filters[1].text:find("all Attributes", 1, true))
 		end)
 
@@ -947,6 +981,28 @@ Stack Size: 1/10
 			assert.are.equals(1, #result.searches)
 		end)
 
+		it("leaves out half the filters when nothing at all matches", function()
+			loadGrimPillars()
+			logIn()
+			search.sequence = { { ids = { }, total = 0 }, { ids = LISTING_IDS, total = 150 } }
+			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
+			assert.are.equals(2, #result.searches)
+			assert.are.equals(math.ceil(#result.searches[1].filters / 2), #result.searches[2].filters)
+		end)
+
+		it("finds a unique's rolls on another base, and from the ranges the game copies", function()
+			loadGrimPillars()
+			local result = ok("trade_price", { item = RUNEFORGED_UNIQUE, dryRun = true })
+			assert.are.equals("Trenchtimbre", result.query.name)
+			local texts = { }
+			for _, filter in ipairs(result.filters) do
+				texts[filter.text] = filter.min
+			end
+			assert.are.equals(2, texts["+# to Level of all Minion Skills"] or texts["# to Level of all Minion Skills"])
+			assert.are.equals(26, texts["#% increased Attack Speed"] or texts["#% increased Attack Speed (Local)"])
+			assert.are.equals("true", result.query.filters.misc_filters.filters.corrupted.option)
+		end)
+
 		it("loosens the search when it finds few listings, leaving out the least important filter", function()
 			loadGrimPillars()
 			logIn()
@@ -968,7 +1024,7 @@ Stack Size: 1/10
 			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
 			assert.are.equals(2, #result.searches)
 			assert.are.equals(McpPricing.TIGHT, result.searches[2].share)
-			assert.are.equals(63, filterFor(result.filters, "explicit.stat_3299347043").min)
+			assert.are.equals(64, filterFor(result.filters, "explicit.stat_3299347043").min)
 			assert.is_truthy(result.notes[1]:find("Tightened", 1, true))
 		end)
 
@@ -978,7 +1034,7 @@ Stack Size: 1/10
 			search.sequence = { { ids = LISTING_IDS, total = 5000 }, { ids = { LISTING_IDS[1] }, total = 1 } }
 			local result = ok("trade_price", { item = RARE_RING, league = "Forbidden Rites" })
 			assert.are.equals(2, #result.searches)
-			assert.are.equals(53, filterFor(result.filters, "explicit.stat_3299347043").min)
+			assert.are.equals(54, filterFor(result.filters, "explicit.stat_3299347043").min)
 			assert.is_truthy(result.notes[2]:find("before it", 1, true))
 		end)
 
@@ -1104,6 +1160,17 @@ Grants Skill: Level 5 Firebolt (implicit)
 			assert.are.equals("weapon.bow", result.query.filters.type_filters.filters.category.option)
 			result = ok("trade_price", { item = STAFF, dryRun = true })
 			assert.are.equals("weapon.staff", result.query.filters.type_filters.filters.category.option)
+		end)
+
+		it("loosens a unique to its most important roll, then to its name", function()
+			loadGrimPillars()
+			logIn()
+			search.sequence = { { ids = { LISTING_IDS[1] }, total = 1 }, { ids = { LISTING_IDS[2] }, total = 1 }, { ids = LISTING_IDS, total = 150 } }
+			local result = ok("trade_price", { item = RUNEFORGED_UNIQUE, league = "Forbidden Rites" })
+			assert.are.equals(3, #result.searches)
+			assert.are.equals(3, #result.searches[1].filters)
+			assert.are.same({ "# to Level of all Minion Skills" }, result.searches[2].filters)
+			assert.are.equals(0, #result.searches[3].filters)
 		end)
 
 		it("prices a unique, by name alone when its rolls find too few", function()

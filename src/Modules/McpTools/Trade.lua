@@ -1342,14 +1342,21 @@ local function priceItem(args, item, drivers, unmatched, resolve)
 			return false
 		end
 		if #current.listings < McpPricing.FEW_LISTINGS and active[1] then
-			if unique then
-				-- loosen: the name alone
+			if unique and #active > 1 then
+				-- loosen: the most important roll only, then the name alone
+				active = { active[1] }
+				t_insert(state.notes, s_format("Loosened: kept only the roll %s.", active[1].text))
+			elseif unique then
 				active = { }
 				t_insert(state.notes, "Loosened: searched by name alone, without the rolls.")
 			elseif #active > 1 then
-				-- loosen: leave out the least important filter
-				local dropped = table.remove(active)
-				t_insert(state.notes, s_format("Loosened: left out %s.", dropped.text))
+				-- loosen: leave out the least important filter, or half of them when nothing at all matched
+				local keep = current.total == 0 and math.ceil(#active / 2) or #active - 1
+				local dropped = { }
+				while #active > keep do
+					t_insert(dropped, 1, table.remove(active).text)
+				end
+				t_insert(state.notes, s_format("Loosened: left out %s.", t_concat(dropped, ", ")))
 			else
 				return false
 			end
@@ -1567,7 +1574,7 @@ T.Tool {
 		elseif not item then
 			T.Fail("Path of Building could not read that item. Give the text the game copies with Ctrl+Alt+C (or Ctrl+C), whole.")
 		end
-		local drivers, unmatched = McpPricing.Drivers(item)
+		local drivers, unmatched = McpPricing.Drivers(item, args.item)
 		if args.drop then
 			local keys = { }
 			for _, key in ipairs(args.drop) do

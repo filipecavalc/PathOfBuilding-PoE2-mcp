@@ -164,14 +164,36 @@ local function coveredByEquipment(item, text)
 	return item.base.weapon and (lower:find("damage", 1, true) or lower:find("attack speed", 1, true)) or false
 end
 
--- The lines of a unique that roll (a "(min-max)" in Path of Building's unique database), as templates. (Every line there
--- has a range value, rolling or not.)
-local function rollingTemplates(item)
-	local unique = main.uniqueDB and main.uniqueDB.list[item.name]
+local ROLL_RANGE = "%(%-?[%d%.]+%-%-?[%d%.]+%)"
+
+-- A unique in Path of Building's database: by name, else by title (a unique on another base, a runeforged one for
+-- example, keeps its title).
+local function databaseUnique(item)
+	local list = main.uniqueDB and main.uniqueDB.list or { }
+	if list[item.name] then
+		return list[item.name]
+	end
+	local title = (item.title or item.name):gsub("^Foulborn%s+", "")
+	for _, unique in pairs(list) do
+		if unique.title == title then
+			return unique
+		end
+	end
+end
+
+-- The lines of a unique that roll, as templates: those with a "(min-max)" in Path of Building's unique database (every
+-- line there has a range value, rolling or not), and those the game copied with their range (Ctrl+Alt+C: "15(13-15)").
+local function rollingTemplates(item, text)
 	local templates = { }
+	local unique = databaseUnique(item)
 	for _, modLine in ipairs(unique and unique.explicitModLines or { }) do
-		if modLine.line:find("%(%-?[%d%.]+%-%-?[%d%.]+%)") then
+		if modLine.line:find(ROLL_RANGE) then
 			templates[tradeHelpers.modLineTemplate(itemLib.applyRange(modLine.line, 0.5, modLine.valueScalar))] = true
+		end
+	end
+	for line in (text or ""):gmatch("[^\r\n]+") do
+		if line:find(ROLL_RANGE) then
+			templates[tradeHelpers.modLineTemplate((line:gsub(ROLL_RANGE, "")))] = true
 		end
 	end
 	return templates
@@ -188,8 +210,8 @@ local function notRunes(lines)
 end
 
 --- What drives an item's price, most important first: { key, kind = "stat" | "equipment", text, value, ... }, and the
---- item's lines the trade site has no stat for.
-function M.Drivers(item)
+--- item's lines the trade site has no stat for. text: the item as pasted, for the ranges the game copies.
+function M.Drivers(item, text)
 	local drivers, unmatched = { }, { }
 	local function add(driver)
 		driver.order = #drivers + 1
@@ -198,7 +220,7 @@ function M.Drivers(item)
 	local sources
 	if isUnique(item) then
 		-- a unique is found by name; its rolls are what set it apart
-		local templates = rollingTemplates(item)
+		local templates = rollingTemplates(item, text)
 		local rolling = { }
 		for _, modLine in ipairs(item.explicitModLines) do
 			local line = modLine.range and itemLib.applyRange(modLine.line, modLine.range, modLine.valueScalar) or modLine.line
@@ -240,7 +262,8 @@ function M.Drivers(item)
 			t_insert(unmatched, formatted)
 		else
 			local text = M.StatText(entry.tradeIds[1]) or formatted
-			if not coveredByEquipment(item, text) then
+			-- (a unique has no defence or damage filters: its rolls are searched as they are)
+			if isUnique(item) or not coveredByEquipment(item, text) then
 				add({
 					key = entry.tradeIds[1], kind = "stat", text = text, line = formatted, value = entry.value, invert = entry.invert,
 					isOption = entry.isOption, tradeIds = entry.tradeIds, priority = statPriority(text),
@@ -265,11 +288,12 @@ function M.Minimum(driver, share)
 	if driver.exact or not driver.value then
 		return driver.value
 	end
+	-- rounded to the nearest, so a small roll keeps its value (+2 at 90% stays +2, not +1)
 	local value = driver.value * share
 	if driver.value == m_floor(driver.value) then
-		return m_floor(value)
+		return m_floor(value + 0.5)
 	end
-	return m_floor(value * 10) / 10
+	return m_floor(value * 10 + 0.5) / 10
 end
 
 -- Whether an item is priced as a base to craft on: no rarity worth a filter, or no drivers.
