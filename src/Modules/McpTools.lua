@@ -77,6 +77,7 @@ local INSTRUCTIONS = t_concat({
 	"Never discard the user's unsaved work unless they agreed.",
 	"For the Configuration tab (enemy, buffs, conditions, configuration sets, custom modifiers), read it with config_get first and give config_set the var names it lists.",
 	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
+	"For items, item sets and weapon sets, read the Items tab with items_get first; items_db_search finds uniques and rare templates, and sorting it by a stat answers after a few seconds, while the window keeps working.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
 
@@ -217,6 +218,40 @@ function Registry:Helpers()
 		return name
 	end
 
+	--- The id of the set a client names among the set ids in order (configuration, skill or item sets), by
+	--- id or title (titleOf(id)); fails saying which to give. what: "item set"; prefix as T.FindEntry's.
+	function T.FindSetId(order, titleOf, ref, what, prefix)
+		local entries = { }
+		for _, id in ipairs(order) do
+			t_insert(entries, { key = id, label = titleOf(id) })
+		end
+		return T.FindEntry(entries, ref, what, "id", prefix)
+	end
+
+	--- The title for a copy of a set: the one given, or the source's with " (Copy)", as the tabs name a
+	--- copy; fails if it is not one the set managers' name box would take.
+	function T.CopyTitle(source, name)
+		if name == nil then
+			name = source .. " (Copy)"
+			if #name > T.SET_TITLE_LIMIT then
+				T.Fail("'%s' would be over %d bytes as a copy's title; give the copy a 'name'.", name, T.SET_TITLE_LIMIT)
+			end
+		end
+		return T.CheckSetTitle(name)
+	end
+
+	--- Where a set is in the order list, and the set left active once it is deleted: the active one,
+	--- or, when it is the one deleted, the one before it (the set services' Delete).
+	function T.AfterDelete(order, id, activeId)
+		local orderIndex = isValueInArray(order, id)
+		if id ~= activeId then
+			return orderIndex, activeId
+		end
+		local rest = copyTable(order, true)
+		t_remove(rest, orderIndex)
+		return orderIndex, rest[m_max(1, orderIndex - 1)]
+	end
+
 	--- The entry a client names: by its number (a position or an id) or by its label, ignoring
 	--- case, colour codes and spaces at either end. Fails saying which to give.
 	--- entries: list of { key = number, label = string }; what: "skill group";
@@ -255,6 +290,18 @@ function Registry:Helpers()
 		T.Fail("%sNo %s is '%s'. The %ss are: %s.", prefix, what, tostring(ref), what, t_concat(names, ", "))
 	end
 	T.DIALOG_OPEN = DIALOG_OPEN
+	--- The largest result a tool returns unless it sets its own maxBytes.
+	T.DEFAULT_MAX_BYTES = M.DEFAULT_MAX_BYTES
+
+	--- Tick or untick a check box as a click does; returns whether it changed.
+	function T.Tick(control, state)
+		if (control.state and true or false) == state then
+			return false
+		end
+		control.state = state
+		control.changeFunc(state)
+		return true
+	end
 
 	--- Register a tool.
 	--- def: name, title, description, input (properties), required (list),
@@ -333,6 +380,12 @@ function Registry:Helpers()
 	--- gets a turn every frame until the call is answered (a failure in it answers the call).
 	function T.Defer(starter, timeoutSeconds)
 		return { mcpDeferred = starter, timeout = timeoutSeconds or 60 }
+	end
+
+	--- Whether a deferred call has been answered (or timed out), by the resolve its starter got.
+	function T.Answered(resolve)
+		local entry = registry.pendingByResolver[resolve]
+		return not entry or entry.done == true
 	end
 
 	--- Run fn(...) and pass its result, or its failure, to a deferred tool's resolve.
@@ -512,7 +565,7 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build", "Config", "Skills" }
+local TOOL_FILES = { "Build", "Config", "Skills", "Items" }
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()

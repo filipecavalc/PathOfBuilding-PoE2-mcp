@@ -66,6 +66,9 @@ requests, so you can see what a client did.
 | `skills_rank_supports` | The gems that would most improve a skill group, as the gem selector's Sort by DPS works them out, by any of its stats; spread over frames so the window keeps responding |
 | `config_get` | Configuration options that differ from their default, a search, or every option; whether the window shows each one for this build; configuration sets and custom modifier groups |
 | `config_set` | Change Configuration options, by var or label, or put them back to their default; wrong values are rejected one by one, with the reason. Switch, create, copy, rename and delete configuration sets. Add, edit, enable or disable, rename and delete custom modifier groups, with the lines Path of Building does not recognise |
+| `items_get` | The Items tab as it shows in the active item set: each slot's item (sockets, runes, mod lines as the tooltip shows them, flasks and charms on or off, the charms past the belt's limit), the empty slots, both weapon sets, the character's rune slots, the item sets, and the build's other items in pages; on request one item's text, its variant dropdowns, or its tooltip with what equipping it changes |
+| `items_set` | Add, equip, unequip, edit (runes, sockets, quality, variants, catalyst, or a whole new text) and delete items, turn flasks and charms on or off, choose the character's runes; switch, create, copy, rename and delete item sets; show Weapon Set I or II; every change is checked before any is made |
+| `items_db_search` | Path of Building's uniques or rare templates with the Items tab's list filters, sorted by name or by a stat as the list's Sort by works it out (spread over frames so the window keeps responding); one item's text or variant dropdowns |
 
 The Skills tools work on the active skill set, through the Skills tab's own controls (the group list, the group's and
 each gem slot's controls, the side bar's main skill lists, the set selector and the Manage dialog), so every change shows
@@ -103,11 +106,43 @@ by hand; as in the window, its undo does not bring back a deleted configuration 
   does not recognise, which are listed); a change past that is refused unless it shrinks them. Real builds were
   measured at about 150 bytes.
 
+The Items tools work on the active item set, through the Items tab's own paths (the slots' lists and check boxes, the
+editor and its Save, the item list's Delete, the set selector and the Manage dialog, the Weapon Set buttons, the character
+rune lists), so every change shows in the window and marks the build unsaved. Each change can be undone with Ctrl+Z in the
+Items tab, one at a time, as changes made by hand.
+
+- A new item's text, or a unique or rare template from the lists, goes through what pasting or a double click does: an
+  unknown base is refused, quality is normalised, and the anoint and runes of the item in the slot are copied (the result
+  says what; `copyAugments: false` keeps the item's own). Variants are chosen by the editor's dropdowns, which `items_get`
+  and `items_db_search` list.
+- Only slots the window shows and lets the item into are used: Ring 3 without the extra ring slot, a jewel socket whose
+  passive or item is not there, the other weapon set, or a slot that does not take the item is refused, naming the slots it
+  goes in. Equipping without a slot takes the first empty one that fits, outside the passive tree. Requirements the build
+  does not meet are allowed and listed, as in the window.
+- Edits go through the editor's own controls, only where the editor shows them for that item (the runes its sockets offer,
+  a catalyst only on amulets, rings and jewels with crafted or tagged mods); a whole new text replaces the item and keeps its id and slots. An edited
+  item changes in every item set that uses it, as Save does, and the result names them. The item the user has open in the
+  editor is put back afterwards, and editing that same item is refused.
+- Deleting an item is the item list's Delete: it leaves every item set and passive tree; as the window does, the sockets a
+  jewel was in are taken back in the other passive trees, not in the active one. The result says where it was used.
+- The set action runs first, then the weapon set, then the item changes, in the set left active; all are checked before
+  anything changes. Ring 3 and the character's rune slots show only as the calculation finds them, so a call that changes
+  the active set, the weapon set or the items before them leaves them to a second call. Path of Building calculates with
+  the main skill's weapon set: switching Weapon Set I and II moves the stats when the main skill is in both.
+- An item's tooltip (`items_get` `tooltip`) is Path of Building's own, with the stat differences on even when the window has
+  them off, and each comparison it makes (one full calculation per slot, at most about 0.1 s on real builds); the build is
+  left as it was. The skill an item grants has no tooltip of its own there, as without Shift.
+- `items_db_search` uses a list of its own, so the Items tab's lists keep the user's filters. Sorting by a stat calculates
+  the build with each item in every slot it fits, a few items per frame: about 2 seconds of calculation for all the
+  uniques on real builds, under one for one slot's, longer in the window. One sort runs at a time; if the build changes
+  meanwhile, it stops and says to run it again. The values it writes on the shared database items are put back.
+
 Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
 them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
-characters at a time, `config_get` lists every option 50 at a time (up to 200), and `skills_rank_supports` its candidates 25 at a time.
+characters at a time, `config_get` lists every option 50 at a time (up to 200), `skills_rank_supports` its candidates 25 at a time,
+`items_get` the build's items not equipped 10 at a time (up to 25), and `items_db_search` its results 25 at a time (up to 100).
 
 ## Running from the repository
 
