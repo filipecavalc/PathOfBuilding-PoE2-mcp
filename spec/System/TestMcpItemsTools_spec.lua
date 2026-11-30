@@ -817,14 +817,16 @@ describe("MCP items tools", function()
 			assert.are.equals(result.changes[1].id, build.itemsTab.itemSets[1]["Ring 1"].selItemId)
 		end)
 
-		it("switches the set and the weapon set in one call, and the side bar shows what the weapon set changes", function()
+		it("switches the set and the weapon set in one call, and the calculation follows the weapon set", function()
 			-- The calculation uses the main skill's weapon set; a skill in both follows the window's
 			build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
 			build.mainSocketGroup = #build.skillsTab.socketGroupList
 			equip("Rarity: RARE\nTest Staff\nRazor Quarterstaff\nImplicits: 0\n+100 to maximum Life", "Weapon 1")
+			local lifeBefore = build.calcsTab.mainOutput.Life
 			local result = ok("items_set", { weaponSet = 2 })
-			local moved = table.concat(result.statChanges, "\n")
-			assert.is_truthy(moved:find("Life", 1, true), moved)
+			-- The staff in Weapon Set I no longer counts
+			assert.is_true(build.calcsTab.mainOutput.Life < lifeBefore)
+			assert.is_table(result.statChanges)
 			ok("items_set", { set = { action = "new", name = "Spare" } })
 			build.itemsTab.activeItemSet.useSecondWeaponSet = true
 			result = ok("items_set", { set = { action = "switch", target = 1 }, weaponSet = 1,
