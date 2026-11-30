@@ -2,7 +2,7 @@
 
 This fork of Path of Building (PoE2) can run a small [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server,
 so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening and
-saving builds, the level, class and ascendancy, and the Configuration tab. Every number comes from Path of Building's own calculations, and every
+saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs. Every number comes from Path of Building's own calculations, and every
 change shows in the window as if it had been made by hand.
 
 The server is **off by default**.
@@ -69,6 +69,10 @@ requests, so you can see what a client did.
 | `items_get` | The Items tab as it shows in the active item set: each slot's item (sockets, runes, mod lines as the tooltip shows them, flasks and charms on or off, the charms past the belt's limit), the empty slots, both weapon sets, the character's rune slots, the item sets, and the build's other items in pages; on request one item's text, its variant dropdowns, or its tooltip with what equipping it changes |
 | `items_set` | Add, equip, unequip, edit (runes, sockets, quality, variants, catalyst, or a whole new text) and delete items, turn flasks and charms on or off, choose the character's runes; switch, create, copy, rename and delete item sets; show Weapon Set I or II; every change is checked before any is made |
 | `items_db_search` | Path of Building's uniques or rare templates with the Items tab's list filters, sorted by name or by a stat as the list's Sort by works it out (spread over frames so the window keeps responding); one item's text or variant dropdowns |
+| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, the passives in each weapon set, the attribute nodes by the attribute chosen, the allocated jewel sockets with their jewel, and the tree list; every allocated passive in pages on request |
+| `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
+| `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
+| `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
 
 The Skills tools work on the active skill set, through the Skills tab's own controls (the group list, the group's and
 each gem slot's controls, the side bar's main skill lists, the set selector and the Manage dialog), so every change shows
@@ -137,12 +141,43 @@ Items tab, one at a time, as changes made by hand.
   uniques on real builds, under one for one slot's, longer in the window. One sort runs at a time; if the build changes
   meanwhile, it stops and says to run it again. The values it writes on the shared database items are put back.
 
+The Tree tools work on the active passive tree, through the Tree tab's own paths (a click on a passive, the weapon set
+chosen with Alt+scroll, the attribute dialog and hotkeys, the tree selector and the Manage trees dialog, the convert
+buttons), so every change shows in the window and marks the build unsaved. Passive changes can be undone with Ctrl+Z in the
+Tree tab, one at a time, as clicks; as in the window, tree list changes have no undo.
+
+- Passives are given by id (`tree_get` and `tree_search` list them) or exact name; a name several passives share (the
+  attribute nodes, many small passives) is refused with the ids of the candidates and the notable near each.
+- Allocating takes the shortest path, as a click; another route is taken by allocating its passives in order. A passive
+  goes in the main tree unless `weaponSet` is 1 or 2. As in the window, keystones and jewel sockets go only in the main
+  tree and not through weapon set passives, and ascendancy passives always go in the main tree. Removing a passive removes
+  the ones that depend on it, and the result lists them; to move a passive to the other weapon set, remove it and
+  allocate it again in the same call.
+- An attribute node allocated directly needs its attribute, as the window's dialog asks; the attribute nodes on a path
+  get the last attribute chosen, Strength before any, and the result says which each got. Giving an attribute for an
+  allocated attribute node changes it, as the hotkeys do.
+- A passive of another ascendancy of the class switches to that ascendancy, as a click does; another class's ascendancy
+  is refused (change the class with `build_edit`).
+- The tree list action runs first, then the removals, then the allocations, on the tree it leaves active; all are checked
+  on a copy of that tree before anything changes, so one that cannot be made leaves the build as it was. At most 100
+  passives per call. New and copied trees do not become active, as in the window. Converting an older tree keeps the old
+  one, as the button above it does, unless `replaceOld`; the result lists the passives the conversion did not keep.
+- `tree_node_power` runs Path of Building's own node power calculation and Power Report on stand-ins for the tree's
+  passives, so the Tree tab's own node power and heat map are left as they are. It calculates the build once per passive,
+  a little every frame: 7 to 18 seconds of calculation for the whole tree on real builds, longer in the window, less with
+  `maxDepth`. One runs at a time; if the build changes meanwhile, it stops and says to run it again.
+- There is no tree link: Path of Building has no official PoE2 tree link, and its own export leaves out weapon sets and
+  attribute choices. Comparing trees, per-passive notes, importing tree links and the timeless jewel finder are not
+  offered.
+
 Links from the other sites Path of Building knows (poe2db, Pastebin, Rentry) are refused for now: no real PoE2 link from
 them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
 characters at a time, `config_get` lists every option 50 at a time (up to 200), `skills_rank_supports` its candidates 25 at a time,
-`items_get` the build's items not equipped 10 at a time (up to 25), and `items_db_search` its results 25 at a time (up to 100).
+`items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100),
+`tree_get` the allocated passives 100 at a time (up to 200), and `tree_search` and `tree_node_power` their passives 25 at a
+time (up to 100).
 
 ## Running from the repository
 

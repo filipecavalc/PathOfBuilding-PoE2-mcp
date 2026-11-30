@@ -1,0 +1,1306 @@
+-- Path of Building
+--
+-- Module: MCP Tools - Tree
+-- The Tree tab: the passive tree, its weapon set passives and attribute nodes, and the tree list.
+--
+local T = ...
+
+local t_insert = table.insert
+local t_sort = table.sort
+local t_concat = table.concat
+local s_format = string.format
+
+-- What the window calls a tree without a title.
+local UNTITLED = "Default"
+
+-- Allocated nodes come in pages of this many (at most NODES_MAX).
+local NODES_PAGE = 100
+local NODES_MAX = 200
+
+-- Search results come in pages of this many (at most SEARCH_MAX).
+local SEARCH_PAGE = 25
+local SEARCH_MAX = 100
+
+local function clean(text)
+	return (StripEscapes(tostring(text)):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function statLines(node)
+	local lines = { }
+	for _, line in ipairs(node.sd or { }) do
+		local text = clean(line)
+		if text ~= "" then
+			t_insert(lines, text)
+		end
+	end
+	return T.Array(lines)
+end
+
+local function specTitle(spec)
+	return spec.title or UNTITLED
+end
+
+local function isStart(node)
+	return node.type == "ClassStart" or node.type == "AscendClassStart"
+end
+
+-- The weapon set an allocated node is in (1 or 2), or nil for the main tree.
+local function weaponSetOf(node)
+	local mode = node.allocMode or 0
+	return mode ~= 0 and mode or nil
+end
+
+-- Whether a node takes an attribute of the user's choice (the "+5 to any Attribute" nodes).
+local function isAttributeNode(spec, node)
+	local base = spec.tree.nodes[node.id]
+	return base and base.isAttribute and true or false
+end
+
+local function ascendancyName(spec)
+	return spec.curAscendClassId ~= 0 and spec.curAscendClassName or nil
+end
+
+-- The tree list as the selector shows it.
+local function treeList(treeTab)
+	local list = { }
+	for index, spec in ipairs(treeTab.specList) do
+		local used = spec:CountAllocNodes()
+		t_insert(list, {
+			index = index,
+			title = specTitle(spec),
+			class = spec.curClassName,
+			ascendancy = ascendancyName(spec),
+			points = used,
+			version = spec.treeVersion,
+			active = index == treeTab.activeSpec or nil,
+		})
+	end
+	return list
+end
+
+-- The top bar's point counter (normal passives, Weapon Set 1, Weapon Set 2, ascendancy) and its tooltip.
+local function pointCounter(build)
+	local display = build.controls.pointDisplay
+	local points = { }
+	local names = { "passives", "weaponSet1", "weaponSet2", "ascendancy" }
+	local index = 1
+	for used, max in clean(display.str or ""):gmatch("(%d+)%s*/%s*(%d+)") do
+		if names[index] then
+			points[names[index]] = { used = tonumber(used), max = tonumber(max) }
+		end
+		index = index + 1
+	end
+	local req = clean(display.req or "")
+	points.requiredLevel = tonumber(req:match("Required Level: (%d+)"))
+	points.progress = build.Act
+	points.extraPoints = tonumber(req:match("Extra Skillpoints: (%d+)"))
+	return points
+end
+
+-- The warnings buildMode:EstimatePlayerProgress writes about the points spent in the tree.
+local POINT_WARNINGS = {
+	"^You have too many passive points allocated$",
+	"^You have too many ascendancy points allocated$",
+	"^You have too many secondary ascendancy points allocated$",
+	"^You have allocated %d+ too many weapon set %d passives$",
+	"^You have %d+ Weapon set %d passives available$",
+}
+
+local function pointWarnings(build)
+	local list = { }
+	for _, line in ipairs(build.controls.warnings.lines or { }) do
+		local text = clean(line)
+		for _, pattern in ipairs(POINT_WARNINGS) do
+			if text:match(pattern) then
+				t_insert(list, text)
+				break
+			end
+		end
+	end
+	return T.Array(list)
+end
+
+-- The allocated nodes, by id, without the class and ascendancy starts.
+local function allocatedIds(spec)
+	local list = { }
+	for id, node in pairs(spec.allocNodes) do
+		if not isStart(node) then
+			t_insert(list, id)
+		end
+	end
+	t_sort(list)
+	return list
+end
+
+local function describeNode(spec, node)
+	return {
+		id = node.id,
+		name = clean(node.dn),
+		type = node.type,
+		weaponSet = weaponSetOf(node),
+		ascendancy = node.ascendancyName,
+		attribute = isAttributeNode(spec, node) or nil,
+		stats = statLines(node),
+	}
+end
+
+-- The multiple choice node an allocated option was chosen on (as PassiveSpec:AllocNode finds it).
+local function choiceOf(node)
+	if not node.isMultipleChoiceOption then
+		return nil
+	end
+	for _, other in ipairs(node.linked) do
+		if other.isMultipleChoice and other.alloc then
+			return { id = other.id, name = clean(other.dn) }
+		end
+	end
+end
+
+local function jewelSocket(build, node)
+	local slot = build.itemsTab.sockets[node.id]
+	local item = slot and build.itemsTab.items[slot.selItemId]
+	return {
+		id = node.id,
+		name = clean(node.dn),
+		socket = slot and slot.label or nil,
+		jewel = item and { id = item.id, name = item.name } or nil,
+	}
+end
+
+-- Measured on 3 real builds (a level 80 Ranger, a level 93 Blood Mage and a level 94 Acolyte of Chayula with an
+-- older tree): the summary 2.1 to 3.3 KB, a page of 200 nodes at most 16 KB.
+T.Tool {
+	name = "tree_get",
+	title = "Read the passive tree",
+	description = "Returns the active passive tree of the open build, as the Tree tab shows it: its title, class, ascendancy and tree "
+		.. "version ('outdated' names the current version when it is older), the top bar's point counter (passives, Weapon Set 1, "
+		.. "Weapon Set 2 and ascendancy points, used and available, the required level and act), Path of Building's warnings about "
+		.. "points, the allocated keystones, notables and ascendancy nodes, the nodes allocated in each weapon set, the attribute "
+		.. "nodes by the attribute chosen, the ascendancy options chosen on a multiple choice node ('optionOf'), the allocated "
+		.. "jewel sockets with the Items tab's label ('Socket #n') and the jewel in them, and the tree list (index, title, class, "
+		.. "points). Nodes come with their ids for tree_set. Pass detail 'nodes' to page through every allocated node with its "
+		.. "type, weapon set and stats (then only the tree and the nodes come back). tree_search finds nodes that are not allocated.",
+	readOnly = true,
+	idempotent = true,
+	maxBytes = 24 * 1024,
+	input = {
+		detail = { type = "string", enum = { "summary", "nodes" }, description = "summary (default), or nodes: every allocated node, in pages." },
+		limit = T.PageArgs(NODES_PAGE, NODES_MAX).limit,
+		offset = T.PageArgs(NODES_PAGE, NODES_MAX).offset,
+	},
+	run = function(args)
+		local build = T.Build()
+		build:ProcessBuildFlag()
+		local spec = build.spec
+		local treeTab = build.treeTab
+		local result = {
+			tree = { index = treeTab.activeSpec, title = specTitle(spec) },
+			class = spec.curClassName,
+			ascendancy = ascendancyName(spec),
+			treeVersion = spec.treeVersion,
+		}
+		local ids = allocatedIds(spec)
+
+		if args.detail == "nodes" then
+			local nodes = { }
+			for _, id in ipairs(ids) do
+				t_insert(nodes, describeNode(spec, spec.allocNodes[id]))
+			end
+			result.nodes, result.page = T.Page(nodes, args, NODES_PAGE, NODES_MAX)
+			return result
+		end
+
+		-- The version the Convert button converts to: always the latest one while the button shows
+		result.outdated = treeTab.showConvert and latestTreeVersion or nil
+		result.points = pointCounter(build)
+		result.warnings = pointWarnings(build)
+		result.trees = treeList(treeTab)
+
+		-- What every frame does before drawing the Items tab: its tree sockets follow the allocated passives.
+		build.itemsTab:UpdateSockets()
+		local keystones, notables, ascendancyNodes, sockets = { }, { }, { }, { }
+		local weaponSets = { { }, { } }
+		local attributes = { }
+		for _, id in ipairs(ids) do
+			local node = spec.allocNodes[id]
+			local entry = { id = id, name = clean(node.dn) }
+			if node.ascendancyName then
+				t_insert(ascendancyNodes, { id = id, name = entry.name, optionOf = choiceOf(node) })
+			elseif node.type == "Keystone" then
+				t_insert(keystones, entry)
+			elseif node.type == "Notable" then
+				t_insert(notables, entry)
+			end
+			if node.type == "Socket" or node.containJewelSocket then
+				t_insert(sockets, jewelSocket(build, node))
+			end
+			if weaponSets[node.allocMode or 0] then
+				t_insert(weaponSets[node.allocMode], entry)
+			end
+			if isAttributeNode(spec, node) then
+				local name = clean(node.dn)
+				attributes[name] = attributes[name] or { }
+				t_insert(attributes[name], id)
+			end
+		end
+		result.keystones = T.Array(keystones)
+		result.notables = T.Array(notables)
+		result.ascendancyNodes = T.Array(ascendancyNodes)
+		result.weaponSet1 = T.Array(weaponSets[1])
+		result.weaponSet2 = T.Array(weaponSets[2])
+		result.attributes = attributes
+		result.jewelSockets = T.Array(sockets)
+		return result
+	end,
+}
+
+------------------------------------------------------------------------------
+-- Searching the tree
+------------------------------------------------------------------------------
+
+-- Node types a search can filter by. Ascendancy nodes are only 'ascendancy'; attribute nodes only 'attribute'.
+local NODE_CATEGORIES = { "normal", "notable", "keystone", "socket", "attribute", "ascendancy" }
+
+local function nodeCategory(spec, node)
+	if node.ascendancyName then
+		return "ascendancy"
+	elseif isAttributeNode(spec, node) then
+		return "attribute"
+	end
+	return node.type:lower()
+end
+
+-- The words of a search, as the Tree tab's search box splits them (PassiveTreeView:Draw's prepSearch):
+-- "quoted text" is one word, the rest is split on spaces.
+local function searchWords(search)
+	search = search:lower()
+	local words = { }
+	for phrase in search:gmatch('"([^"]*)"') do
+		words[#words + 1] = phrase
+		search = search:gsub('"' .. phrase:gsub("([%(%)])", "%%%1") .. '"', "")
+	end
+	for word in search:gmatch("(%S*)") do
+		if word:match("%S") ~= nil then
+			words[#words + 1] = word
+		end
+	end
+	return words
+end
+
+-- The nodes a node's unlock constraint needs that are not allocated.
+local function lockedBehind(spec, node)
+	local needed = { }
+	for _, nodeId in ipairs(node.unlockConstraint and node.unlockConstraint.nodes or { }) do
+		if not spec.nodes[nodeId].alloc then
+			t_insert(needed, spec.nodes[nodeId])
+		end
+	end
+	return needed
+end
+
+-- Whether every node a node's unlock constraint needs is allocated, as PassiveTreeView:checkUnlockConstraints
+-- finds it while the mouse is not on the node that reveals them (it then shows them all).
+local function isUnlocked(spec, node)
+	return lockedBehind(spec, node)[1] == nil
+end
+
+-- Whether the tree shows a node as a passive to pick: not a start, an image or a proxy, and not
+-- locked behind an unallocated node.
+local function isPickable(spec, node)
+	if isStart(node) or node.type == "OnlyImage" or node.isProxy or (node.group and node.group.isProxy) then
+		return false
+	end
+	return isUnlocked(spec, node)
+end
+
+-- The attributes an attribute node offers, in the window's order.
+local function attributeChoices(spec, node)
+	local choices = { }
+	for _, option in ipairs(spec.tree.nodes[node.id].options or { }) do
+		t_insert(choices, option.dn)
+	end
+	return T.Array(choices)
+end
+
+local function isAllocated(node)
+	return node.alloc and true or false
+end
+
+local function searchEntry(build, node)
+	local spec = build.spec
+	local granted = not node.alloc and build.calcsTab.mainEnv.grantedPassives[node.id]
+	local entry = {
+		id = node.id,
+		name = clean(node.dn),
+		type = node.type,
+		ascendancy = node.ascendancyName,
+		allocated = isAllocated(node),
+		-- Allocated by an item, as the window draws it; not something to spend points on
+		grantedByItem = granted and true or nil,
+		weaponSet = node.alloc and weaponSetOf(node) or nil,
+		stats = statLines(node),
+	}
+	if not node.alloc and not granted then
+		if node.path then
+			entry.pointsNeeded = #node.path
+		else
+			entry.reachable = false
+		end
+	end
+	if isAttributeNode(spec, node) then
+		entry.attribute = true
+		entry.attributeChoices = attributeChoices(spec, node)
+	end
+	return entry
+end
+
+-- Allocated first, then the nearest (unreachable last), then by name and id.
+local function searchOrder(a, b)
+	if isAllocated(a) ~= isAllocated(b) then
+		return isAllocated(a)
+	end
+	local da, db = a.path and #a.path or math.huge, b.path and #b.path or math.huge
+	if da ~= db then
+		return da < db
+	end
+	if a.dn ~= b.dn then
+		return a.dn < b.dn
+	end
+	return a.id < b.id
+end
+
+-- Measured on 3 real builds: a page of 100 nodes is at most 21.5 KB (any node, notables, ascendancy nodes or a word
+-- matching 1400 nodes), a page of 25 under 5 KB.
+T.Tool {
+	name = "tree_search",
+	title = "Search the passive tree",
+	description = "Finds passive nodes with the Tree tab's own search: every word must appear in a node's name, stats, modifier "
+		.. "names or type (\"quoted text\" is one word; Lua patterns work; start with 'oil:' for anoint recipes). The Tree tab's "
+		.. "search box is left as it is. Filter by allocation, node type ('ascendancy' covers every ascendancy node, 'attribute' the "
+		.. "nodes that take an attribute of your choice) and weapon set (0 the main tree, 1 or 2 the nodes allocated in that weapon "
+		.. "set). Each node comes with its id, name, type, stats, whether it is allocated and in which weapon set, the points needed "
+		.. "to reach it on the shortest path (reachable false when it cannot be reached; grantedByItem for nodes an item allocates), "
+		.. "its ascendancy, and for attribute nodes the attributes it offers. Allocated nodes come first, then the nearest. Without a query it lists every node passing the "
+		.. "filters. Pass the ids to tree_set.",
+	readOnly = true,
+	idempotent = true,
+	maxBytes = 32 * 1024,
+	input = {
+		query = { type = "string", maxLength = 100, description = "Search text, as typed in the Tree tab's search box, for example 'life regeneration' or '\"maximum life\"'." },
+		allocated = { type = "string", enum = { "any", "allocated", "unallocated" }, description = "Which nodes to include (default any)." },
+		types = { type = "array", items = { type = "string", enum = NODE_CATEGORIES }, maxItems = #NODE_CATEGORIES, description = "Node types to include (default all)." },
+		weaponSet = { type = "integer", minimum = 0, maximum = 2, description = "Only nodes allocated in this weapon set: 0 the main tree, 1 or 2 a weapon set." },
+		limit = T.PageArgs(SEARCH_PAGE, SEARCH_MAX).limit,
+		offset = T.PageArgs(SEARCH_PAGE, SEARCH_MAX).offset,
+	},
+	run = function(args)
+		local build = T.Build()
+		build:ProcessBuildFlag()
+		local spec = build.spec
+		local viewer = build.treeTab.viewer
+		local words = searchWords(args.query or "")
+		-- The window's matching reads the words from the viewer; a stand-in keeps the user's search as it is,
+		-- and checks unlock constraints whatever node the mouse is on.
+		local searcher = setmetatable({
+			searchParams = words,
+			checkUnlockConstraints = function(_, _, node)
+				return isUnlocked(spec, node)
+			end,
+		}, { __index = viewer })
+		local types
+		if args.types and args.types[1] then
+			types = { }
+			for _, name in ipairs(args.types) do
+				types[name] = true
+			end
+		end
+		local matches = { }
+		for _, node in pairs(spec.nodes) do
+			local include = node.dn and isPickable(spec, node)
+			if include and args.allocated == "allocated" then
+				include = node.alloc
+			elseif include and args.allocated == "unallocated" then
+				include = not node.alloc
+			end
+			if include and args.weaponSet then
+				include = node.alloc and (weaponSetOf(node) or 0) == args.weaponSet
+			end
+			if include and types then
+				include = types[nodeCategory(spec, node)]
+			end
+			if include and words[1] then
+				include = viewer.DoesNodeMatchSearchParams(searcher, build, node)
+			end
+			if include then
+				t_insert(matches, node)
+			end
+		end
+		t_sort(matches, searchOrder)
+		local nodes = { }
+		for _, node in ipairs(matches) do
+			t_insert(nodes, searchEntry(build, node))
+		end
+		local page, paging = T.Page(nodes, args, SEARCH_PAGE, SEARCH_MAX)
+		return { query = args.query, words = T.Array(words), nodes = page, page = paging }
+	end,
+}
+
+------------------------------------------------------------------------------
+-- Changing the tree
+------------------------------------------------------------------------------
+
+-- At most this many nodes to remove and allocate in one call.
+local MAX_NODES = 100
+
+-- Keystones and jewel sockets: the window allocates them only from the main tree.
+local function isGlobal(node)
+	return node.type == "Keystone" or node.type == "Socket" or node.containJewelSocket
+end
+
+-- What the window's warnings call a global node.
+local function globalKind(node)
+	return node.type == "Keystone" and "keystones" or "jewel sockets"
+end
+
+local function weaponSetName(mode)
+	return (mode or 0) == 0 and "the main tree" or s_format("weapon set %d", mode)
+end
+
+local function byId(a, b)
+	return a.id < b.id
+end
+
+-- The nearest notable or keystone, within a few links, to tell same-named passives apart.
+local function landmark(node)
+	local depth = { [node] = 0 }
+	local queue, head = { node }, 1
+	while queue[head] do
+		local current = queue[head]
+		head = head + 1
+		if current ~= node and (current.type == "Notable" or current.type == "Keystone") then
+			return clean(current.dn)
+		end
+		if depth[current] < 4 then
+			for _, other in ipairs(current.linked) do
+				if not depth[other] then
+					depth[other] = depth[current] + 1
+					t_insert(queue, other)
+				end
+			end
+		end
+	end
+end
+
+local function describeCandidate(node)
+	local where = node.alloc and "allocated" or node.path and s_format("%d points away", #node.path) or "not reachable"
+	local near = landmark(node)
+	return s_format("%d (%s%s)", node.id, where, near and (", near " .. near) or "")
+end
+
+-- The node a client names, by id or by its exact name (ignoring case); fails saying which to give.
+local function findNode(spec, ref, prefix)
+	if type(ref) == "number" then
+		local node = spec.nodes[ref]
+		if not node or node.type == "OnlyImage" then
+			T.Fail("%sThe tree has no passive with id %d; tree_search finds passives and their ids.", prefix, ref)
+		end
+		return node
+	end
+	local wanted = clean(ref):lower()
+	local found = { }
+	for _, node in pairs(spec.nodes) do
+		if node.dn and node.type ~= "OnlyImage" and clean(node.dn):lower() == wanted then
+			t_insert(found, node)
+		end
+	end
+	if found[2] then
+		t_sort(found, byId)
+		local listed = { }
+		for i = 1, math.min(#found, 10) do
+			t_insert(listed, describeCandidate(found[i]))
+		end
+		T.Fail("%sSeveral passives are called '%s' (%d of them; ids %s%s); give the id of the one meant.", prefix, ref, #found,
+			t_concat(listed, ", "), #found > 10 and ", ..." or "")
+	elseif not found[1] then
+		T.Fail("%sNo passive is called '%s'; tree_search finds passives by their name or stats.", prefix, ref)
+	end
+	return found[1]
+end
+
+-- Switch to the ascendancy a node belongs to, as a click on it does (PassiveTreeView:Draw): another
+-- ascendancy of the class is chosen; another class's is refused. Returns the ascendancy switched to.
+local function switchAscendancyFor(spec, node, prefix)
+	local current = spec.curAscendClassId ~= 0 and (spec.curAscendClass.replace or spec.curAscendClassBaseName)
+	if node.ascendancyName == current then
+		return nil
+	end
+	if spec.curSecondaryAscendClass and node.ascendancyName == spec.curSecondaryAscendClass.id then
+		return nil
+	end
+	for ascendClassId, ascendClass in pairs(spec.curClass.classes) do
+		if ascendClass.id == node.ascendancyName then
+			spec:SelectAscendClass(ascendClassId)
+			return ascendClass.name
+		end
+	end
+	for _, class in pairs(spec.tree.classes) do
+		for _, ascendClass in pairs(class.classes) do
+			if ascendClass.id == node.ascendancyName then
+				T.Fail("%s%s is a passive of %s, an ascendancy of the %s; change the class and ascendancy with build_edit first.",
+					prefix, clean(node.dn), ascendClass.name, class.name)
+			end
+		end
+	end
+	T.Fail("%s%s belongs to an ascendancy this tree does not offer.", prefix, clean(node.dn))
+end
+
+-- The index of an attribute among the ones an attribute node offers, or fail listing them.
+local function attributeIndex(spec, node, attribute, prefix)
+	local choices = attributeChoices(spec, node)
+	for index, name in ipairs(choices) do
+		if name:lower() == attribute:lower() then
+			return index, name
+		end
+	end
+	T.Fail("%s%s offers %s; '%s' is not one of them.", prefix, clean(node.dn), t_concat(choices, ", "), attribute)
+end
+
+-- Remove a node with every node that depends on it, as a click on an allocated node does. takenOff holds
+-- the nodes earlier removals of the call took off; naming one again changes nothing. Returns whether it changed.
+local function removeNode(spec, ref, prefix, takenOff)
+	local node = findNode(spec, ref, prefix)
+	if takenOff[node.id] then
+		return false
+	end
+	if isStart(node) then
+		T.Fail("%s%s is where the class or ascendancy starts and cannot be removed.", prefix, clean(node.dn))
+	end
+	if not node.alloc then
+		T.Fail("%s%s (%d) is not allocated.", prefix, clean(node.dn), node.id)
+	end
+	for _, depNode in ipairs(node.depends) do
+		takenOff[depNode.id] = true
+	end
+	if isAttributeNode(spec, node) then
+		-- A removed attribute node goes back to "+5 to any Attribute"
+		spec.hashOverrides[node.id] = nil
+	end
+	spec:DeallocNode(node)
+	return true
+end
+
+-- Allocate a node, or change an allocated attribute node's attribute, as the Tree tab does: the
+-- weapon set chosen with Alt+scroll, then a click (or the attribute dialog's Allocate, or an
+-- attribute hotkey on an allocated node). record notes what it did. Returns whether it changed.
+local function allocateNode(spec, viewer, request, prefix, record)
+	local node = findNode(spec, request.node, prefix)
+	local name = clean(node.dn)
+	local index, attribute
+	if request.attribute then
+		if not isAttributeNode(spec, node) then
+			T.Fail("%s%s is not an attribute node; give 'attribute' only for nodes that offer one (tree_search lists their attributeChoices).", prefix, name)
+		end
+		index, attribute = attributeIndex(spec, node, request.attribute, prefix)
+	end
+	if isStart(node) then
+		T.Fail("%s%s is where a class or ascendancy starts; change the class or ascendancy with build_edit.", prefix, name)
+	end
+	local weaponSet = request.weaponSet or 0
+	if isGlobal(node) and weaponSet ~= 0 then
+		T.Fail("%sCannot allocate %s while weapon set %d is selected (%s). Tip, as the window gives it: switch to the main tree, here by leaving out 'weaponSet'.",
+			prefix, globalKind(node), weaponSet, name)
+	end
+	-- Ascendancy passives go in the main tree whatever weapon set is chosen (PassiveSpec:AllocNode)
+	local mode = node.ascendancyName and 0 or weaponSet
+	if node.alloc then
+		if (node.allocMode or 0) ~= mode then
+			T.Fail("%s%s (%d) is allocated in %s; to have it in %s, remove it in the same call (removals run first).",
+				prefix, name, node.id, weaponSetName(node.allocMode), weaponSetName(mode))
+		end
+		if index and node.dn ~= attribute then
+			-- As an attribute hotkey on an allocated attribute node
+			spec:SwitchAttributeNode(node.id, index)
+			spec.attributeIndex = index
+			spec:BuildAllDependsAndPaths()
+			t_insert(record.attributesChanged, { id = node.id, from = name, to = attribute })
+			return true
+		end
+		return false
+	end
+	if node.ascendancyName then
+		local switched = switchAscendancyFor(spec, node, prefix)
+		if switched then
+			record:AscendancySwitched(spec, switched)
+		end
+	end
+	local locked = { }
+	for _, needed in ipairs(lockedBehind(spec, node)) do
+		t_insert(locked, s_format("%s (%d)", clean(needed.dn), needed.id))
+	end
+	if locked[1] then
+		T.Fail("%s%s is locked until %s is allocated.", prefix, name, t_concat(locked, " and "))
+	end
+	if not node.path then
+		T.Fail("%s%s (%d) cannot be reached from the allocated tree.", prefix, name, node.id)
+	end
+	if isGlobal(node) and viewer:IsConnectedToWeaponSetNodes(node) then
+		T.Fail("%sCannot allocate %s - connected to weapon set nodes (%s). Tip, as the window gives it: deallocate weapon set nodes in the connection path to allow allocation.",
+			prefix, globalKind(node), name)
+	end
+	if isAttributeNode(spec, node) and not index then
+		T.Fail("%s%s is an attribute node: give 'attribute' (%s), as the window's dialog asks.", prefix, name, t_concat(attributeChoices(spec, node), ", "))
+	end
+	local savedMode = spec.allocMode
+	spec.allocMode = weaponSet
+	local ok, err = pcall(function()
+		if not spec:GetEffectiveAllocationPath(node) then
+			T.Fail("%s%s (%d) cannot be reached in %s from passives it can path through.", prefix, name, node.id, weaponSetName(weaponSet))
+		end
+		if index then
+			-- As the attribute dialog's Allocate
+			spec:SwitchAttributeNode(node.id, index)
+			spec.attributeIndex = index
+		end
+		spec:AllocNode(node)
+	end)
+	spec.allocMode = savedMode
+	if not ok then
+		error(err, 0)
+	end
+	if not node.alloc then
+		T.Fail("%sPath of Building did not allocate %s (%d).", prefix, name, node.id)
+	end
+	return true
+end
+
+-- Run every change on spec, removals first, each in the order given. Returns whether any changed the tree.
+local function applyChanges(spec, viewer, args, record)
+	local changed = false
+	local takenOff = { }
+	for i, ref in ipairs(args.remove or { }) do
+		if removeNode(spec, ref, s_format("remove[%d]: ", i - 1), takenOff) then
+			changed = true
+			record:Changed(spec)
+		end
+	end
+	for i, request in ipairs(args.allocate or { }) do
+		if allocateNode(spec, viewer, request, s_format("allocate[%d]: ", i - 1), record) then
+			changed = true
+			record:Changed(spec)
+		end
+	end
+	return changed
+end
+
+-- What planning on a copy records: nothing reaches the build or the window.
+local function planningRecord()
+	return {
+		attributesChanged = { },
+		Changed = function() end,
+		AscendancySwitched = function() end,
+	}
+end
+
+-- What the changes record on the build's tree: each one is a step to undo, as a click.
+local function buildRecord(build, ctx)
+	local record = { attributesChanged = { } }
+	function record:Changed(spec)
+		spec:AddUndoState()
+		build.buildFlag = true
+		ctx:Changed()
+	end
+	function record:AscendancySwitched(spec, ascendancy)
+		self.ascendancySwitched = ascendancy
+		spec:SetWindowTitleWithBuildClass()
+		self:Changed(spec)
+	end
+	return record
+end
+
+-- A copy of a tree to plan changes on, as the tree list's Copy makes one, with the passives items
+-- allocate as the calculation gives them to the tree; the window is left as it is. With version, the copy
+-- is converted to it as TreeTab:ConvertToVersion converts a tree, which takes those passives as the tree's own.
+local function planningCopy(build, spec, version)
+	version = version or spec.treeVersion
+	local copy = new("PassiveSpec"):PassiveSpec(build, version)
+	copy.jewels = copyTable(spec.jewels)
+	local state = spec:CreateUndoState()
+	local classId, ascendClassId = state.classId, state.ascendClassId
+	if version ~= spec.treeVersion then
+		-- As RestoreUndoState finds the class and ascendancy in another tree version
+		classId = copy.tree.classIntegerIdMap[state.classInternalId]
+		local ascendancy = state.ascendancyInternalId ~= "" and copy.tree.internalAscendNameMap[state.ascendancyInternalId]
+		ascendClassId = ascendancy and ascendancy.ascendClassId or 0
+	end
+	local own, granted = { }, { }
+	for _, id in ipairs(state.hashList) do
+		local node = spec.allocNodes[id]
+		if node and node.isGrantedPassive and node.isFreeAllocate and version == spec.treeVersion then
+			granted[id] = node
+		else
+			t_insert(own, id)
+		end
+	end
+	-- RestoreUndoState's steps, without its new window title
+	copy:ImportFromNodeList(nil, classId, ascendClassId, state.secondaryAscendClassId, own, state.weaponSets,
+		state.hashOverrides, state.masteryEffects, version)
+	copy:SetGrantedPassiveNodes(granted)
+	copy:BuildClusterJewelGraphs()
+	copy.attributeIndex = spec.attributeIndex
+	copy.allocMode = spec.allocMode
+	return copy
+end
+
+-- What the tree has allocated, by id: name and weapon set.
+local function allocatedState(spec)
+	local state = { }
+	for id, node in pairs(spec.allocNodes) do
+		if not isStart(node) then
+			state[id] = { name = clean(node.dn), mode = node.allocMode or 0 }
+		end
+	end
+	return state
+end
+
+-- What changed between two allocated states.
+local function allocationChanges(spec, before, after)
+	local added, removed, moved = { }, { }, { }
+	for id, now in pairs(after) do
+		local was = before[id]
+		if not was then
+			t_insert(added, {
+				id = id,
+				name = now.name,
+				weaponSet = now.mode ~= 0 and now.mode or nil,
+				attribute = isAttributeNode(spec, spec.nodes[id]) and now.name or nil,
+			})
+		elseif was.mode ~= now.mode then
+			t_insert(moved, { id = id, name = now.name, from = was.mode, to = now.mode })
+		end
+	end
+	for id, was in pairs(before) do
+		if not after[id] then
+			t_insert(removed, { id = id, name = was.name, weaponSet = was.mode ~= 0 and was.mode or nil })
+		end
+	end
+	t_sort(added, byId)
+	t_sort(removed, byId)
+	t_sort(moved, byId)
+	return added, removed, moved
+end
+
+-- Jewels left in sockets this call removed: they stay there, doing nothing until the socket is allocated again.
+local function jewelsLeft(build, removed)
+	local list = { }
+	for _, entry in ipairs(removed) do
+		local slot = build.itemsTab.sockets[entry.id]
+		local item = slot and build.itemsTab.items[slot.selItemId]
+		if item then
+			t_insert(list, { socket = entry.id, jewel = { id = item.id, name = item.name } })
+		end
+	end
+	return list[1] and list or nil
+end
+
+------------------------------------------------------------------------------
+-- The tree list
+------------------------------------------------------------------------------
+
+-- What each tree list action takes besides 'action'.
+local TREE_ACTION_FIELDS = {
+	switch = { target = true },
+	new = { name = true },
+	copy = { target = true, name = true },
+	rename = { target = true, name = true },
+	delete = { target = true },
+	convert = { replaceOld = true },
+}
+
+-- The index of the tree a client names, by its index or title; the active one by default when allowed.
+local function findTree(treeTab, ref, verb, activeByDefault)
+	if ref == nil then
+		if activeByDefault then
+			return treeTab.activeSpec
+		end
+		T.Fail("tree: give the tree to %s with 'target' (its index or title; tree_get lists them).", verb)
+	end
+	local entries = { }
+	for index, spec in ipairs(treeTab.specList) do
+		t_insert(entries, { key = index, label = specTitle(spec) })
+	end
+	return T.FindEntry(entries, ref, "tree", "index", "tree: ")
+end
+
+-- The tree list's own control (the Manage trees dialog's list), with a tree selected in it.
+local function specListControl(treeTab, index)
+	local list = new("PassiveSpecListControl"):PassiveSpecListControl(nil, { 0, 0, 350, 200 }, treeTab)
+	if index then
+		list.selIndex = index
+		list.selValue = treeTab.specList[index]
+	end
+	return list
+end
+
+-- Fill in and save the name dialog PassiveSpecListControl:RenameSpec opened.
+local function saveTreeName(name)
+	local popup = main.popups[1]
+	popup.controls.edit:SetText(name, true)
+	popup.controls.save.onClick()
+end
+
+-- The passives a tree had allocated that its conversion did not keep (gone, or another passive now).
+local function lostInConversion(before, spec)
+	local lost = { }
+	for id, was in pairs(before) do
+		local node = spec.allocNodes[id]
+		if not node or clean(node.dn) ~= was.name then
+			t_insert(lost, { id = id, name = was.name })
+		end
+	end
+	t_sort(lost, byId)
+	return lost
+end
+
+-- Check a tree list request before anything changes. Returns its plan: the tree left active (spec), the
+-- tree version it will have (version, when converted), and run(), which acts as the tree selector, the
+-- Manage trees dialog and the convert buttons do and returns what was done, or nil when nothing changed;
+-- a conversion then also leaves the passives it did not keep in plan.lost.
+local function planTreeAction(build, request)
+	local treeTab = build.treeTab
+	local action = request.action
+	for key in pairs(request) do
+		if key ~= "action" and not TREE_ACTION_FIELDS[action][key] then
+			T.Fail("tree (%s): '%s' is not used by this action.", action, key)
+		end
+	end
+	local function title(index)
+		return specTitle(treeTab.specList[index])
+	end
+	if action == "switch" then
+		local index = findTree(treeTab, request.target, "switch to")
+		return { spec = treeTab.specList[index], run = function()
+			if index == treeTab.activeSpec then
+				return nil
+			end
+			-- As choosing it in the tree selector
+			treeTab.controls.specSelect.selFunc(index, treeTab.specList[index])
+			return s_format("'%s' (index %d) is now the active tree.", title(index), index)
+		end }
+	elseif action == "new" then
+		local name = T.CheckSetTitle(request.name)
+		return { spec = build.spec, run = function()
+			specListControl(treeTab).controls.new.onClick()
+			saveTreeName(name)
+			return s_format("Created the tree '%s' (index %d), with the class and ascendancy of the active tree. As in the window, "
+				.. "the active tree stays '%s'; switch to the new one with tree action 'switch'.", name, #treeTab.specList, title(treeTab.activeSpec))
+		end }
+	elseif action == "copy" then
+		local index = findTree(treeTab, request.target, "copy", true)
+		local source = title(index)
+		local name = T.CopyTitle(source, request.name)
+		return { spec = build.spec, run = function()
+			specListControl(treeTab, index).controls.copy.onClick()
+			saveTreeName(name)
+			return s_format("Copied the tree '%s' to '%s' (index %d). As in the window, the active tree stays '%s'.",
+				source, name, #treeTab.specList, title(treeTab.activeSpec))
+		end }
+	elseif action == "rename" then
+		local index = findTree(treeTab, request.target, "rename", true)
+		local old = title(index)
+		local name = T.CheckSetTitle(request.name)
+		return { spec = build.spec, run = function()
+			if old == name then
+				return nil
+			end
+			specListControl(treeTab, index).controls.rename.onClick()
+			saveTreeName(name)
+			return s_format("Renamed the tree '%s' to '%s'.", old, name)
+		end }
+	elseif action == "delete" then
+		local index = findTree(treeTab, request.target, "delete")
+		local deleted = title(index)
+		if #treeTab.specList == 1 then
+			T.Fail("tree: '%s' is the only tree and a build always keeps one; create or copy another tree first.", deleted)
+		end
+		local order = { }
+		for i = 1, #treeTab.specList do
+			order[i] = i
+		end
+		-- The window makes the tree before a deleted active one active, as the set services do
+		local _, nextActive = T.AfterDelete(order, index, treeTab.activeSpec)
+		return { spec = treeTab.specList[nextActive], run = function()
+			specListControl(treeTab, index).controls.delete.onClick()
+			-- Its confirmation's Delete
+			main.popups[1].controls.confirm.onClick()
+			return s_format("Deleted the tree '%s'; '%s' is the active tree.", deleted, title(treeTab.activeSpec))
+		end }
+	elseif action == "convert" then
+		local spec = build.spec
+		if not treeTab.showConvert then
+			T.Fail("tree: the active tree '%s' is already of the current version (%s); only older trees can be converted.",
+				specTitle(spec), spec.treeVersion)
+		end
+		local replaceOld = request.replaceOld == true
+		local plan = { spec = spec, version = latestTreeVersion }
+		function plan.run()
+			local before = allocatedState(spec)
+			local old = specTitle(spec)
+			if replaceOld then
+				-- The version list's Convert, which replaces the old tree
+				treeTab:OpenVersionConvertPopup(latestTreeVersion)
+				main.popups[1].controls.convert.onClick()
+			else
+				-- The Convert button above the tree, which keeps the old tree
+				treeTab.controls.specConvert.onClick()
+			end
+			plan.lost = lostInConversion(before, build.spec)
+			return s_format("Converted the tree '%s' from version %s to %s%s; %s", old, spec.treeVersion, latestTreeVersion,
+				replaceOld and ", replacing it" or ", keeping the old one before it in the list",
+				plan.lost[1] and s_format("%d passives were not kept (listed in 'lost').", #plan.lost) or "every passive was kept.")
+		end
+		return plan
+	end
+end
+
+local TREE_INPUT = {
+	type = "object",
+	description = "A tree list action, run first, so that the passive changes apply to the tree it leaves active.",
+	properties = {
+		action = { type = "string", enum = { "switch", "new", "copy", "rename", "delete", "convert" }, description = "What to do: as the tree selector, the Manage trees dialog, and the convert buttons of an older tree." },
+		target = { type = { "integer", "string" }, description = "The tree, by index or title (tree_get lists them); copy and rename default to the active tree." },
+		name = { type = "string", description = "The title for a new, copied or renamed tree; a copy without one is titled as the source with ' (Copy)'." },
+		replaceOld = { type = "boolean", description = "convert: replace the old tree, as the version list's Convert does (default false: as the Convert button above an older tree, which keeps it in the list)." },
+	},
+	required = { "action" },
+	additionalProperties = false,
+}
+
+local ALLOCATE_INPUT = {
+	type = "object",
+	properties = {
+		node = { type = { "integer", "string" }, description = "The passive, by id (tree_get, tree_search) or exact name." },
+		weaponSet = { type = "integer", minimum = 1, maximum = 2, description = "Allocate in Weapon Set 1 or 2, as Alt+scroll in the Tree tab chooses; without it, the main tree." },
+		attribute = { type = "string", enum = { "Strength", "Dexterity", "Intelligence" }, description = "For an attribute node: the attribute it gives. Required to allocate one directly; on an allocated one, changes it." },
+	},
+	required = { "node" },
+	additionalProperties = false,
+}
+
+-- Measured on real builds: 30 passives allocated in one call on a level 93 Blood Mage, 2.1 KB and 0.4 s; a level 94
+-- Acolyte of Chayula's tree converted from 0_1, 33 passives not kept, 2.4 KB and 0.2 s.
+T.Tool {
+	name = "tree_set",
+	title = "Change the passive tree",
+	description = "Changes the active passive tree the way clicks in the Tree tab do. 'remove' takes allocated passives off, with "
+		.. "every passive that depends on them. 'allocate' takes passives with the shortest path to them, in the main tree or in "
+		.. "Weapon Set 1 or 2 ('weaponSet', as Alt+scroll); keystones and jewel sockets only in the main tree and not through "
+		.. "weapon set passives, and ascendancy passives always in the main tree, as the window. An attribute node allocated "
+		.. "directly needs 'attribute' (as the window's dialog); the attribute nodes on a path get the last attribute chosen, "
+		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive of another ascendancy "
+		.. "of the class switches to it, as a click does; class and ascendancy otherwise change with build_edit. To move a "
+		.. "passive to another weapon set, remove it and allocate it again in one call. Removals run first, then allocations, "
+		.. "in order; every change is checked before any is made, and one that cannot be made refuses the whole call. Passives "
+		.. "by id or exact name (tree_get, tree_search). The result lists what was added (with weapon set and attribute), "
+		.. "removed and moved, the top bar's point counter and Path of Building's point warnings, and the side bar's changes. "
+		.. "Each change can be undone with Ctrl+Z in the Tree tab. 'tree' runs first and manages the tree list as the window "
+		.. "does: switch the active tree, create a new one or copy one (the active tree stays as it was, as in the window), "
+		.. "rename, delete (the window's confirmation is answered, so only when the user asked), or convert the active tree "
+		.. "when it is of an older version, keeping the old one as the button above it does unless 'replaceOld' (the result lists "
+		.. "the passives the conversion did not keep); the passive changes then "
+		.. "apply to the tree it leaves active. Tree list changes have no undo, as in the window.",
+	destructive = true,
+	modifies = true,
+	usesDialog = true,
+	maxBytes = 16 * 1024,
+	input = {
+		tree = TREE_INPUT,
+		remove = { type = "array", items = { type = { "integer", "string" } }, maxItems = MAX_NODES, description = "Allocated passives to remove, by id or exact name; the passives that depend on them go too." },
+		allocate = { type = "array", items = ALLOCATE_INPUT, maxItems = MAX_NODES, description = "Passives to allocate, in order: [{node, weaponSet, attribute}]." },
+	},
+	run = function(args, ctx)
+		local build = T.Build()
+		local treeTab = build.treeTab
+		local viewer = treeTab.viewer
+		if #(args.remove or { }) + #(args.allocate or { }) > MAX_NODES then
+			T.Fail("At most %d passives can be removed and allocated in one call; split the changes.", MAX_NODES)
+		end
+		build:ProcessBuildFlag()
+
+		-- Every change checked first, the passive changes on a copy of the tree the tree action leaves
+		-- active, so that one that cannot be made leaves the build as it was
+		local plan = args.tree and planTreeAction(build, args.tree)
+		local target = plan and plan.spec or build.spec
+		local version = plan and plan.version or target.treeVersion
+		local searchStrCached = viewer.searchStrCached
+		-- Jewel radii as the window sets them for the tree it shows (TreeTab:SetActiveSpec)
+		data.setJewelRadiiGlobally(version)
+		local planned, wouldChange = pcall(function()
+			return applyChanges(planningCopy(build, target, version), viewer, args, planningRecord())
+		end)
+		data.setJewelRadiiGlobally(build.spec.treeVersion)
+		-- The copy's changes reset the search highlight as the build's would; it has not changed
+		viewer.searchStrCached = searchStrCached
+		if not planned then
+			error(wouldChange, 0)
+		end
+
+		local treeDone
+		if plan then
+			treeDone = plan.run()
+			if treeDone then
+				build.buildFlag = true
+				ctx:Changed()
+			end
+		end
+		local spec = build.spec
+		local before = allocatedState(spec)
+		local record = buildRecord(build, ctx)
+		if wouldChange then
+			applyChanges(spec, viewer, args, record)
+		end
+		build:ProcessBuildFlag()
+		local added, removed, moved = allocationChanges(spec, before, allocatedState(spec))
+		return {
+			tree = treeDone,
+			lost = plan and plan.lost and plan.lost[1] and plan.lost or nil,
+			activeTree = { index = treeTab.activeSpec, title = specTitle(spec) },
+			trees = plan and treeList(treeTab) or nil,
+			added = T.Array(added),
+			removed = T.Array(removed),
+			moved = moved[1] and moved or nil,
+			attributesChanged = record.attributesChanged[1] and record.attributesChanged or nil,
+			ascendancySwitched = record.ascendancySwitched,
+			jewelsLeft = jewelsLeft(build, removed),
+			ascendancy = ascendancyName(spec),
+			points = pointCounter(build),
+			warnings = pointWarnings(build),
+		}
+	end,
+}
+
+------------------------------------------------------------------------------
+-- Node power
+------------------------------------------------------------------------------
+
+-- The report comes in pages of this many (at most POWER_MAX).
+local POWER_PAGE = 25
+local POWER_MAX = 100
+-- How long a node power calculation may run before the call gives up: 7 to 18 s of calculation for the whole
+-- tree on real builds (see the measurement on the tool), several times that in the window's frames.
+local POWER_TIMEOUT_SECONDS = 300
+
+-- The Power Report's filter and its sortable columns (PowerReportListControl).
+local POWER_FILTERS = { "unallocated", "unallocated_and_clusters", "allocated" }
+local POWER_SORT_COLUMNS = { type = 1, power = 3, points = 4, perPoint = 5 }
+local POWER_SORTS = { "power", "perPoint", "points", "type" }
+local POWER_TYPES = { "normal", "notable", "keystone" }
+
+-- The node power calculation running, by its deferred call's resolve: one at a time.
+local runningPower
+
+-- The stat to work out, from the Tree tab's node power list: by label or output key, or, without one,
+-- the stat the Tree tab has chosen (Combined DPS when it has none or shows "Offence/Defence").
+local function findPowerStat(build, ref)
+	local list = build.treeTab.powerStatList
+	if ref == nil then
+		local current = build.calcsTab.powerStat
+		if current and current.stat then
+			return current
+		end
+		ref = "Combined DPS"
+	end
+	local wanted = clean(ref):lower()
+	local labels = { }
+	for _, stat in ipairs(list) do
+		if stat.label:lower() == wanted or (stat.stat and stat.stat:lower() == wanted) then
+			if not stat.stat then
+				T.Fail("'%s' only colours the Tree tab's heat map and has no Power Report; give a single stat.", stat.label)
+			end
+			return stat
+		end
+		if stat.stat then
+			t_insert(labels, stat.label)
+		end
+	end
+	T.Fail("The Power Report has no stat '%s'. Its stats: %s.", ref, t_concat(labels, ", "))
+end
+
+-- Stand-ins for the build, its tree and its nodes, each node with a node power of its own: PoB's own
+-- calculation and report run on them, so what the Tree tab shows (its heat map writes node.power) is
+-- left alone. Everything else reads through to the build. realOf maps each stand-in to its node.
+local function powerStandIns(build)
+	local spec = build.spec
+	local nodes, realOf = { }, { }
+	local function standIn(node)
+		local copy = setmetatable({ power = { } }, { __index = node })
+		realOf[copy] = node
+		return copy
+	end
+	for id, node in pairs(spec.nodes) do
+		nodes[id] = standIn(node)
+	end
+	local clusters = { }
+	for name, node in pairs(spec.tree.clusterNodeMap) do
+		clusters[name] = standIn(node)
+	end
+	local standInSpec = setmetatable({
+		nodes = nodes,
+		tree = setmetatable({ clusterNodeMap = clusters }, { __index = spec.tree }),
+	}, { __index = spec })
+	-- No progress toast: that is the Tree tab's own run
+	return setmetatable({ spec = standInSpec, powerBuilderProgressCallback = false }, { __index = build }), realOf
+end
+
+-- The build's calculator as PowerBuilder asks for it, given the build's own nodes for the stand-ins it
+-- adds or removes: the calculation matches the nodes it removes by the node itself (CalcSetup).
+local function realNodesCalculator(calcsTab, realOf)
+	local calcFunc, calcBase = calcsTab:GetMiscCalculator()
+	local function real(set)
+		if not set then
+			return nil
+		end
+		local out = { }
+		for node, value in pairs(set) do
+			out[realOf[node] or node] = value
+		end
+		return out
+	end
+	return function(override, useFullDPS)
+		local translated = setmetatable({ addNodes = real(override.addNodes), removeNodes = real(override.removeNodes) }, { __index = override })
+		return calcFunc(translated, useFullDPS)
+	end, calcBase
+end
+
+-- The Power Report's rows as the window lists them, filtered and sorted as its list does.
+local function powerReport(build, standInBuild, stat, args)
+	local report = build.treeTab.BuildPowerReportList({ build = standInBuild }, stat)
+	local list = new("PowerReportListControl"):PowerReportListControl(nil, { 0, 0, 700, 170 }, nil)
+	list:SetReport(stat, report)
+	list.showClusters = args.filter == "unallocated_and_clusters"
+	list.allocated = args.filter == "allocated"
+	list:ReList()
+	list:ReSort(POWER_SORT_COLUMNS[args.sort or "power"])
+	local types
+	if args.types and args.types[1] then
+		types = { }
+		for _, name in ipairs(args.types) do
+			types[name] = true
+		end
+	end
+	local rows = { }
+	for _, entry in ipairs(list.list) do
+		if not types or types[tostring(entry.type):lower()] then
+			t_insert(rows, {
+				id = entry.id,
+				name = clean(entry.name),
+				type = entry.type,
+				power = round(entry.power, 2),
+				-- Cluster notables have no path, as the report's "--"
+				perPoint = entry.pathDist ~= "Cluster" and round(entry.pathPower, 2) or nil,
+				points = entry.pathDist == 1000 and "Anoint" or entry.pathDist,
+				allocated = entry.allocated and true or false,
+				stats = statLines(entry),
+			})
+		end
+	end
+	return rows
+end
+
+-- Measured on 3 real builds (a level 80 Ranger, a level 93 Blood Mage, a level 94 Acolyte of Chayula): 7 to 18 s of
+-- calculation for the whole tree, as the window's heat map takes; a page of 100 passives at most 21 KB.
+T.Tool {
+	name = "tree_node_power",
+	title = "Node power report",
+	description = "Works out the Tree tab's Power Report for one stat, as 'Show Node Power' and 'Show Power Report' do: for "
+		.. "every passive, how much the stat changes by allocating it alone ('power'), the change per point spent on the path to it "
+		.. "('perPoint') and the points needed ('points'); with filter 'allocated', the change from removing each allocated passive "
+		.. "(negative: the largest loss first). As the report, unallocated passives that would not raise the stat are left out, and "
+		.. "percentages are scaled by 100 as it shows them. 'stat' is a label or output key from the Tree tab's node power list "
+		.. "(Full DPS, Combined DPS, Life, Energy Shield, Total EHP...; default the one the Tree tab has chosen, or Combined DPS); "
+		.. "'current' is the build's value as calculated, unscaled. 'maxDepth' limits it to passives within that many points, as the "
+		.. "window's depth list (0 for All; default the Tree tab's choice). It calculates the build once per passive, a little every "
+		.. "frame, so the window keeps responding; on real builds the whole tree takes 7 to 18 seconds of calculation, longer in "
+		.. "the window (less with 'maxDepth'), and it stops if the build changes "
+		.. "meanwhile. One runs at a time. The Tree tab's own node power and heat map are left as they are. The passives come in "
+		.. "pages, with their ids for tree_set.",
+	readOnly = true,
+	idempotent = true,
+	maxBytes = 32 * 1024,
+	input = {
+		stat = { type = "string", maxLength = 50, description = "The stat, by label or output key from the Tree tab's node power list, for example 'Full DPS', 'Life' or 'TotalEHP'." },
+		filter = { type = "string", enum = POWER_FILTERS, description = "As the report's filter: unallocated (default), unallocated_and_clusters, or allocated (the loss from removing each)." },
+		sort = { type = "string", enum = POWER_SORTS, description = "As the report's columns (default power)." },
+		types = { type = "array", items = { type = "string", enum = POWER_TYPES }, maxItems = #POWER_TYPES, description = "Node types to include (default all)." },
+		maxDepth = { type = "integer", minimum = 0, maximum = 100, description = "Only passives within this many points, as the window's depth list; 0 for All (default: the Tree tab's choice)." },
+		limit = T.PageArgs(POWER_PAGE, POWER_MAX).limit,
+		offset = T.PageArgs(POWER_PAGE, POWER_MAX).offset,
+	},
+	run = function(args)
+		local build = T.Build()
+		build:ProcessBuildFlag()
+		if runningPower and not T.Answered(runningPower) then
+			T.Fail("A node power calculation is still running; wait for its answer, then try again.")
+		end
+		local stat = findPowerStat(build, args.stat)
+		local calcsTab = build.calcsTab
+		local maxDepth = calcsTab.nodePowerMaxDepth
+		if args.maxDepth then
+			-- 0 is the depth list's All
+			maxDepth = args.maxDepth > 0 and args.maxDepth or nil
+		end
+		return T.Defer(function(resolve)
+			runningPower = resolve
+			local spec, revision = build.spec, build.outputRevision
+			local standInBuild, realOf = powerStandIns(build)
+			-- PoB's own calculation (CalcsTab:PowerBuilder), with this stat and depth, on the stand-ins
+			local standInCalcs = setmetatable({
+				build = standInBuild,
+				powerStat = stat,
+				-- false, not nil, so that All does not read through to the Tree tab's depth
+				nodePowerMaxDepth = maxDepth or false,
+				GetMiscCalculator = function()
+					return realNodesCalculator(calcsTab, realOf)
+				end,
+			}, { __index = calcsTab })
+			local builder = coroutine.create(calcsTab.PowerBuilder)
+			return function()
+				-- Another build or tree, or a change waiting for the next frame's calculation: the numbers would not hold
+				if main.mode ~= "BUILD" or build.spec ~= spec or build.buildFlag or build.outputRevision ~= revision then
+					T.Fail("The build changed while the node power was worked out; run it again.")
+				end
+				-- It stops by itself every 100 ms
+				local resumed, err = coroutine.resume(builder, standInCalcs)
+				if not resumed then
+					error(err, 0)
+				end
+				if coroutine.status(builder) ~= "dead" then
+					return
+				end
+				T.Settle(resolve, function()
+					local rows = powerReport(build, standInBuild, stat, args)
+					local displayStat
+					for _, entry in ipairs(build.displayStats) do
+						if entry.stat == stat.stat then
+							displayStat = entry
+							break
+						end
+					end
+					local _, calcBase = calcsTab:GetMiscCalculator()
+					local page, paging = T.Page(rows, args, POWER_PAGE, POWER_MAX)
+					return {
+						stat = stat.stat,
+						label = stat.label,
+						current = data.powerStatList.GetFromOutput(calcBase, stat),
+						percentScaled = displayStat and (displayStat.pc or displayStat.mod) and true or nil,
+						lowerIsBetter = displayStat and displayStat.lowerIsBetter or nil,
+						filter = args.filter or "unallocated",
+						sort = args.sort or "power",
+						maxDepth = maxDepth,
+						nodes = page,
+						page = paging,
+					}
+				end)
+			end
+		end, POWER_TIMEOUT_SECONDS)
+	end,
+}
