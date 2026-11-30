@@ -191,6 +191,32 @@ local function tooltipLines(fill)
 	return McpProtocol.Array(collector.lines)
 end
 
+-- The side bar stats that differ between two calculations, as Path of Building's comparison tooltips word them.
+local function statChanges(build, base, output)
+	local lines = tooltipLines(function(tooltip)
+		build:AddStatComparesToTooltip(tooltip, base, output, "Changes:")
+	end)
+	if lines[1] == "Changes:" then
+		table.remove(lines, 1)
+	end
+	return lines
+end
+
+-- The side bar's warnings about attribute requirements a calculation does not meet, in its own words
+-- (the Strength, Dexterity and Intelligence Required stats' warnings).
+local function unmetRequirements(build, output)
+	local lines = { }
+	for _, statData in ipairs(build.displayStats) do
+		if statData.stat and statData.stat:match("^Req%a+$") and statData.warnFunc and statData.condFunc then
+			local value = output[statData.stat]
+			if value and statData.condFunc(value, output) then
+				t_insert(lines, statData.warnFunc(value, output))
+			end
+		end
+	end
+	return McpProtocol.Array(lines)
+end
+
 -- The helpers tool files receive as T.
 function Registry:Helpers()
 	local registry = self
@@ -203,6 +229,10 @@ function Registry:Helpers()
 	end
 	--- The text Path of Building writes into a tooltip, as lines: fill(tooltip) writes it.
 	T.TooltipLines = tooltipLines
+	--- The side bar stats that differ from base to output, as Path of Building's comparison tooltips word them.
+	T.StatChanges = statChanges
+	--- The side bar's warnings about attribute requirements output does not meet, in its own words.
+	T.UnmetRequirements = unmetRequirements
 
 	--- The set managers' name boxes (configuration, skill and item sets) take at most this many bytes.
 	T.SET_TITLE_LIMIT = 100
@@ -414,17 +444,6 @@ function Registry:Now()
 	return (self.deps.clock or GetTime)()
 end
 
--- Measure what a change did, as the side bar's comparison tooltip would show it.
-local function statChanges(build, outputBefore)
-	local lines = tooltipLines(function(tooltip)
-		build:AddStatComparesToTooltip(tooltip, outputBefore, build.calcsTab.mainOutput, "Changes:")
-	end)
-	if lines[1] == "Changes:" then
-		table.remove(lines, 1)
-	end
-	return lines
-end
-
 --- Run a tool with the shared guards and report through finish(result) or finish(nil, message).
 function Registry:Call(def, args, finish)
 	if def.needsBuild ~= false then
@@ -461,7 +480,7 @@ function Registry:Call(def, args, finish)
 				return finish(nil, message)
 			end
 			if outputBefore and type(result) == "table" and result.statChanges == nil then
-				result.statChanges = statChanges(build, outputBefore)
+				result.statChanges = statChanges(build, outputBefore, build.calcsTab.mainOutput)
 			end
 		end
 		if not ok then
@@ -566,7 +585,7 @@ end
 
 -- The tool files, one per area of the window (Modules/McpTools/<name>.lua).
 -- Each one loads on its own: a file that fails does not take the others down.
-local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree" }
+local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree", "Calcs" }
 
 --- A registry with every tool file loaded, as the server uses.
 function M.Default()
