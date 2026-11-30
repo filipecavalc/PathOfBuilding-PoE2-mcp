@@ -881,4 +881,235 @@ describe("MCP items tools", function()
 			assert.is_truthy(message:find("second call", 1, true), message)
 		end)
 	end)
+	describe("items_db_search", function()
+		-- A search that may answer later (a stat sort): run frames until it answers.
+		local function search(args, beforeFrame)
+			local def = registry.tools.find("items_db_search")
+			local input = McpProtocol.Object(args or { })
+			assert.is_nil(McpProtocol.ValidateArguments(def.inputSchema, input))
+			local answer
+			registry.tools.call(def, input, function(result, message)
+				answer = { result = result, message = message }
+			end)
+			local frames = 0
+			while not answer and frames < 5000 do
+				if beforeFrame then
+					beforeFrame(frames)
+				end
+				registry:OnFrame()
+				frames = frames + 1
+			end
+			assert.is_truthy(answer, "no answer after " .. frames .. " frames")
+			return answer.result, answer.message
+		end
+
+		local function found(args)
+			local result, message = search(args)
+			assert.is_truthy(result, tostring(message))
+			return result
+		end
+
+		-- A clock that moves 60 ms on every reading, so the list's sort stops after each item.
+		local function slowClock()
+			local realGetTime = _G.GetTime
+			local now = 0
+			finally(function()
+				_G.GetTime = realGetTime
+			end)
+			_G.GetTime = function()
+				now = now + 60
+				return now
+			end
+		end
+
+		local function names(result)
+			local list = { }
+			for _, item in ipairs(result.items) do
+				table.insert(list, item.name)
+			end
+			return list
+		end
+
+		-- The window's own list over the same database, with the same filters set on its controls.
+		local function windowList(dbType, set)
+			local control = new("ItemDBControl"):ItemDBControl(nil, { 0, 0, 0, 0 }, build.itemsTab, dbType == "RARE" and main.rareDB or main.uniqueDB, dbType)
+			control:LoadLeaguesAndTypes()
+			set(control)
+			local builder = coroutine.create(control.ListBuilder)
+			while coroutine.status(builder) ~= "dead" do
+				assert(coroutine.resume(builder, control))
+			end
+			local list = { }
+			for _, item in ipairs(control.list) do
+				table.insert(list, item.name)
+			end
+			return list
+		end
+
+		it("searches the unique database with the window's filters, in pages of 25", function()
+			local result = found({ slot = "Ring" })
+			assert.are.equals(25, #result.items)
+			for _, item in ipairs(result.items) do
+				assert.are.equals("Ring", item.type)
+			end
+			local all = windowList("UNIQUE", function(control)
+				control.controls.slot:SelByValue("Ring")
+			end)
+			assert.are.equals(#all, result.page.total)
+			assert.are.same({ unpack(all, 1, 25) }, names(result))
+			assert.are.equals(all[26], found({ slot = "Ring", offset = 25 }).items[1].name)
+			local anvil = found({ search = "The Anvil", searchMode = "Names" }).items[1]
+			assert.are.same({ name = "The Anvil, Bloodstone Amulet", base = "Bloodstone Amulet", type = "Amulet", variants = 3, levelReq = 18 }, {
+				name = anvil.name, base = anvil.base, type = anvil.type, variants = anvil.variants, levelReq = anvil.levelReq })
+		end)
+
+		it("takes every filter by the label its dropdown shows, and refuses one it does not list", function()
+			for _, item in ipairs(found({ type = "Jewellery", limit = 50 }).items) do
+				assert.is_true(item.type == "Amulet" or item.type == "Ring" or item.type == "Belt", item.type)
+			end
+			for _, item in ipairs(found({ requirement = "Current level", limit = 50 }).items) do
+				assert.is_true((item.levelReq or 0) <= build.characterLevel, item.name)
+			end
+			local unobtainable = names(found({ source = "Unobtainable", limit = 50 }))
+			assert.is_true(#unobtainable > 0)
+			assert.are.same({ unpack(windowList("UNIQUE", function(control)
+				control.controls.obtainable:SelByValue("Unobtainable")
+			end), 1, #unobtainable) }, unobtainable)
+			local league = found({ league = "No league" })
+			for _, item in ipairs(league.items) do
+				assert.is_nil(item.league)
+			end
+			local message = select(2, search({ slot = "Hat" }))
+			assert.is_truthy(message:find("Helmet", 1, true), message)
+			message = select(2, search({ database = "rare", league = "No league" }))
+			assert.is_truthy(message:find("league", 1, true), message)
+		end)
+
+		it("searches names, modifiers or both, as the search mode says", function()
+			local byName = found({ search = "anvil", searchMode = "Names" })
+			assert.are.same({ "The Anvil, Bloodstone Amulet" }, names(byName))
+			local byMods = found({ search = "maximum block chance", searchMode = "Modifiers", limit = 50 })
+			assert.is_true(byMods.page.total > 0)
+			assert.are.same(windowList("UNIQUE", function(control)
+				control.controls.search:SetText("maximum block chance")
+				control.controls.searchMode:SelByValue("Modifiers")
+			end), names(byMods))
+			assert.are.equals(0, found({ search = "maximum block chance", searchMode = "Names" }).page.total)
+		end)
+
+		it("sorts by a stat as the list's sort dropdown does, a few items per frame, and leaves the database as it was", function()
+			equip("New Item\nRazor Quarterstaff", "Weapon 1")
+			-- The window's own list writes its values on the database's items
+			local window = windowList("UNIQUE", function(control)
+				control.controls.slot:SelByValue("Ring")
+				control:SetSortMode("Life")
+			end)
+			local before = { }
+			for name, item in pairs(main.uniqueDB.list) do
+				before[name] = item.measuredPower
+			end
+			slowClock()
+			local frames = 0
+			local result, message = search({ slot = "Ring", sort = "Life" }, function()
+				frames = frames + 1
+			end)
+			assert.is_truthy(result, tostring(message))
+			assert.is_true(frames > 1)
+			assert.are.equals("Sort by Life", result.sort)
+			for i = 2, #result.items do
+				assert.is_true(result.items[i - 1].value >= result.items[i].value)
+			end
+			assert.are.same(window, names(found({ slot = "Ring", sort = "sort by life", limit = 50 })))
+			for name, item in pairs(main.uniqueDB.list) do
+				assert.are.equals(before[name], item.measuredPower, name)
+			end
+			assert.is_truthy(select(2, search({ database = "rare", sort = "Life" })):find("unique", 1, true))
+		end)
+
+		it("stops the sort when the build changes, and says to run it again", function()
+			slowClock()
+			local result, message = search({ slot = "Ring", sort = "Life" }, function(frame)
+				if frame == 1 then
+					build.buildFlag = true
+				end
+			end)
+			assert.is_nil(result)
+			assert.is_truthy(message:find("run it again", 1, true), message)
+			-- Another build opened in the same window
+			result, message = search({ slot = "Ring", sort = "Life" }, function(frame)
+				if frame == 1 then
+					newBuild()
+				end
+			end)
+			assert.is_nil(result)
+			assert.is_truthy(message:find("run it again", 1, true), message)
+		end)
+
+		it("runs one stat sort at a time", function()
+			slowClock()
+			local def = registry.tools.find("items_db_search")
+			local first
+			registry.tools.call(def, { slot = "Ring", sort = "Life" }, function(result, message)
+				first = { result = result, message = message }
+			end)
+			local result, message = search({ slot = "Amulet", sort = "Life" })
+			assert.is_nil(result)
+			assert.is_truthy(message:find("still running", 1, true), message)
+			-- A search without a stat does not wait
+			assert.is_truthy(found({ slot = "Amulet" }))
+			while not first do
+				registry:OnFrame()
+			end
+			assert.is_truthy(first.result, tostring(first.message))
+			assert.is_truthy(found({ slot = "Amulet", sort = "Life" }))
+		end)
+
+		it("lists a database item's variant dropdowns, for items_set", function()
+			local variants = found({ variants = "The Anvil" }).variants
+			assert.are.equals("The Anvil, Bloodstone Amulet", variants.name)
+			assert.are.same({ "Pre 0.2.0", "Pre 0.4.0", "Current" }, variants.dropdowns[1].choices)
+		end)
+
+		it("gives one item's text from the database on request", function()
+			local result = found({ search = "The Anvil", searchMode = "Names", text = "the anvil" })
+			assert.are.equals(main.uniqueDB.list["The Anvil, Bloodstone Amulet"].raw, result.text.text)
+			assert.is_truthy(select(2, search({ text = "No Such Unique" })):find("No item", 1, true))
+		end)
+
+		it("refuses while Path of Building is still loading the database", function()
+			main.uniqueDB.loading = true
+			finally(function()
+				main.uniqueDB.loading = nil
+			end)
+			assert.is_truthy(select(2, search({ })):find("still loading", 1, true))
+		end)
+	end)
+
+	describe("items_set from the database", function()
+		it("adds a unique with a variant, and equips a rare template, as a double click in the list does", function()
+			local result = ok("items_set", { changes = {
+				{ action = "add", unique = "the anvil", variants = { { dropdown = 1, choice = "Pre 0.2.0" } } },
+			} })
+			local id = result.changes[1].id
+			assert.are.equals("The Anvil, Bloodstone Amulet", result.changes[1].name)
+			assert.are.equals(1, build.itemsTab.items[id].variant)
+			local rareName
+			for name, item in pairs(main.rareDB.list) do
+				if item.type == "Ring" then
+					rareName = name
+					break
+				end
+			end
+			result = ok("items_set", { changes = { { action = "equip", rare = rareName } } })
+			assert.are.equals("Ring 1", result.changes[1].slot)
+			local message = select(2, call("items_set", { changes = { { action = "add", unique = "Anvill" } } }))
+			assert.is_truthy(message:find("The Anvil", 1, true), message)
+			-- A short word of a name does not bring every name with it
+			message = select(2, call("items_set", { changes = { { action = "add", unique = "The Anvill" } } }))
+			assert.is_truthy(message:find("The Anvil, Bloodstone Amulet", 1, true), message)
+			assert.is_nil(message:find("Leather", 1, true), message)
+			message = select(2, call("items_set", { changes = { { action = "add", unique = "The Anvil", text = HELMET } } }))
+			assert.is_truthy(message:find("one of", 1, true), message)
+		end)
+	end)
 end)

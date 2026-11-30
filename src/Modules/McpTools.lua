@@ -382,6 +382,12 @@ function Registry:Helpers()
 		return { mcpDeferred = starter, timeout = timeoutSeconds or 60 }
 	end
 
+	--- Whether a deferred call has been answered (or timed out), by the resolve its starter got.
+	function T.Answered(resolve)
+		local entry = registry.pendingByResolver[resolve]
+		return not entry or entry.done == true
+	end
+
 	--- Run fn(...) and pass its result, or its failure, to a deferred tool's resolve.
 	--- Nothing runs once the call was answered (for example, it timed out), and a
 	--- tool that changes the build does not run while the user has a dialog open.

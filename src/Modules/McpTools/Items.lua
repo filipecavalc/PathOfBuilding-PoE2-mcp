@@ -597,19 +597,47 @@ local function socketsTakenBack(sockets)
 	return names
 end
 
--- The names in a list that share a word with the name asked for, to offer when it is not there.
+-- Whether a word of a name is close to a word asked for: the same, the one asked for in it (for words
+-- of 4 letters or more), or it starts the one asked for (a typo at its end, "anvill").
+local function closeWord(nameWord, word)
+	if nameWord == word then
+		return true
+	elseif #word >= 4 and nameWord:find(word, 1, true) then
+		return true
+	end
+	return #nameWord >= 4 and word:sub(1, #nameWord) == nameWord
+end
+
+-- The names in a list that share words with the name asked for, the most shared first (then in the
+-- list's order), to offer when it is not there.
 local function closeNames(names, wanted)
-	local close = { }
-	for _, name in ipairs(names) do
-		for word in wanted:lower():gmatch("%w+") do
-			if #word > 2 and name:lower():find(word, 1, true) then
-				t_insert(close, name)
-				break
+	local wantedWords = { }
+	for word in wanted:lower():gmatch("%w+") do
+		if #word > 2 then
+			t_insert(wantedWords, word)
+		end
+	end
+	local scored = { }
+	for index, name in ipairs(names) do
+		local score = 0
+		for _, word in ipairs(wantedWords) do
+			for nameWord in name:lower():gmatch("%w+") do
+				if closeWord(nameWord, word) then
+					score = score + 1
+					break
+				end
 			end
 		end
-		if #close == 20 then
-			break
+		if score > 0 then
+			t_insert(scored, { name = name, score = score, index = index })
 		end
+	end
+	table.sort(scored, function(a, b)
+		return a.score > b.score or (a.score == b.score and a.index < b.index)
+	end)
+	local close = { }
+	for i = 1, m_min(#scored, 20) do
+		close[i] = scored[i].name
 	end
 	return close
 end
@@ -791,6 +819,83 @@ describeVariants = function(tab, item)
 	end)
 end
 
+-- Path of Building's unique database or its rare templates, once loaded.
+local function itemDatabase(which, prefix)
+	local db = which == "rare" and main.rareDB or main.uniqueDB
+	if db.loading then
+		T.Fail("%sPath of Building is still loading its %s; try again in a moment.", prefix, which == "rare" and "rare templates" or "uniques")
+	end
+	return db
+end
+
+-- An item of a database by the name its list shows (a unique also by its title alone), or fail offering
+-- close names.
+local function findInDatabase(db, wanted, prefix)
+	local names, found = { }, { }
+	for name, item in pairs(db.list) do
+		t_insert(names, name)
+		if plainName(name) == plainName(wanted) or (item.title and plainName(item.title) == plainName(wanted)) then
+			t_insert(found, item)
+		end
+	end
+	if #found == 1 then
+		return found[1]
+	end
+	table.sort(names)
+	if found[1] then
+		local matches = { }
+		for _, item in ipairs(found) do
+			t_insert(matches, item.name)
+		end
+		table.sort(matches)
+		T.Fail("%sSeveral items are '%s': %s; give the whole name.", prefix, wanted, t_concat(matches, ", "))
+	end
+	local close = closeNames(names, wanted)
+	T.Fail("%sNo item is '%s' in the list.%s", prefix, wanted, close[1] and s_format(" Close names: %s.", t_concat(close, ", "))
+		or " items_db_search lists them.")
+end
+
+-- Choose a new item's variants in the editor, as the user does once it is open there.
+local function chooseVariants(tab, item, variants, where)
+	if not variants then
+		return item
+	end
+	return withItemInEditor(tab, item, nil, function()
+		editInEditor(tab, { variants = variants }, where)
+		return tab.displayItem
+	end)
+end
+
+-- A new item as a change gives it, before the anoint and runes are copied: its text, or a unique or rare
+-- template by name as the database list holds it.
+local function newItemText(request, where)
+	if request.text then
+		return itemFromText(request.text, where)
+	end
+	local which = request.unique and "unique" or "rare"
+	local found = findInDatabase(itemDatabase(which, where .. ": "), request.unique or request.rare, where .. ": ")
+	return new("Item"):Item(found.raw)
+end
+
+-- The new item a change gives, as planned: what the changes after it are checked against.
+local function plannedNewItem(tab, request, where)
+	return chooseVariants(tab, newItemText(request, where), request.variants, where)
+end
+
+-- Make the new item a change gives as the window does: pasted, or double clicked in the database list
+-- (the anoint and runes of the item in the slot copied, quality normalised), then its variants chosen in
+-- the editor. Returns the item and what was copied.
+local function makeNewItem(tab, request, slotName)
+	local item = newItemText(request, "")
+	local copied = prepareNewItem(tab, item, slotName, request.copyAugments)
+	return chooseVariants(tab, item, request.variants, ""), copied
+end
+
+-- How many of a change's ways to give a new item it uses.
+local function newItemSources(request)
+	return (request.text and 1 or 0) + (request.unique and 1 or 0) + (request.rare and 1 or 0)
+end
+
 -- What an edit changes with the editor's controls, in the order editInEditor makes the changes.
 local EDIT_CONTROLS = { "variants", "runeSockets", "runes", "jewelSockets", "quality", "catalyst", "catalystQuality" }
 local EDIT_FIELDS = { item = true, text = true, copyAugments = true }
@@ -803,17 +908,17 @@ end
 -- the result says about it.
 local ITEM_ACTIONS = {
 	add = {
-		fields = { text = true, copyAugments = true },
-		required = { "text" },
+		fields = { text = true, unique = true, rare = true, variants = true, copyAugments = true },
 		plan = function(tab, plan, step, where)
-			step.item = itemFromText(step.request.text, where)
+			if newItemSources(step.request) ~= 1 then
+				T.Fail("%s: give the new item, one of its text ('text'), a unique ('unique') or a rare template ('rare') by name.", where)
+			end
 			local id = nextItemId(plan)
-			plan.items[id] = step.item
+			plan.items[id] = plannedNewItem(tab, step.request, where)
 			t_insert(plan.order, id)
 		end,
 		apply = function(tab, step)
-			local item = step.item
-			local copied = prepareNewItem(tab, item, nil, step.request.copyAugments)
+			local item, copied = makeNewItem(tab, step.request, nil)
 			-- As "Add to build" without equipping it
 			tab:AddItem(item, true)
 			itemsChanged(tab)
@@ -821,17 +926,18 @@ local ITEM_ACTIONS = {
 		end,
 	},
 	equip = {
-		fields = { text = true, item = true, slot = true, copyAugments = true },
+		fields = { text = true, unique = true, rare = true, variants = true, item = true, slot = true, copyAugments = true },
 		plan = function(tab, plan, step, where)
 			local request = step.request
-			if (request.text == nil) == (request.item == nil) then
-				T.Fail("%s: give the item to equip, either a build item ('item') or a new one's text ('text').", where)
-			elseif request.item ~= nil and request.copyAugments ~= nil then
-				T.Fail("%s: 'copyAugments' is for a new item's text; a build item keeps its anoint and runes.", where)
+			if newItemSources(request) + (request.item ~= nil and 1 or 0) ~= 1 then
+				T.Fail("%s: give the item to equip, one of a build item ('item'), a new one's text ('text'), a unique ('unique') "
+					.. "or a rare template ('rare') by name.", where)
+			elseif request.item ~= nil and (request.copyAugments ~= nil or request.variants ~= nil) then
+				T.Fail("%s: 'copyAugments' and 'variants' are for a new item; edit a build item with an 'edit' change.", where)
 			end
 			local item, id
-			if request.text then
-				item = itemFromText(request.text, where)
+			if request.item == nil then
+				item = plannedNewItem(tab, request, where)
 				id = nextItemId(plan)
 				plan.items[id] = item
 				t_insert(plan.order, id)
@@ -847,11 +953,11 @@ local ITEM_ACTIONS = {
 		end,
 		apply = function(tab, step)
 			local slot = step.slot
-			local item = step.new and step.item or tab.items[step.id]
+			local item = tab.items[step.id]
 			local report = { action = "equip", slot = slot.slotName }
 			local replaced = tab.items[slot.selItemId]
 			if step.new then
-				report.copied = prepareNewItem(tab, item, step.request.slot and slot.slotName, step.request.copyAugments)
+				item, report.copied = makeNewItem(tab, step.request, step.request.slot and slot.slotName)
 				-- As dropping a new item on the slot: added to the build and put in the slot
 				tab:AddItem(item, true)
 			elseif slot.selItemId == item.id then
@@ -1202,10 +1308,14 @@ local CHANGE_PROPERTIES = {
 	text = { type = "string", maxLength = ITEM_TEXT_LONGEST, description = "add, equip: a new item's text, as copying it in the game (Ctrl+C) or in "
 		.. "Path of Building gives it. edit: the item's whole new text, which replaces it and keeps its id (no other edit field with it)." },
 	item = { type = { "integer", "string" }, description = "equip, delete, edit: a build item, by id (as items_get lists them) or name." },
+	unique = { type = "string", maxLength = 200, description = "add, equip: a unique from Path of Building's database, by the name its list shows "
+		.. "(or its title), as a double click in the list takes it; items_db_search finds them." },
+	rare = { type = "string", maxLength = 200, description = "add, equip: a rare template from Path of Building's list, by name." },
 	variants = { type = "array", maxItems = 8, items = { type = "object", additionalProperties = false, required = { "dropdown", "choice" }, properties = {
 			dropdown = { type = "integer", minimum = 1, maximum = 8, description = "The variant dropdown, by its position as items_get's 'variants' lists them." },
 			choice = { type = "string", maxLength = 200, description = "The choice, as the dropdown shows it." },
-		} }, description = "edit: choices in the item's variant dropdowns, one after another (a choice can change the dropdowns after it)." },
+		} }, description = "edit, and add or equip a new item: choices in the item's variant dropdowns, as the editor shows them, one after "
+		.. "another (a choice can change the dropdowns after it)." },
 	runeSockets = { type = "integer", minimum = 0, maximum = 6, description = "edit: how many rune sockets, as the editor's 'S' box." },
 	runes = { type = "array", maxItems = 6, items = { type = "string", maxLength = 100 }, description = "edit: the rune, soul core or "
 		.. "other augment in each socket from the first, by name as the socket's dropdown offers it for the item, or 'None'." },
@@ -1238,7 +1348,8 @@ T.Tool {
 		.. "the weapon set, then the changes, in the set left active; all are checked together before anything changes. "
 		.. "Changes the open build's items in that item set with the Items tab's own paths, one change after "
 		.. "another ('changes', at most 30): 'add' a new item from its text (as pasting it does, without equipping it); 'equip' a "
-		.. "build item (by id or name) or a new item's text into a slot, or into the first empty slot that takes it outside the "
+		.. "build item (by id or name), a new item's text, or a unique or rare template from Path of Building's lists (by name, "
+		.. "as a double click there takes it, with its variants) into a slot, or into the first empty slot that takes it outside the "
 		.. "passive tree (as 'Add to build'); 'unequip' a slot; 'delete' a build item, as the item list's Delete (it leaves every "
 		.. "item set and passive tree; the window takes back the sockets a jewel was in in the other passive trees, and 'note' "
 		.. "says so; 'wasIn' says where it was used); 'activate' turns a flask or charm on or off; 'character_rune' chooses the rune in "
@@ -1326,5 +1437,191 @@ T.Tool {
 		result.changes = reports[1] and T.Array(reports) or nil
 		result.notes = windowNotes(tab, plan)
 		return result
+	end,
+}
+
+-- items_db_search: the Items tab's unique and rare template lists.
+
+-- The results come in pages of this many (at most DB_PAGE_MAX). Measured: a page of 100 uniques is
+-- about 12 KB; with Megalomaniac's text 76 KB, with its variant dropdowns 49 KB (a page of 25), so the
+-- size limit items_get has holds here too.
+local DB_PAGE = 25
+local DB_PAGE_MAX = 100
+
+-- How long a stat sort may run before the call gives up. Measured on 3 real builds, sorting all 433
+-- uniques by Full DPS takes 1.5 to 2.4 s of calculation, one slot's (39 rings by Life, 71 body armours
+-- by Full DPS) 0.1 to 0.6 s; the window's frames add to that.
+local DB_SORT_TIMEOUT = 120
+
+-- The list's filters as items_db_search takes them: the argument and the dropdown (the rare template
+-- list has only some of them).
+local DB_FILTERS = {
+	{ field = "slot", control = "slot" },
+	{ field = "type", control = "type" },
+	{ field = "league", control = "league" },
+	{ field = "requirement", control = "requirement" },
+	{ field = "source", control = "obtainable" },
+	{ field = "searchMode", control = "searchMode" },
+}
+
+-- The stat sort running, by its deferred call's resolve: one at a time.
+local runningSort
+
+-- A list of the tool's own over a database, with its filters set as the window's are: the Items tab's
+-- lists keep the filters the user left.
+local function databaseList(build, args)
+	local rare = args.database == "rare"
+	local db = itemDatabase(rare and "rare" or "unique", "")
+	local list = new("ItemDBControl"):ItemDBControl(nil, { 0, 0, 0, 0 }, build.itemsTab, db, rare and "RARE" or "UNIQUE")
+	-- As the list's first draw does
+	list:LoadLeaguesAndTypes()
+	for _, filter in ipairs(DB_FILTERS) do
+		local value = args[filter.field]
+		local dropdown = list.controls[filter.control]
+		if value ~= nil then
+			if not dropdown then
+				T.Fail("'%s': the rare template list has no such filter; it has slot, type and the search.", filter.field)
+			end
+			choose(dropdown, findInDropdown(dropdown, value, filter.field, filter.field, { all = true, owner = "the list" }))
+		end
+	end
+	if args.search then
+		list.controls.search:SetText(args.search, true)
+	end
+	if args.sort then
+		if rare then
+			T.Fail("sort: only the unique list sorts by a stat.")
+		end
+		local dropdown = list.controls.sort
+		local wanted = plainName(args.sort):match("^sort by ") and args.sort or "Sort by " .. args.sort
+		choose(dropdown, findInDropdown(dropdown, wanted, "sort", "sort", { all = true, owner = "the list" }))
+	end
+	return list, db
+end
+
+-- The list's items as items_db_search reports them, with the sort's values (values[item]) when it sorts
+-- by a stat, one item's text (textItem) and one item's variant dropdowns (variantsItem) when asked.
+local function databaseResult(build, list, args, values, textItem, variantsItem)
+	local entries = { }
+	for _, item in ipairs(list.list) do
+		local value = values and values[item]
+		t_insert(entries, {
+			name = item.name,
+			base = item.baseName,
+			type = item.type,
+			league = item.league,
+			source = item.source,
+			levelReq = positive(item.requirements and item.requirements.level),
+			variants = item.variantList and #item.variantList > 1 and #item.variantList or nil,
+			-- An item that fits no slot is measured as -inf
+			value = value and value > -math.huge and value or nil,
+		})
+	end
+	local page, paging = T.Page(entries, args, DB_PAGE, DB_PAGE_MAX)
+	local result = {
+		database = args.database == "rare" and "rare" or "unique",
+		sort = list.sortDetail and list.sortDetail.label or nil,
+		items = page,
+		page = paging,
+	}
+	if textItem then
+		result.text = { name = textItem.name, text = textItem.raw }
+	end
+	if variantsItem then
+		-- As a double click opens it in the editor
+		result.variants = describeVariants(build.itemsTab, new("Item"):Item(variantsItem.raw))
+		result.variants.id = nil
+	end
+	return result
+end
+
+T.Tool {
+	name = "items_db_search",
+	title = "Search the unique and rare template lists",
+	description = "Searches Path of Building's unique database ('database' left out, or 'unique') or its rare templates ('rare') "
+		.. "with the Items tab's list filters, each by the label its dropdown shows: slot, type, and for uniques league, "
+		.. "requirement and source; 'search' with 'searchMode' (Anywhere, Names, Modifiers), as the search box. The tab's own "
+		.. "lists keep the filters the user left. 'sort' (uniques only) is one of the list's 'Sort by' choices, Name or a stat "
+		.. "such as Full DPS or Life: as the list does, each item is calculated in every slot it fits (a flask or charm "
+		.. "turned on), a few per frame so the window keeps responding, and the answer comes when all are done: about 2 seconds "
+		.. "of calculation for all the uniques, under one for a slot's, longer in the window. One stat sort runs at a time; if "
+		.. "the build changes meanwhile (or another build opens), the sort stops and says to run it again. The result: name, "
+		.. "base, type, league, source, level requirement, how many variants, and the value the list sorts by (damage taken "
+		.. "is negated there, so that less sorts first), in pages of 25; 'text' adds one item's text, 'variants' one item's "
+		.. "variant dropdowns. Add or equip "
+		.. "one with items_set ('unique' or 'rare', with its 'variants'). Refused while Path of Building is still loading the lists.",
+	readOnly = true,
+	idempotent = true,
+	maxBytes = T.DEFAULT_MAX_BYTES + ITEM_TEXT_LONGEST,
+	input = {
+		database = { type = "string", enum = { "unique", "rare" }, description = "Which list: the uniques (default) or the rare templates." },
+		slot = { type = "string", maxLength = 50, description = "The slot filter, as its dropdown shows it ('Ring', 'Weapon 1')." },
+		type = { type = "string", maxLength = 50, description = "The type filter ('Jewellery', 'Two Handed Melee', 'Bow')." },
+		league = { type = "string", maxLength = 100, description = "Uniques: the league filter ('No league')." },
+		requirement = { type = "string", maxLength = 50, description = "Uniques: the requirement filter ('Current level', 'Current useable')." },
+		source = { type = "string", maxLength = 50, description = "Uniques: the source filter ('Obtainable', the default; 'Any source', 'Boss Item')." },
+		search = { type = "string", maxLength = 100, description = "The search box's text." },
+		searchMode = { type = "string", maxLength = 20, description = "Where the search looks: Anywhere (default), Names or Modifiers." },
+		sort = { type = "string", maxLength = 60, description = "Uniques: 'Sort by' Name (default) or a stat, as the list's sort dropdown ('Full DPS', 'Life')." },
+		text = { type = "string", maxLength = 200, description = "An item of the list, by name: also give its text." },
+		variants = { type = "string", maxLength = 200, description = "An item of the list, by name: also give its variant dropdowns as the "
+			.. "editor shows them once it is double clicked (position, kind, the choice made and the choices), for items_set's 'variants'." },
+		limit = T.PageArgs(DB_PAGE, DB_PAGE_MAX).limit,
+		offset = T.PageArgs(DB_PAGE, DB_PAGE_MAX).offset,
+	},
+	run = function(args)
+		local build = T.Build()
+		build:ProcessBuildFlag()
+		local list, db = databaseList(build, args)
+		local textItem = args.text and findInDatabase(db, args.text, "text: ")
+		local variantsItem = args.variants and findInDatabase(db, args.variants, "variants: ")
+		local builder = coroutine.create(list.ListBuilder)
+		if not (list.sortDetail and list.sortDetail.stat) then
+			-- Without a stat, the list is built at once
+			local resumed, err = coroutine.resume(builder, list)
+			if not resumed then
+				error(err, 0)
+			end
+			return databaseResult(build, list, args, nil, textItem, variantsItem)
+		end
+		if runningSort and not T.Answered(runningSort) then
+			T.Fail("A stat sort is still running; wait for its answer, then try again.")
+		end
+		local itemsTab = build.itemsTab
+		return T.Defer(function(resolve)
+			runningSort = resolve
+			local revision = build.outputRevision
+			-- The sort writes its values on the database's items, which the Items tab's lists share: they
+			-- hold the sort's values during its turns only.
+			local values, theirs = { }, { }
+			local NONE = { }
+			return function()
+				-- Another build opened (the build object is reused), or a change waiting for the next
+				-- frame's calculation: the numbers would not hold.
+				if main.mode ~= "BUILD" or build.itemsTab ~= itemsTab or build.buildFlag or build.outputRevision ~= revision then
+					T.Fail("The build changed while the sort ran; run it again.")
+				end
+				for _, item in pairs(db.list) do
+					local value = item.measuredPower
+					theirs[item] = value == nil and NONE or value
+					item.measuredPower = values[item]
+				end
+				local resumed, err = coroutine.resume(builder, list)
+				for _, item in pairs(db.list) do
+					values[item] = item.measuredPower
+					local value = theirs[item]
+					item.measuredPower = value ~= NONE and value or nil
+				end
+				if not resumed then
+					error(err, 0)
+				end
+				if coroutine.status(builder) ~= "dead" then
+					return
+				end
+				T.Settle(resolve, function()
+					return databaseResult(build, list, args, values, textItem, variantsItem)
+				end)
+			end
+		end, DB_SORT_TIMEOUT)
 	end,
 }
