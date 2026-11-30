@@ -448,6 +448,258 @@ local function publicCell(view, cell, withShown)
 	return listed
 end
 
+-- A breakdown's tables show at most this many rows each; the result says how many there were.
+local TABLE_ROWS_MAX = 100
+
+-- An output or breakdown name, and the same without its namespace ("MainHand.Accuracy", "Accuracy").
+local function withoutNamespace(list, name)
+	t_insert(list, name)
+	t_insert(list, (name:gsub("^%a+%.", "")))
+end
+
+-- The names a cell answers to, strongest first: its id; the output it shows; the breakdowns it shows; its
+-- labels (row, column, subsection, section in the orders a client may write them). A subsection's title
+-- answers to its id and the subsection's name only: the outputs it shows are the rows' own.
+local function cellNames(cell)
+	local tiers = { { cell.id }, { }, { }, { } }
+	if not cell.row then
+		t_insert(tiers[4], cell.subsection or "")
+		return tiers
+	end
+	if cell.output then
+		withoutNamespace(tiers[2], cell.output)
+	end
+	for _, sectionData in ipairs(cell.colData) do
+		if sectionData.breakdown then
+			withoutNamespace(tiers[3], sectionData.breakdown)
+		end
+	end
+	local row, column, subsection = cell.row, cell.column, cell.subsection or ""
+	if column then
+		t_insert(tiers[4], row .. " " .. column)
+		t_insert(tiers[4], column .. " " .. row)
+		t_insert(tiers[4], subsection .. " " .. row .. " " .. column)
+	else
+		t_insert(tiers[4], row)
+		t_insert(tiers[4], subsection .. " " .. row)
+		t_insert(tiers[4], cell.section .. " " .. row)
+	end
+	return tiers
+end
+
+-- A cell as a failure message names it.
+local function cellName(cell)
+	return s_format("%s (%s: %s%s)", cell.id, cell.section, cell.row or cell.subsection or "", cell.column and (" " .. cell.column) or "")
+end
+
+-- A failure message names at most this many cells.
+local NAMED_CELLS_MAX = 15
+
+local function cellNameList(cells)
+	local names = { }
+	for i = 1, math.min(#cells, NAMED_CELLS_MAX) do
+		t_insert(names, cellName(cells[i]))
+	end
+	return t_concat(names, "; ") .. (#cells > NAMED_CELLS_MAX and s_format("; and %d more", #cells - NAMED_CELLS_MAX) or "")
+end
+
+-- The cell 'stat' names, among the cells given (a section narrows them): by the strongest name that
+-- matches; of several, the one the tab shows for the skill (the others have nothing to break down); fails
+-- with the ids of several, or of close ones.
+local function findCell(cells, stat)
+	local wanted = normalise(stat)
+	for tier = 1, 4 do
+		local found = { }
+		for _, cell in ipairs(cells) do
+			for _, name in ipairs(cellNames(cell)[tier]) do
+				if normalise(name) == wanted then
+					t_insert(found, cell)
+					break
+				end
+			end
+		end
+		if found[1] then
+			local shown = { }
+			for _, cell in ipairs(found) do
+				if cell.shown then
+					t_insert(shown, cell)
+				end
+			end
+			local pool = shown[1] and shown or found
+			if pool[2] then
+				T.Fail("stat: '%s' is several Calcs tab cells; give the id of the one meant, or a section: %s.", stat, cellNameList(pool))
+			end
+			return pool[1]
+		end
+	end
+	local close = { }
+	for _, cell in ipairs(cells) do
+		if cell.shown and cellMatches(cell, stat) then
+			t_insert(close, cell)
+		end
+	end
+	T.Fail("stat: No Calcs tab cell is '%s'.%s", stat, close[1] and (" Close ones: " .. cellNameList(close) .. ".")
+		or " List the cells with a filter to find it.")
+end
+
+-- The columns of a breakdown table the window draws: those with a value in some row.
+local function drawnColumns(section)
+	local columns = { }
+	for _, column in ipairs(section.colList) do
+		for _, row in ipairs(section.rowList) do
+			if row[column.key] ~= nil then
+				t_insert(columns, column)
+				break
+			end
+		end
+	end
+	return columns
+end
+
+-- A breakdown line as the window draws it: its colours left out, its indent kept, the thousands separators
+-- the user's option adds (CalcBreakdownControl:Draw).
+local function drawnLine(line)
+	return (formatNumSep(StripEscapes(tostring(line))):gsub("%s+$", ""))
+end
+
+-- A table cell as the window draws it: numbers, ranges and notes with the thousands separators the user's
+-- option adds, other text as it is (CalcBreakdownControl:DrawBreakdownTable).
+local function drawnCell(value)
+	local text = tostring(value)
+	local _, letters = text:gsub("%a", " ")
+	local _, ranges = text:gsub(" to ", " ")
+	local _, brackets = text:gsub("%b()", " ")
+	if letters == 0 or ranges > 0 or brackets > 0 then
+		text = formatNumSep(text)
+	end
+	return clean(text)
+end
+
+-- Run fn, putting back what the breakdown pane writes on a cell's breakdowns, which the tab's own pane may
+-- show: it sorts a slots table in place and labels its rows (CalcBreakdownControl:AddBreakdownSection).
+local function keepingBreakdowns(view, cell, fn)
+	local actor = viewActor(view)
+	local kept = { }
+	for _, sectionData in ipairs(cell.colData) do
+		local name = sectionData.breakdown
+		local ns, field
+		if name then
+			ns, field = name:match("^(%a+)%.(%a+)$")
+		end
+		local breakdown = name and (ns and actor.breakdown[ns] and actor.breakdown[ns][field] or actor.breakdown[name])
+		if type(breakdown) == "table" and breakdown.slots then
+			local rows = { }
+			for i, row in ipairs(breakdown.slots) do
+				rows[i] = { row = row, sourceLabel = row.sourceLabel, sourceLabelTooltip = row.sourceLabelTooltip }
+			end
+			t_insert(kept, { slots = breakdown.slots, rows = rows })
+		end
+	end
+	local done, result = pcall(fn)
+	for _, entry in ipairs(kept) do
+		for i, saved in ipairs(entry.rows) do
+			entry.slots[i] = saved.row
+			saved.row.sourceLabel, saved.row.sourceLabelTooltip = saved.sourceLabel, saved.sourceLabelTooltip
+		end
+	end
+	if not done then
+		error(result, 0)
+	end
+	return result
+end
+
+-- A breakdown pane's sections, as the result gives them: lines of text, tables (with the columns the window
+-- draws, the rows cut at TABLE_ROWS_MAX), the radius of an area.
+local function breakdownSections(pane)
+	local sections = { }
+	for _, section in ipairs(pane.sectionList) do
+		if section.type == "TEXT" then
+			local lines = { }
+			for _, line in ipairs(section.lines) do
+				t_insert(lines, drawnLine(line))
+			end
+			t_insert(sections, { type = "lines", lines = T.Array(lines) })
+		elseif section.type == "TABLE" then
+			local columns, labels = drawnColumns(section), { }
+			for _, column in ipairs(columns) do
+				t_insert(labels, clean(column.label))
+			end
+			local rows = { }
+			for i = 1, math.min(#section.rowList, TABLE_ROWS_MAX) do
+				local row, values = section.rowList[i], { }
+				for c, column in ipairs(columns) do
+					values[c] = row[column.key] ~= nil and drawnCell(row[column.key]) or ""
+				end
+				t_insert(rows, T.Array(values))
+			end
+			t_insert(sections, {
+				type = "table",
+				label = clean(section.label),
+				footer = clean(section.footer),
+				columns = T.Array(labels),
+				rows = T.Array(rows),
+				rowsLeftOut = #section.rowList > TABLE_ROWS_MAX and #section.rowList - TABLE_ROWS_MAX or nil,
+			})
+		elseif section.type == "RADIUS" then
+			t_insert(sections, { type = "radius", radius = section.radius })
+		end
+	end
+	return sections
+end
+
+-- The breakdown the Calcs tab shows for a cell when it is hovered: CalcBreakdownControl:SetBreakdownData run
+-- on a stand-in for the tab's breakdown pane, which is left as it is.
+local function breakdownOf(view, cell)
+	local pane = setmetatable({ calcsTab = view, sectionList = { }, clearDisplayFunc = function() end }, common.classes.CalcBreakdownControl)
+	return keepingBreakdowns(view, cell, function()
+		pane:SetBreakdownData(cell.colData, false)
+		return breakdownSections(pane)
+	end)
+end
+
+-- calcs_breakdown with 'stat': the cell it names among cells, and its breakdown.
+local function cellBreakdown(view, cells, stat)
+	local cell = findCell(cells, stat)
+	local result = { view = describeView(view), cell = publicCell(view, cell, true), breakdown = T.Array() }
+	if not cell.shown then
+		result.note = "The Calcs tab does not show this cell for this skill, so it has no breakdown."
+		return result
+	end
+	if cell.hasBreakdown then
+		result.breakdown = T.Array(breakdownOf(view, cell))
+	end
+	if not result.breakdown[1] then
+		result.note = "The Calcs tab shows no breakdown for this cell."
+	end
+	return result
+end
+
+-- calcs_breakdown without 'stat': the cells the filter and the hidden ones asked for keep, in pages, and the
+-- sections they are in.
+local function cellList(view, cells, args)
+	local list, sections, seen = { }, { }, { }
+	for _, cell in ipairs(cells) do
+		if (cell.shown or args.includeHidden) and cellMatches(cell, args.filter) then
+			t_insert(list, cell)
+			if not seen[cell.section] then
+				seen[cell.section] = true
+				t_insert(sections, cell.section)
+			end
+		end
+	end
+	local page, paging = T.Page(list, args, CELLS_PAGE, CELLS_MAX)
+	local listed = { }
+	for _, cell in ipairs(page) do
+		t_insert(listed, publicCell(view, cell, args.includeHidden))
+	end
+	return {
+		view = describeView(view),
+		sections = T.Array(sections),
+		cells = T.Array(listed),
+		page = paging,
+	}
+end
+
 local VIEW_INPUT = {
 	group = { type = { "integer", "string" }, description = "The skill group the Calcs tab details, by position or label, as its Socket Group list (default: the tab's choice)." },
 	activeSkill = { type = { "integer", "string" }, description = "The group's active skill, by position or name, as the Active Skill list." },
@@ -458,6 +710,9 @@ local VIEW_INPUT = {
 }
 
 local CALCS_INPUT = {
+	stat = { type = "string", maxLength = 100, description = "One cell to break down, as hovering it in the tab does: by its id "
+		.. "(as listed), the output it shows ('Life', 'AverageHit', 'FireResist'), the breakdown it shows, "
+		.. "or its labels ('Life Total', 'Fire Resist'); with 'section' among that section's cells." },
 	filter = { type = "string", maxLength = 100, description = "Only cells whose section, subsection, row, column or output name hold every word ('crit chance', 'fire resist')." },
 	section = { type = "string", maxLength = 100, description = "Only cells of this section or subsection, by its name ('Life', 'Offence', 'Resists')." },
 	includeHidden = { type = "boolean", description = "Also list the cells the tab hides for this skill (without a value)." },
@@ -475,37 +730,35 @@ T.Tool {
 		.. "and whether it has a breakdown), in the tab's order, in pages, narrowed with 'filter' words and 'section'. The tab "
 		.. "details one skill in one calculation mode; 'group', 'activeSkill', 'statSet', 'skillPart', 'mode' and 'minion' choose "
 		.. "another for this call, as its dropdowns would, one after another, and the result's 'view' says what is shown and what "
-		.. "the dropdowns offer. The tab's own selection is put back afterwards; nothing in the build changes.",
+		.. "the dropdowns offer. With 'stat', one cell's breakdown, as hovering it shows it: the formula's lines, the tables of "
+		.. "modifiers (value, stat, skill types, notes, source, source name), items or damage types, at most " .. TABLE_ROWS_MAX
+		.. " rows each (the rest counted in 'rowsLeftOut'), the radius of an area. The tab's own selection and breakdown are "
+		.. "put back afterwards; nothing in the build changes.",
 	readOnly = true,
 	idempotent = true,
 	input = CALCS_INPUT,
 	run = function(args)
 		local build = T.Build()
-		build:ProcessBuildFlag()
-		return withCalcsView(build, args, function(view)
-			local list, sections, seen = { }, { }, { }
-			local wanted = args.section and normalise(args.section)
-			for _, cell in ipairs(collectCells(view)) do
-				if (cell.shown or args.includeHidden) and cellMatches(cell, args.filter)
-					and (not wanted or normalise(cell.section) == wanted or normalise(cell.subsection) == wanted) then
-					t_insert(list, cell)
-					if not seen[cell.section] then
-						seen[cell.section] = true
-						t_insert(sections, cell.section)
-					end
+		if args.stat then
+			for _, key in ipairs({ "filter", "includeHidden", "limit", "offset" }) do
+				if args[key] ~= nil then
+					T.Fail("'%s' is for listing cells; with 'stat', give only the cell and the view (and 'section' to narrow the cells).", key)
 				end
 			end
-			local page, paging = T.Page(list, args, CELLS_PAGE, CELLS_MAX)
+		end
+		build:ProcessBuildFlag()
+		return withCalcsView(build, args, function(view)
+			local wanted = args.section and normalise(args.section)
 			local cells = { }
-			for _, cell in ipairs(page) do
-				t_insert(cells, publicCell(view, cell, args.includeHidden))
+			for _, cell in ipairs(collectCells(view)) do
+				if not wanted or normalise(cell.section) == wanted or normalise(cell.subsection) == wanted then
+					t_insert(cells, cell)
+				end
 			end
-			return {
-				view = describeView(view),
-				sections = T.Array(sections),
-				cells = T.Array(cells),
-				page = paging,
-			}
+			if args.stat then
+				return cellBreakdown(view, cells, args.stat)
+			end
+			return cellList(view, cells, args)
 		end)
 	end,
 }

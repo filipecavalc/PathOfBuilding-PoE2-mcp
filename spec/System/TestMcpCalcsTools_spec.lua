@@ -829,6 +829,163 @@ describe("MCP calcs tools", function()
 			assert.is_true(#tab.controls.breakdown.sectionList > 0)
 		end)
 
+		-- The first row of a breakdown's tables in which some value holds text, and its table.
+		local function rowWith(breakdown, text)
+			for _, section in ipairs(breakdown) do
+				for _, row in ipairs(section.rows or { }) do
+					for _, value in ipairs(row) do
+						if value:find(text, 1, true) then
+							return row, section
+						end
+					end
+				end
+			end
+		end
+
+		it("breaks a cell down as hovering it does: the lines, and the modifiers with their source", function()
+			local tab = build.calcsTab
+			local before = calcsSnapshot()
+			local pinned = #(tab.controls.breakdown.sectionList or { })
+			-- The Life total: its formula's lines
+			local total = ok("calcs_breakdown", { stat = "Life" })
+			assert.are.same(before, calcsSnapshot())
+			assert.are.equals(pinned, #(tab.controls.breakdown.sectionList or { }))
+			assert.are.equals("Total", total.cell.row)
+			assert.are.equals("lines", total.breakdown[1].type)
+			assert.is_truthy(total.breakdown[1].lines[#total.breakdown[1].lines]:find(total.cell.value, 1, true))
+			-- Its base: the modifiers, with their source
+			local result = ok("calcs_breakdown", { stat = "Life Total Base" })
+			assert.are.equals("Total Base", result.cell.row)
+			local row, section = rowWith(result.breakdown, "Onslaught Glance")
+			assert.is_truthy(row, "no row for the helmet")
+			assert.is_true(contains(section.columns, "Source Name"))
+			assert.is_true(contains(row, "37"))
+			-- By id, the same cell
+			assert.are.equals(result.cell.id, ok("calcs_breakdown", { stat = result.cell.id }).cell.id)
+		end)
+
+		it("breaks a cell down into its lines, then its modifiers, as hovering it shows them", function()
+			local result = ok("calcs_breakdown", { stat = "Lightning Resist" })
+			assert.are.equals("Resist", result.cell.section)
+			assert.are.equals("lines", result.breakdown[1].type)
+			local row = rowWith(result.breakdown, "Onslaught Glance")
+			assert.is_truthy(row, "no row for the helmet's resistance")
+			assert.are.equals("+23 base", row[1])
+			-- A subsection's title, by its name; an output name means the row that shows it
+			assert.are.equals("Resist/1/title", ok("calcs_breakdown", { stat = "resists" }).cell.id)
+			assert.are.equals("Total", ok("calcs_breakdown", { stat = "energy shield" }).cell.row)
+		end)
+
+		it("leaves the order of a slots table pinned in the tab as it is", function()
+			local tab = build.calcsTab
+			local armours
+			for _, section in ipairs(tab.sectionList) do
+				if section.id == "EnergyShield" then
+					for _, rowData in ipairs(section.subSection[1].data) do
+						if rowData.label == "Total" then
+							armours = rowData[1]
+						end
+					end
+				end
+			end
+			equip(BELT, "Belt")
+			equip("Rarity: NORMAL\nVile Robe", "Body Armour")
+			tab:SetDisplayStat(armours, true)
+			local slots = tab.calcsEnv.player.breakdown.EnergyShield.slots
+			assert.is_true(#slots > 1)
+			-- An order and labels the breakdown pane would not leave: the smallest base first, marked rows
+			table.sort(slots, function(a, b)
+				return a.base < b.base
+			end)
+			local order = { }
+			for i, row in ipairs(slots) do
+				row.sourceLabel = "pinned " .. i
+				order[i] = { row, row.sourceLabel }
+			end
+			ok("calcs_breakdown", { stat = "EnergyShield" })
+			for i, row in ipairs(slots) do
+				assert.are.equals(order[i][1], row)
+				assert.are.equals(order[i][2], row.sourceLabel)
+			end
+		end)
+
+		it("breaks a total down by the items it comes from", function()
+			local message = fails("calcs_breakdown", { stat = "Base from Armours" })
+			assert.is_truthy(message:find("EnergyShield/1/1/1", 1, true), message)
+			local result = ok("calcs_breakdown", { stat = "Base from Armours", section = "energy shield" })
+			local row, section = rowWith(result.breakdown, "Onslaught Glance")
+			assert.is_truthy(row, "no row for the helmet")
+			assert.are.same({ "Value", "Source", "Name" }, section.columns)
+			assert.are.equals("Helmet", row[2])
+		end)
+
+		it("says when the tab hides a cell for the skill or shows no breakdown for it", function()
+			local hidden
+			for _, cell in ipairs(ok("calcs_breakdown", { includeHidden = true, section = "Bleed", limit = 200 }).cells) do
+				if cell.shown == false and cell.row then
+					hidden = cell
+					break
+				end
+			end
+			assert.is_truthy(hidden, "no hidden cell")
+			local result = ok("calcs_breakdown", { stat = hidden.id })
+			assert.are.same({ }, result.breakdown)
+			assert.is_truthy(result.note:find("does not show this cell", 1, true), result.note)
+			result = ok("calcs_breakdown", { stat = "Life/1/title" })
+			assert.is_truthy(result.note:find("no breakdown", 1, true), result.note)
+		end)
+
+		it("refuses a name several cells or none answer to, with their ids", function()
+			-- A row label several sections share
+			local byRow, shared = { }, nil
+			for _, cell in ipairs(ok("calcs_breakdown", { limit = 200 }).cells) do
+				if cell.row and not cell.column then
+					if byRow[cell.row] and byRow[cell.row] ~= cell.section then
+						shared = cell.row
+						break
+					end
+					byRow[cell.row] = cell.section
+				end
+			end
+			assert.is_truthy(shared, "no shared row label")
+			local message = fails("calcs_breakdown", { stat = shared })
+			assert.is_truthy(message:find("is several Calcs tab cells", 1, true), message)
+			message = fails("calcs_breakdown", { stat = "Nothing Like This" })
+			assert.is_truthy(message:find("No Calcs tab cell is 'Nothing Like This'", 1, true), message)
+			message = fails("calcs_breakdown", { stat = "Life", limit = 10 })
+			assert.is_truthy(message:find("'limit' is for listing cells", 1, true), message)
+		end)
+
+		it("cuts a long table, saying how many rows were left out", function()
+			local lines = { }
+			for i = 1, 120 do
+				lines[i] = "+1 to maximum Life"
+			end
+			build.configTab.configSets[build.configTab.activeConfigSetId].customModsList[1] = { title = "Many", text = table.concat(lines, "\n"), enabled = true }
+			build.configTab:BuildModList()
+			frame()
+			local result = ok("calcs_breakdown", { stat = "Life Total Base" })
+			local _, section = rowWith(result.breakdown, "Custom")
+			assert.is_truthy(section, "no row for the custom modifiers")
+			assert.are.equals(100, #section.rows)
+			assert.is_true(section.rowsLeftOut >= 20)
+		end)
+
+		it("breaks the minion's stats down", function()
+			build.skillsTab:PasteSocketGroup("Raise Zombie 20/0  1")
+			frame()
+			local result = ok("calcs_breakdown", { group = 2, minion = true, stat = "Life Total Base" })
+			assert.are.equals("minion", result.view.actor)
+			-- The minion's own modifiers: a table, without the player's helmet
+			assert.are.equals("table", result.breakdown[1].type)
+			assert.is_true(#result.breakdown[1].rows > 0)
+			assert.is_nil(rowWith(result.breakdown, "Onslaught Glance"))
+			-- The minion's Life total has no breakdown in the tab
+			result = ok("calcs_breakdown", { group = 2, minion = true, stat = "Life" })
+			assert.are.same({ }, result.breakdown)
+			assert.is_truthy(result.note:find("no breakdown", 1, true), result.note)
+		end)
+
 		it("refuses a skill group, skill or minion the tab does not offer, with the choices", function()
 			local message = fails("calcs_breakdown", { group = 5 })
 			assert.is_truthy(message:find("group: No skill group is '5'", 1, true), message)
