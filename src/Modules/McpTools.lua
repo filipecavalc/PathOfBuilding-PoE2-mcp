@@ -83,8 +83,189 @@ local INSTRUCTIONS = t_concat({
 	"import_character imports the user's own characters once they signed in on the Import/Export tab; only the user can sign in.",
 	"To see what an item, a rune, flasks or charms, passives or Configuration options would change before changing anything, use simulate; to see how a number is made, read the Calcs tab with calcs_breakdown and break a cell down with its 'stat'.",
 	"For the trade site, trade_query builds the Items tab Trader's weighted search for a slot, trade_search runs a search and measures the listings on the build, and trade_price prices an item pasted from the game; the trade site allows few searches, so search only when the user asks.",
+	"For loadouts (a tree, an item set, a skill set and a configuration set that go together), read them with loadouts_get; loadouts_set switches loadouts and creates, copies, renames and deletes them as the Manage dialog does.",
+	"For the spectre and beast libraries (the monsters Spectre and Companion skills choose from), use skills_minions; then pick the main skill's minion with skills_set.",
+	"items_craft crafts items (bases, prefixes and suffixes, Add modifier sources, anoints) and only returns their text; try one with simulate and equip it with items_set.",
+	"For the Party tab (other party members' auras, curses and the rest, from builds exported with Export Support), read it with party_get and change it with party_set; party_set also turns the open build's own Export Support on or off.",
+	"builds_manage copies, renames, moves and deletes saved builds and folders, build_export_planner writes .build files for the in-game build planner, and build_upload publishes the build and returns its link; deleting and uploading need the user's agreement (user_agreed).",
+	"The prompts price_check, analyze_build, best_upgrade and party_setup walk through common jobs with these tools.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
+
+-- MCP prompts: ready requests a client offers its user (often as slash commands), each a user message that walks the
+-- client through the tools for one job. Every tool a prompt names must exist (spec/System/TestMcpPrompts_spec.lua).
+local LANGUAGE = "Answer in the language the user writes in. Keep game terms (item, base, mod, gem, skill, passive and "
+	.. "stat names) exactly as Path of Building shows them, untranslated."
+
+local PROMPTS = {
+	{
+		name = "price_check",
+		title = "Price check an item",
+		description = "Prices an item the user wants to sell: quick sale, fair and ceiling prices from comparable trade site "
+			.. "listings, with what the price is based on and how to list it.",
+		arguments = {
+			{ name = "item", description = "The item text as the game copies it (Ctrl+Alt+C; Ctrl+C works too).", required = true },
+		},
+		text = function(args)
+			return t_concat({
+				"Price this Path of Exile 2 item, which the user wants to sell. The item, as the game copies it:",
+				"",
+				args.item,
+				"",
+				"Do everything yourself with Path of Building's tools: do not ask the user to open links, click or copy listings. "
+					.. "Never guess a price; if something is missing, say what.",
+				"",
+				"Steps:",
+				"1. Call trade_price with 'item' set to the text above, as it is. Pass 'league' only if the user names one; "
+					.. "otherwise the tool picks it. It reads the item, picks what drives its price, runs at most 3 searches of "
+					.. "Instant Buyout listings (loosening or tightening them itself), converts every price with the Currency "
+					.. "Exchange rates and sums up the cheapest listings. It needs Path of Building logged in to Path of Exile "
+					.. "(the Import/Export tab's 'Authorize with Path of Exile'), except for bulk items, and no build. If it "
+					.. "says Path of Building is not logged in, ask the user to log in there, and stop.",
+				"2. Read 'verdict':",
+				"   - 'priced': use price.quickSale, price.fair and price.ceiling, 'confidence', 'reasons', 'notes', "
+					.. "'filters', 'searches' and 'link'.",
+				"   - 'cheap': it sells for under an exalted orb. Answer \"vendor it, or under 1 exalted orb\", with how many "
+					.. "listings were found and the cheapest price, without refining.",
+				"   - 'bulk' (currency, runes, soul cores, gems, fragments, essences, omens): trade_price priced it itself, "
+					.. "per item ('each') and for the stack ('stack'); 'source' says whether from the Currency Exchange or "
+					.. "from the offers on the trade site's currency exchange.",
+				"   - 'not found': no recent comparable listings. For an item that is not bulk, call trade_price again with "
+					.. "'drop' set to the key of the least important filter (the last in 'filters'). If there are still none, "
+					.. "say the item needs pricing by hand and give the last search's 'link'.",
+				"   - 'not priced': the listings, or the bulk item, are only in currencies with no Currency Exchange rate; "
+					.. "say so, with 'reasons'.",
+				"3. If the confidence is low, explain why from 'reasons'. Refine (with 'drop', or a 'query' of your own) only "
+					.. "if the user asks.",
+				"4. If the trade site's rate limit stops it, wait the seconds it says and try once more. Price one item at a time.",
+				"",
+				"Answer in this format:",
+				"- Range: quick sale, fair and ceiling, in exalted orbs, with the divine orb equivalent when over about 1 "
+					.. "divine ('divineInExalted' is the rate). For a bulk item, per item and for the stack.",
+				"- Basis:",
+				"  - how many comparable listings were found and how many went into the price ('searches': total and listings);",
+				"  - the search used and what it asked for ('filters': each one's text and minimum; 'item': base, rarity, "
+					.. "item level, corruption);",
+				"  - the confidence;",
+				"  - the link ('link') for the user to check.",
+				"- Why:",
+				"  - the 2 or 3 things that drive the price (the first entries of 'filters');",
+				"  - what the search loosened or tightened ('notes');",
+				"  - the item's lines the trade site has no filter for ('unmatched'), if any.",
+				"- How to list it:",
+				"  - in exalted orbs below about 1 divine, in divine orbs above;",
+				"  - an Instant Buyout listing sells at its price without asking, so check the price before listing;",
+				"  - if it does not sell in about a day, lower it to the fair or the quick sale price.",
+				"",
+				"Rules:",
+				"- Read only: never buy, never message a seller, never list the item.",
+				"- Speak only of what the result shows. 'filters' holds everything the search asked for: do not say a filter "
+					.. "was missing without looking there, and do not move the range on a hunch (\"it should be worth more "
+					.. "because...\"). If you think something was left out, say what, and offer a search with 'query' or 'drop'.",
+				"- The numbers are Path of Building's and can differ from the lines as pasted (defences and weapon damage are "
+					.. "the item's totals). Use the tool's numbers, and if you quote a line, give both values.",
+				"- If the text was copied with Ctrl+C (no modifier tiers in it), say that Ctrl+Alt+C gives a more exact price.",
+				"- Reach the trade site only through Path of Building's tools, never from a terminal or a browser. Never ask "
+					.. "for a cookie, a token or a password.",
+				"- " .. LANGUAGE,
+			}, "\n")
+		end,
+	},
+	{
+		name = "analyze_build",
+		title = "Analyze the open build",
+		description = "Reviews the build open in Path of Building: offence, defence, warnings and the changes that would help "
+			.. "most, measured before they are recommended.",
+		arguments = {
+			{ name = "focus", description = "What to focus on, for example 'bossing', 'mapping' or 'defence' (optional).", required = false },
+		},
+		text = function(args)
+			return t_concat({
+				"Analyze the Path of Exile 2 build open in Path of Building" .. (args.focus and (", focusing on " .. args.focus) or "") .. ".",
+				"",
+				"1. Call app_status. If no build is open, ask the user which one to open (builds_list lists the saved ones; "
+					.. "build_open opens one), and stop until they say.",
+				"2. Read build_stats (the side bar, Path of Building's warnings, the main skill) and config_get: the enemy, "
+					.. "buffs and conditions the numbers assume. Say which assumptions matter.",
+				"3. Read the build with tree_get, items_get and skills_get, and build_notes for the author's own notes.",
+				"4. Report its strengths and weaknesses, and every warning Path of Building shows. To explain where a number "
+					.. "comes from, read it with calcs_breakdown.",
+				"5. Look for the changes that would help most: tree_node_power for passives, skills_rank_supports for gems, "
+					.. "items_db_search for uniques. Measure every change with simulate before recommending it, and quote the "
+					.. "numbers it returns; never estimate them.",
+				"6. Do not change the build unless the user asks. If they do, say what changed; nothing is saved until build_save.",
+				"",
+				LANGUAGE,
+			}, "\n")
+		end,
+	},
+	{
+		name = "best_upgrade",
+		title = "Find the best upgrade",
+		description = "Finds and measures item upgrades for the open build: uniques, rare templates and, when the user "
+			.. "agrees, trade site listings, ranked by what each would change.",
+		arguments = {
+			{ name = "slot", description = "The slot to upgrade, for example 'Helmet' or 'Ring 1' (optional: otherwise the weakest).", required = false },
+			{ name = "budget", description = "The most to spend, for example '20 exalted' or '2 divine' (optional).", required = false },
+		},
+		text = function(args)
+			return t_concat({
+				"Find the best item upgrade for the Path of Exile 2 build open in Path of Building"
+					.. (args.slot and (", for the " .. args.slot .. " slot") or "")
+					.. (args.budget and (", spending at most " .. args.budget) or "") .. ".",
+				"",
+				"1. Read build_stats (resistances, attributes, Spirit, warnings) and items_get (the items equipped"
+					.. (args.slot and ", and the one in that slot" or "") .. ").",
+				args.slot and "2. Say what the current item gives and what the build lacks."
+					or "2. Pick the 2 or 3 slots most worth upgrading (a weak item, missing resistances or attributes) and say why.",
+				"3. Find candidates:",
+				"   - uniques and Path of Building's rare templates with items_db_search (sorted by the stat that matters);",
+				"   - an item made to order with items_craft, which returns its text;",
+				"   - the trade site: trade_query builds the Items tab Trader's weighted search for a slot, and trade_search runs "
+					.. "it and measures every listing on the build, with its price"
+					.. (args.budget and " (pass the budget as 'maxPrice' and 'maxPriceCurrency')" or "")
+					.. ". It needs Path of Building logged in to Path of Exile, and the trade site allows few searches: "
+					.. (args.budget and "search once per slot." or "search only if the user agrees."),
+				"4. Measure every candidate with simulate in that slot and rank them by the change it measures, with unmet "
+					.. "attribute requirements and prices. Quote the numbers; never estimate them.",
+				"5. Equip one with items_set only if the user asks. Nothing is bought: give the trade listing for the user to buy.",
+				"",
+				LANGUAGE,
+			}, "\n")
+		end,
+	},
+	{
+		name = "party_setup",
+		title = "Set up a party member",
+		description = "Imports a support player's build into the open build's Party tab and shows what their auras, curses "
+			.. "and buffs change.",
+		arguments = {
+			{ name = "support", description = "The support player's build code or build link (pobb.in, poe.ninja, ...), exported with Export Support.", required = true },
+		},
+		text = function(args)
+			return t_concat({
+				"Add this support player's build to the Party tab of the Path of Exile 2 build open in Path of Building:",
+				"",
+				args.support,
+				"",
+				"1. Read party_get: what is imported now and whether party effects are on. If something is imported already, "
+					.. "ask the user whether to add to it or replace it before importing.",
+				"2. Import the build above with party_set. If it carries no party data, say the support player has to turn on "
+					.. "Export Support in their build's Import/Export tab and share the build again.",
+				"3. Say what was imported (auras, curses, warcries, buffs, enemy conditions) and the side bar changes party_set "
+					.. "reports. Check config_get for options the party effects depend on.",
+				"4. Change nothing else unless the user asks; nothing is saved until build_save.",
+				"",
+				LANGUAGE,
+			}, "\n")
+		end,
+	},
+}
+
+local promptsByName = { }
+for _, def in ipairs(PROMPTS) do
+	promptsByName[def.name] = def
+end
 
 local Registry = { }
 Registry.__index = Registry
@@ -112,6 +293,18 @@ function M.New(deps)
 		end,
 		call = function(def, args, finish)
 			return registry:Call(def, args, finish)
+		end,
+	}
+	-- The prompts, for the protocol, which checks their arguments before get.
+	registry.prompts = {
+		list = function()
+			return PROMPTS
+		end,
+		find = function(name)
+			return promptsByName[name]
+		end,
+		get = function(def, args)
+			return { def.text(args) }
 		end,
 	}
 	return registry
@@ -609,6 +802,9 @@ local TOOL_FILES = { "Build", "Config", "Skills", "Items", "Tree",
 	"Import",
 	"Calcs",
 	"Trade",
+	"Loadouts",
+	"Party",
+	"Crafting",
 }
 
 --- A registry with every tool file loaded, as the server uses.

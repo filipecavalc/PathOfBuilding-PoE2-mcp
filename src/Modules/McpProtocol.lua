@@ -285,6 +285,9 @@ Server.__index = Server
 ---   tokenHint string: where the user finds the token, for the 401 message
 ---   tools table: { list = function() -> defs, find = function(name) -> def|nil, call = function(def, args, done) }
 ---     done(result) with a JSON-able table, or done(nil, message) for a tool error
+---   prompts table|nil: { list = function() -> defs, find = function(name) -> def|nil, get = function(def, args) -> texts }
+---     def = { name, title, description, arguments = { { name, description, required } } }; texts are the user
+---     messages. Arguments are checked here first. Without it, no prompts are offered.
 ---   log function|nil: log(entry) once per request; entry = { status, method, detail, ok, message }
 function M.New(options)
 	return setmetatable({ options = options }, Server)
@@ -451,7 +454,7 @@ function Server:HandleHttp(request, respond)
 	end
 	params = params or M.Object()
 
-	if message.method == "tools/call" then
+	if message.method == "tools/call" or message.method == "prompts/get" then
 		logEntry.detail = params.name
 	end
 	local meta = isObject(params._meta) and params._meta or nil
@@ -518,8 +521,10 @@ function Server:CheckModernRequest(method, params, meta, headers)
 	if not isObject(meta[META_CAPABILITIES]) then
 		return { status = 400, code = INVALID_PARAMS, message = "params._meta[\"" .. META_CAPABILITIES .. "\"] must be an object" }
 	end
-	if method == "tools/call" and type(params.name) ~= "string" then
-		return { status = 400, code = INVALID_PARAMS, message = "params.name must be the name of a tool" }
+	-- Requests for one named thing mirror its name in Mcp-Name.
+	local named = method == "tools/call" or (method == "prompts/get" and self.options.prompts ~= nil)
+	if named and type(params.name) ~= "string" then
+		return { status = 400, code = INVALID_PARAMS, message = "params.name must be the name of a " .. (method == "tools/call" and "tool" or "prompt") }
 	end
 	local function mismatch(header, expected)
 		local value = decodeHeaderValue(headers[header:lower()])
@@ -530,12 +535,16 @@ function Server:CheckModernRequest(method, params, meta, headers)
 	end
 	return mismatch("MCP-Protocol-Version", version)
 		or mismatch("Mcp-Method", method)
-		or (method == "tools/call" and mismatch("Mcp-Name", params.name))
+		or (named and mismatch("Mcp-Name", params.name))
 		or nil
 end
 
 function Server:Capabilities()
-	return M.Object({ tools = M.Object({ listChanged = false }) })
+	local capabilities = M.Object({ tools = M.Object({ listChanged = false }) })
+	if self.options.prompts then
+		capabilities.prompts = M.Object({ listChanged = false })
+	end
+	return capabilities
 end
 
 function Server:ServerInfo()
@@ -610,8 +619,88 @@ function Server:Dispatch(modern, method, params, finish)
 		return finish(modern and cacheable(result) or result)
 	elseif method == "tools/call" then
 		return self:CallTool(modern, params, finish)
+	elseif method == "prompts/list" and self.options.prompts then
+		local result = { prompts = self:PromptList() }
+		return finish(modern and cacheable(result) or result)
+	elseif method == "prompts/get" and self.options.prompts then
+		return self:GetPrompt(params, finish)
 	end
 	return finish(nil, { status = modern and 404 or 200, code = METHOD_NOT_FOUND, message = "Method not found: " .. method })
+end
+
+function Server:PromptList()
+	local list = { }
+	for _, def in ipairs(self.options.prompts.list()) do
+		local arguments = { }
+		for _, arg in ipairs(def.arguments or { }) do
+			t_insert(arguments, { name = arg.name, description = arg.description, required = arg.required == true })
+		end
+		t_insert(list, { name = def.name, title = def.title, description = def.description, arguments = M.Array(arguments) })
+	end
+	return M.Array(list)
+end
+
+-- Prompt arguments are strings by name (the specification's map of strings). Unknown names are refused, and a
+-- required one must be given and not blank. Returns the arguments given, blank optional ones left out, or nil and why.
+local function checkPromptArguments(def, args)
+	local known, names = { }, { }
+	for _, arg in ipairs(def.arguments or { }) do
+		known[arg.name] = true
+		t_insert(names, arg.name)
+	end
+	local keys = { }
+	for name in pairs(args) do
+		t_insert(keys, tostring(name))
+	end
+	table.sort(keys)
+	local given, errors = { }, { }
+	for _, name in ipairs(keys) do
+		local value = args[name]
+		if not known[name] then
+			t_insert(errors, s_format("%s is not an argument of %s (its arguments: %s)", name, def.name, names[1] and t_concat(names, ", ") or "none"))
+		elseif type(value) ~= "string" then
+			t_insert(errors, s_format("%s must be a string", name))
+		elseif value:match("%S") then
+			given[name] = value
+		end
+	end
+	for _, arg in ipairs(def.arguments or { }) do
+		local value = args[arg.name]
+		if arg.required and (value == nil or (type(value) == "string" and not given[arg.name])) then
+			t_insert(errors, s_format("%s is required", arg.name))
+		end
+	end
+	if errors[1] then
+		return nil, t_concat(errors, "; ")
+	end
+	return given
+end
+
+function Server:GetPrompt(params, finish)
+	local prompts = self.options.prompts
+	local def = type(params.name) == "string" and prompts.find(params.name)
+	if not def then
+		local names = { }
+		for _, other in ipairs(prompts.list()) do
+			t_insert(names, other.name)
+		end
+		return finish(nil, { code = INVALID_PARAMS, message = s_format("Unknown prompt: %s (the prompts: %s)", tostring(params.name), t_concat(names, ", ")) })
+	end
+	local args = params.arguments
+	if args == nil then
+		args = M.Object()
+	elseif not isObject(args) then
+		return finish(nil, { code = INVALID_PARAMS, message = "arguments must be an object" })
+	end
+	local given, invalid = checkPromptArguments(def, args)
+	if not given then
+		return finish(nil, { code = INVALID_PARAMS, message = "Invalid arguments: " .. invalid })
+	end
+	local messages = { }
+	for _, text in ipairs(prompts.get(def, given)) do
+		t_insert(messages, { role = "user", content = { type = "text", text = text } })
+	end
+	return finish({ description = def.description, messages = M.Array(messages) })
 end
 
 function Server:CallTool(modern, params, finish)

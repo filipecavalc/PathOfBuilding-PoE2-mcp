@@ -194,6 +194,7 @@ function Server:NewProtocol()
 		instructions = self:Tools().instructions,
 		tokenHint = "copy it from Path of Building (PoE2): Options, Local MCP server, Configure",
 		tools = self:Tools().tools,
+		prompts = self:Tools().prompts,
 		log = function(entry)
 			self:AddLog(entry)
 		end,
