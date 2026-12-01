@@ -167,8 +167,54 @@ local function jewelSocket(build, node)
 	}
 end
 
+-- The passives items grant ("Allocates X": anoints, jewels), as the calculation adds them to the tree
+-- (CalcSetup's GrantedPassive), with the item and slot that grant each. Only those the calculation added
+-- count: an item in the weapon set it does not calculate with grants nothing. The copies of the amulet's
+-- mods its bonus effect adds come later than the grants, so they grant nothing.
+local function grantedByItems(build)
+	local env = build.calcsTab.mainEnv
+	local list = { }
+	if not (env and env.grantedPassives and env.modDB) then
+		return T.Array(list)
+	end
+	local slotOf = { }
+	for slotName, item in pairs(env.player.itemList) do
+		if type(item) == "table" and item.id and (not slotOf[item.id] or slotName < slotOf[item.id]) then
+			slotOf[item.id] = slotName
+		end
+	end
+	local seen = { }
+	for _, entry in ipairs(env.modDB:Tabulate("LIST", nil, "GrantedPassive")) do
+		local itemId = tonumber((entry.mod.source or ""):match("^Item:(%-?%d+):"))
+		local item = itemId and build.itemsTab.items[itemId]
+		for _, node in ipairs(itemId and env.spec:ResolveGrantedPassiveNodes(entry.value) or { }) do
+			local key = node.id .. "|" .. itemId
+			if env.grantedPassives[node.id] and not seen[key] then
+				seen[key] = true
+				t_insert(list, {
+					id = node.id,
+					name = clean(node.dn),
+					type = node.type,
+					item = item and { id = item.id, name = item.name } or nil,
+					slot = slotOf[itemId],
+					alsoAllocated = build.spec.allocNodes[node.id] and true or nil,
+				})
+			end
+		end
+	end
+	t_sort(list, function(a, b)
+		if a.id ~= b.id then
+			return a.id < b.id
+		end
+		return (a.slot or "") < (b.slot or "")
+	end)
+	return T.Array(list)
+end
+
 -- Measured on 3 real builds (a level 80 Ranger, a level 93 Blood Mage and a level 94 Acolyte of Chayula with an
--- older tree): the summary 2.1 to 3.3 KB, a page of 200 nodes at most 16 KB.
+-- older tree): the summary 2.1 to 3.3 KB, a page of 200 nodes at most 16 KB. With the passives items grant, the
+-- Blood Mage's summary is 3.4 KB: each granted passive adds about 130 bytes (an anoint on every item that takes
+-- one and a jewel or two add under 2 KB).
 T.Tool {
 	name = "tree_get",
 	title = "Read the passive tree",
@@ -177,8 +223,9 @@ T.Tool {
 		.. "Weapon Set 2 and ascendancy points, used and available, the required level and act), Path of Building's warnings about "
 		.. "points, the allocated keystones, notables and ascendancy nodes, the nodes allocated in each weapon set, the attribute "
 		.. "nodes by the attribute chosen, the ascendancy options chosen on a multiple choice node ('optionOf'), the allocated "
-		.. "jewel sockets with the Items tab's label ('Socket #n') and the jewel in them, and the tree list (index, title, class, "
-		.. "points). Nodes come with their ids for tree_set. Pass detail 'nodes' to page through every allocated node with its "
+		.. "jewel sockets with the Items tab's label ('Socket #n') and the jewel in them, the passives items grant ('grantedByItems': "
+		.. "anoints and other 'Allocates' lines, as the calculation adds them, with the item and slot), and the tree list (index, "
+		.. "title, class, points). Nodes come with their ids for tree_set. Pass detail 'nodes' to page through every allocated node with its "
 		.. "type, weapon set and stats (then only the tree and the nodes come back). tree_search finds nodes that are not allocated.",
 	readOnly = true,
 	idempotent = true,
@@ -250,6 +297,7 @@ T.Tool {
 		result.weaponSet2 = T.Array(weaponSets[2])
 		result.attributes = attributes
 		result.jewelSockets = T.Array(sockets)
+		result.grantedByItems = grantedByItems(build)
 		return result
 	end,
 }

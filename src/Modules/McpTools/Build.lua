@@ -755,7 +755,7 @@ T.Tool {
 	description = "Saves the open build, like PoB's Save and Save As. Without 'name' it saves to the build's own file (a build "
 		.. "opened from a code, link or 'new' has none: give a name). With 'name' it saves under that name in the builds folder "
 		.. "(optionally in 'folder') and the window then works on that file. It never replaces a different existing file unless "
-		.. "overwrite is true. This is the only tool that writes build files.",
+		.. "overwrite is true. Only this tool writes the open build to its file (builds_manage copies and moves saved files).",
 	destructive = true,
 	idempotent = true,
 	input = {
@@ -809,6 +809,583 @@ T.Tool {
 		end
 		build.spec:SetWindowTitleWithBuildClass()
 		return { saved = (build.dbFileSubPath or "") .. build.buildName .. ".xml", build = buildSummary(build) }
+	end,
+}
+
+------------------------------------------------------------------------------
+-- The Import/Export tab's export to the in-game build planner (Modules/BuildExportPoE2).
+
+local BuildExportPoE2 = require("Modules.BuildExportPoE2")
+
+-- What a .build file does not hold, as Modules/BuildExportPoE2 writes it.
+local PLANNER_LEFT_OUT = {
+	"the Configuration tab, the character level and the main skill",
+	"the items themselves: each slot gets only a note (its own note, or the item's name and mods as text with generated_item_text); jewels are left out",
+	"gem levels and quality, except as a gem's note text ('Level 20, 20% Quality')",
+	"disabled skill groups and gems, and every active skill of a group but the one chosen",
+	"the attribute chosen on attribute passives",
+}
+
+-- Text for the planner file as the tab's boxes take it: one line, or lines for the description.
+local function plannerText(text, what, multiline)
+	if text == nil then
+		return nil
+	end
+	text = text:gsub("\r\n", "\n")
+	if (multiline and text:find("[%z\1-\8\11-\31\127]")) or (not multiline and text:find("%c")) then
+		T.Fail("%s cannot contain %s or other control characters.", what, multiline and "them (tabs and line breaks are fine)" or "line breaks, tabs")
+	end
+	return text
+end
+
+-- Fail if a skill set has gems Path of Building does not know (no gem data) next to a gem the export writes:
+-- Modules/BuildExportPoE2 raises an error on them (old builds keep gems since renamed or removed).
+local function checkPlannerGems(skillsTab, skillSetId)
+	local skillSet = skillsTab.skillSets[skillSetId]
+	local unknown = { }
+	for index, group in ipairs(skillSet and skillSet.socketGroupList or { }) do
+		local written = false
+		for _, gem in ipairs(group.enabled ~= false and group.gemList or { }) do
+			written = written or (gem.gemData and gem.gemData.gameId ~= nil)
+		end
+		for _, gem in ipairs(written and group.gemList or { }) do
+			if gem.enabled ~= false and not gem.gemData then
+				t_insert(unknown, s_format("'%s' in skill group %d", gem.nameSpec or "?", index))
+			end
+		end
+	end
+	if unknown[1] then
+		T.Fail("Path of Building's planner export fails on gems it does not know: %s, in skill set '%s'. Remove or replace them in the "
+			.. "Skills tab first (skills_set), or export another skill set; nothing was written.", t_concat(unknown, ", "), T.Title(skillSet))
+	end
+end
+
+local function existingFiles(paths)
+	local found = { }
+	for _, path in ipairs(paths) do
+		local file = io.open(path, "r")
+		if file then
+			file:close()
+			t_insert(found, path:match("([^/\\]+)$"))
+		end
+	end
+	return found
+end
+
+T.Tool {
+	name = "build_export_planner",
+	title = "Export to the in-game build planner",
+	description = "Writes the open build as a .build file the in-game build planner of Path of Exile 2 loads, as Import/Export's "
+		.. "'Export to in-game build planner' does: one passive tree, one skill set and one item set, or with all_loadouts one file "
+		.. "per loadout (the Loadouts dropdown's). Without tree, skill_set and item_set it exports the active ones (what the side "
+		.. "bar calculates). Files go to the folder of the tab's save location (by default the game's "
+		.. "Documents/My Games/Path of Exile 2/BuildPlanner), named after the build name and the tree version. The name defaults to "
+		.. "the tab's Build name box, or the build's own name when it is empty; author, description and 'Generated text for empty "
+		.. "item notes' default to the tab's; the tab is left as it is. It never replaces an existing file unless overwrite is true. The build "
+		.. "is not changed. The result lists the files written (in its folder), any loadouts whose file could not be written ('failed'), and what the format leaves out (configuration, level, items "
+		.. "only as notes, gem levels only as text).",
+	destructive = true,
+	idempotent = true,
+	-- Measured: about 600 bytes for one file or a real build's loadouts (most of it what the format leaves out),
+	-- 6.4 KB for a build with 50 loadouts with long titles.
+	maxBytes = 16 * 1024,
+	input = {
+		tree = { type = { "integer", "string" }, description = "The passive tree, by index or title, as tree_get lists them (default: the active tree)." },
+		skill_set = { type = { "integer", "string" }, description = "The skill set: its id or title (default: the active skill set)." },
+		item_set = { type = { "integer", "string" }, description = "The item set: its id or title (default: the active item set)." },
+		all_loadouts = { type = "boolean", description = "Write one file per loadout, each with its own sets, as 'Export All Loadouts' does (leave out tree, skill_set and item_set)." },
+		name = { type = "string", maxLength = 100, description = "The build's name in the planner, and the file's (default: the tab's Build name box, or the build's own name when it is empty)." },
+		author = { type = "string", maxLength = 100, description = "The author shown in the planner (default: the tab's Author name box, 'Author' when empty)." },
+		description = { type = "string", maxLength = 10000, description = "The description shown in the planner (default: the tab's)." },
+		generated_item_text = { type = "boolean", description = "For items without a note, write their name and mods as the note (default: the tab's check box, on unless the build turned it off)." },
+		overwrite = { type = "boolean", description = "Replace files that already exist. Only pass true when the user agreed." },
+	},
+	run = function(args)
+		local build = T.Build()
+		local importTab = build.importTab
+		local treeTab, skillsTab, itemsTab = build.treeTab, build.skillsTab, build.itemsTab
+		if args.all_loadouts and (args.tree ~= nil or args.skill_set ~= nil or args.item_set ~= nil) then
+			T.Fail("all_loadouts writes each loadout with its own sets; leave out tree, skill_set and item_set, or leave out all_loadouts to choose them.")
+		end
+		-- The tab's choices, as its export buttons take them, with the arguments given instead. An empty name box
+		-- gives the build's own name rather than the box's placeholder.
+		local metadata = importTab:GetBuildPlannerMetadata()
+		local nameBox = importTab.controls.buildPlannerBuildName.buf
+		local buildName = (build.buildName and build.buildName:match("%S")) and build.buildName or metadata.name
+		metadata.name = plannerText(args.name, "name") or (nameBox ~= "" and nameBox or buildName)
+		metadata.author = plannerText(args.author, "author") or metadata.author
+		metadata.description = plannerText(args.description, "description", true) or metadata.description
+		if args.generated_item_text ~= nil then
+			metadata.useGeneratedItemText = args.generated_item_text
+		end
+		if not metadata.name:match("%S") then
+			T.Fail("Give the build a name ('name').")
+		end
+		-- Not the tab's dropdowns, which go back to the first of each whenever the sets change: the sets the side bar calculates.
+		local specIndex = args.tree ~= nil and T.FindTree(build, args.tree) or treeTab.activeSpec
+		local skillSetId = args.skill_set ~= nil and T.FindSet(build, "skill", args.skill_set) or skillsTab.activeSkillSetId
+		local itemSetId = args.item_set ~= nil and T.FindSet(build, "item", args.item_set) or itemsTab.activeItemSetId
+		local spec = treeTab.specList[specIndex]
+
+		-- The folder of the tab's save location (its path box), as the tab names the file.
+		local pathBox = importTab.controls.poe2ExportPath.buf
+		local path = BuildExportPoE2.BuildPath(metadata.name, spec.treeVersion, pathBox ~= "" and pathBox or nil)
+		local folder = path:match("^(.*[/\\])") or ""
+		local result = { name = metadata.name, folder = folder }
+
+		if args.all_loadouts then
+			local loadouts = BuildExportPoE2.GetLoadouts(build)
+			if not loadouts[1] then
+				T.Fail("This build has no loadouts (the Loadouts dropdown lists none); export one tree, skill set and item set instead.")
+			end
+			-- Every file is checked before any is written, as the tab's confirmation lists them.
+			local paths, byPath, names = { }, { }, { }
+			for _, loadout in ipairs(loadouts) do
+				local loadoutSpec = BuildExportPoE2.ResolveSelection(build, loadout)
+				local loadoutPath = BuildExportPoE2.LoadoutPath(path, loadout.fileName or loadout.name, loadoutSpec and loadoutSpec.treeVersion)
+				if byPath[loadoutPath:lower()] then
+					T.Fail("Loadouts '%s' and '%s' export to the same file (%s); rename one of them.", byPath[loadoutPath:lower()], loadout.name, loadoutPath:match("([^/\\]+)$"))
+				end
+				byPath[loadoutPath:lower()] = loadout.name
+				checkPlannerGems(skillsTab, loadout.skillSetId)
+				t_insert(paths, loadoutPath)
+				t_insert(names, loadout.name)
+			end
+			local existing = existingFiles(paths)
+			if existing[1] and not args.overwrite then
+				T.Fail("%d file(s) already exist in %s: %s. Choose another name, or pass overwrite: true if the user wants to replace them; nothing was written.",
+					#existing, folder, t_concat(existing, ", "))
+			end
+			local written, errors = BuildExportPoE2.WriteAllLoadouts(build, path, metadata, loadouts)
+			if not written[1] then
+				T.Fail("Path of Building could not write the files, so none was written: %s. Check that the folder exists and is writable.", t_concat(errors, "; "))
+			end
+			-- The loadouts written, and those whose file failed (WriteAllLoadouts names each failure "<file>: <why>")
+			local wasWritten = { }
+			for _, writtenPath in ipairs(written) do
+				wasWritten[writtenPath] = true
+			end
+			result.loadouts, result.files = { }, { }
+			local failed = { }
+			for index, loadoutPath in ipairs(paths) do
+				local file = loadoutPath:match("([^/\\]+)$")
+				if wasWritten[loadoutPath] then
+					t_insert(result.loadouts, names[index])
+					t_insert(result.files, file)
+				else
+					local why
+					for _, err in ipairs(errors) do
+						if err:sub(1, #file + 2) == file .. ": " then
+							why = err:sub(#file + 3)
+						end
+					end
+					t_insert(failed, { loadout = names[index], file = file, error = why or "not written" })
+				end
+			end
+			if failed[1] then
+				result.failed = failed
+				result.note = s_format("Only %d of the %d loadouts were written (in 'loadouts' and 'files'); the files in 'failed' "
+					.. "were not. Check that the folder is writable, then export again with overwrite: true.", #written, #paths)
+			end
+		else
+			checkPlannerGems(skillsTab, skillSetId)
+			if existingFiles({ path })[1] and not args.overwrite then
+				T.Fail("A file named '%s' already exists in %s. Choose another name, or pass overwrite: true if the user wants to replace it.", path:match("([^/\\]+)$"), folder)
+			end
+			local written, err = BuildExportPoE2.WriteFile(build, path, metadata, { specIndex = specIndex, skillSetId = skillSetId, itemSetId = itemSetId })
+			if not written then
+				T.Fail("Path of Building could not write %s: %s Check that the folder exists and is writable.", path, tostring(err))
+			end
+			result.files = { written:match("([^/\\]+)$") }
+			result.tree = T.Title(spec)
+			result.skillSet = T.Title(skillsTab.skillSets[skillSetId])
+			result.itemSet = T.Title(itemsTab.itemSets[itemSetId])
+		end
+		result.leftOut = PLANNER_LEFT_OUT
+		return result
+	end,
+}
+
+------------------------------------------------------------------------------
+-- The build list's New Folder, Copy, Rename, Move and Delete (Modules/BuildList, Classes/BuildListControl).
+
+-- A path inside the builds folder as builds_manage takes it: no wildcards, nor characters a file name cannot have.
+local function managedPath(path, what)
+	local relative = buildFolderPath(path, what)
+	if relative:find("[%*%?\"<>|%c]") then
+		T.Fail("%s cannot contain * ? \" < > | or control characters.", what)
+	end
+	return relative
+end
+
+-- Whether a folder exists below the builds folder ("" is the builds folder).
+local function folderExists(relative)
+	relative = relative:gsub("/+$", "")
+	return relative == "" or NewFileSearch(main.buildPath .. relative, true) ~= nil
+end
+
+local function fileExists(relative)
+	local file = io.open(main.buildPath .. relative, "r")
+	if file then
+		file:close()
+		return true
+	end
+	return false
+end
+
+-- The build or folder a path names: isFolder, parent ("Leveling/"), name (without .xml), relative.
+local function managedEntry(path)
+	if type(path) ~= "string" or not path:match("%S") then
+		T.Fail("Give the 'path' of the build or folder, as builds_list returns it.")
+	end
+	local relative = managedPath(path, "path"):gsub("/+$", "")
+	if relative == "" then
+		T.Fail("That is the builds folder itself; give a build or a folder inside it.")
+	end
+	local parent, name = relative:match("^(.-)([^/]+)$")
+	local isXml = name:lower():match("%.xml$")
+	if not isXml and folderExists(relative) then
+		return { isFolder = true, parent = parent, name = name, relative = relative .. "/" }
+	end
+	local fileName = isXml and name or name .. ".xml"
+	if fileExists(parent .. fileName) and not folderExists(parent .. fileName) then
+		return { parent = parent, name = (fileName:gsub("%.[xX][mM][lL]$", "")), relative = parent .. fileName }
+	end
+	T.Fail("There is no build or folder '%s' in the builds folder; use builds_list to find it.", path)
+end
+
+-- A folder to put something in, checked to exist: "" for the builds folder, or "Leveling/".
+local function destinationFolder(folder)
+	local relative = managedPath(folder, "folder"):gsub("/+$", "")
+	if not folderExists(relative) then
+		T.Fail("There is no folder '%s' in the builds folder.", folder)
+	end
+	return relative == "" and "" or relative .. "/"
+end
+
+-- A new name as the build list's name boxes take it (they leave out characters a file name cannot have).
+local function entryName(name)
+	if name == nil then
+		return nil
+	end
+	local cleanName = (sanitise(name)):gsub("[\\/:%*%?\"<>|%c]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if not cleanName:match("%S") then
+		T.Fail("name must contain characters a file name can have.")
+	elseif cleanName:find("..", 1, true) then
+		T.Fail("name cannot contain '..'.")
+	end
+	return cleanName
+end
+
+-- The open build's file, relative to the builds folder, in lower case; nil without one.
+local function openBuildFile()
+	local build = buildIsOpen()
+	if not build or not build.dbFileName then
+		return nil
+	end
+	local file = build.dbFileName:gsub("\\", "/"):lower()
+	local root = main.buildPath:gsub("\\", "/"):lower()
+	if file:sub(1, #root) == root then
+		return file:sub(#root + 1)
+	end
+end
+
+-- Fail if the entry is the open build's file or a folder holding it: the build list renames, moves and deletes
+-- files only while no build is open, and the open build would go on saving to its old file.
+local function checkNotOpen(entry)
+	local open = openBuildFile()
+	local own = entry.relative:lower()
+	if open and (open == own or (entry.isFolder and open:sub(1, #own) == own)) then
+		T.Fail("%s the build open in Path of Building (%s). Path of Building renames, moves and deletes builds from its build list, "
+			.. "with no build open: open another build first (or copy it instead).", entry.isFolder and ("The folder '" .. entry.relative .. "' holds") or ("'" .. entry.relative .. "' is"), buildIsOpen().buildName)
+	end
+end
+
+-- What a folder holds, files first, then each folder and what it holds.
+local function folderContents(relative, list)
+	list = list or { }
+	local folders = { }
+	local handle = NewFileSearch(main.buildPath .. relative .. "*", true)
+	while handle do
+		t_insert(folders, handle:GetFileName())
+		if not handle:NextFile() then
+			break
+		end
+	end
+	handle = NewFileSearch(main.buildPath .. relative .. "*")
+	while handle do
+		t_insert(list, relative .. handle:GetFileName())
+		if not handle:NextFile() then
+			break
+		end
+	end
+	for _, folder in ipairs(folders) do
+		t_insert(list, relative .. folder .. "/")
+		folderContents(relative .. folder .. "/", list)
+	end
+	return list
+end
+
+local function listed(entries, most)
+	local shown = { }
+	for i = 1, math.min(#entries, most) do
+		t_insert(shown, entries[i])
+	end
+	return t_concat(shown, ", ") .. (#entries > most and s_format(" and %d more", #entries - most) or "")
+end
+
+-- Run main:MoveFolder or main:CopyFolder, which report a failure in a message dialog; returns its text, if any.
+local function dialogMessage(fn, ...)
+	local top = main.popups[1]
+	fn(main, ...)
+	local popup = main.popups[1]
+	if popup and popup ~= top then
+		local lines = { }
+		for _, control in ipairs(popup.controls) do
+			if type(control.label) == "string" then
+				t_insert(lines, clean(control.label))
+			end
+		end
+		return t_concat(lines, " ")
+	end
+end
+
+-- Fail unless nothing has this path yet.
+local function checkFree(relative)
+	if fileExists(relative) or folderExists(relative) then
+		T.Fail("'%s' already exists in the builds folder; choose another name or folder. Nothing was changed.", relative)
+	end
+end
+
+-- Show the change in the build list when it is open, as the list's own buttons do.
+local function refreshBuildList()
+	local listMode = main.modes["LIST"]
+	if main.mode ~= "LIST" or not listMode.initialised then
+		return
+	end
+	if listMode.subPath ~= "" and not folderExists(listMode.subPath) then
+		listMode.controls.buildList.controls.path:SetSubPath("")
+	end
+	listMode:BuildList()
+end
+
+local function fileFailure(fmt, ...)
+	T.Fail("Path of Building could not " .. fmt, ...)
+end
+
+T.Tool {
+	name = "builds_manage",
+	title = "Manage saved builds",
+	description = "Manages the builds folder as Path of Building's build list does: new_folder (name, in 'folder'), copy (a build or "
+		.. "a folder, under a new 'name' and/or into another 'folder'), rename (new 'name'), move (into 'folder'; '' is the top "
+		.. "folder) and delete. Paths are as builds_list returns them and stay inside the builds folder; nothing ever replaces an "
+		.. "existing build or folder. Delete removes for good, with no undo or recycle bin: it is refused unless user_agreed is "
+		.. "true, which you may only pass when the user agreed; a folder that is not empty is listed in the refusal and deleted "
+		.. "with all it holds. The open build's own file (or a folder holding it) is not renamed, moved or deleted, as the build "
+		.. "list only does that with no build open; copying it copies its saved file.",
+	destructive = true,
+	needsBuild = false,
+	-- main:MoveFolder and main:CopyFolder report a failure in a message dialog, which is closed again.
+	usesDialog = true,
+	-- Measured: about 100 bytes; deleting a folder lists at most 50 of the entries it held (about 5 KB with long paths).
+	maxBytes = 8 * 1024,
+	input = {
+		action = { type = "string", enum = { "new_folder", "copy", "rename", "move", "delete" }, description = "What to do." },
+		path = { type = "string", description = "The build or folder, as builds_list returns it, for example 'Leveling/My Witch.xml' or 'Leveling/'." },
+		name = { type = "string", maxLength = 100, description = "new_folder: the folder's name. rename: the new name. copy: the copy's name (default: the same, in another folder). Without .xml." },
+		folder = { type = "string", description = "new_folder: the folder to create it in. copy and move: the folder to put it in ('' or '/' is the top folder)." },
+		user_agreed = { type = "boolean", description = "delete only: the user agreed to delete it for good. Only pass true when they did." },
+	},
+	required = { "action" },
+	run = function(args)
+		local action = args.action
+		local result = { action = action }
+		if action == "new_folder" then
+			local name = entryName(args.name) or T.Fail("Give the new folder's 'name'.")
+			local parent = args.folder and destinationFolder(args.folder) or ""
+			local relative = managedPath(parent .. name, "name")
+			checkFree(relative)
+			local done, msg = MakeDir(main.buildPath .. relative)
+			if not done then
+				fileFailure("create the folder '%s': %s", relative, tostring(msg))
+			end
+			result.path = relative .. "/"
+		elseif action == "copy" or action == "rename" or action == "move" then
+			local entry = managedEntry(args.path)
+			if action == "rename" and not args.name then
+				T.Fail("Give the new 'name'.")
+			elseif action == "move" and not args.folder then
+				T.Fail("Give the 'folder' to move it into ('' for the top folder).")
+			end
+			local parent = (action ~= "rename" and args.folder) and destinationFolder(args.folder) or entry.parent
+			local name = (action ~= "move" and entryName(args.name)) or entry.name
+			if not entry.isFolder then
+				name = name:gsub("%.[xX][mM][lL]$", "")
+				if not name:match("%S") then
+					T.Fail("Give a name before '.xml'.")
+				end
+			end
+			if action ~= "copy" then
+				checkNotOpen(entry)
+			end
+			if parent:lower() == entry.parent:lower() and name == entry.name then
+				T.Fail(action == "copy" and "Give the copy a new 'name' or another 'folder'."
+					or action == "move" and "'%s' is already in that folder." or "'%s' already has that name.", entry.relative)
+			end
+			if entry.isFolder and action ~= "rename" and parent:lower():sub(1, #entry.relative) == entry.relative:lower() then
+				T.Fail("A folder cannot be %s into itself.", action == "copy" and "copied" or "moved")
+			end
+			local relative = managedPath(parent .. name .. (entry.isFolder and "" or ".xml"), "name")
+			-- A rename that only changes the case of the name finds its own file on Windows.
+			if relative:lower() ~= entry.relative:lower():gsub("/$", "") then
+				checkFree(relative)
+			end
+			local source = main.buildPath .. entry.relative:gsub("/$", "")
+			local target = main.buildPath .. relative
+			if action == "copy" then
+				if entry.isFolder then
+					local failure = dialogMessage(main.CopyFolder, source, target)
+					if failure then
+						fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", failure, relative)
+					end
+				else
+					local done, msg = copyFile(source, target)
+					if not done then
+						fileFailure("copy the build: %s", tostring(msg))
+					end
+					local build = buildIsOpen()
+					if openBuildFile() == entry.relative:lower() and build:HasUnsavedChanges() then
+						result.note = "The copy is the build's saved file: the open build's unsaved changes are not in it."
+					end
+				end
+			elseif action == "move" and entry.isFolder then
+				local failure = dialogMessage(main.MoveFolder, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
+				if failure then
+					fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", failure, relative)
+				end
+			else
+				local done, msg = os.rename(source, target)
+				if not done then
+					fileFailure("%s '%s': %s", action, entry.relative, tostring(msg))
+				end
+			end
+			result.from = entry.relative
+			result.path = relative .. (entry.isFolder and "/" or "")
+		elseif action == "delete" then
+			local entry = managedEntry(args.path)
+			checkNotOpen(entry)
+			local contents = entry.isFolder and folderContents(entry.relative) or { }
+			if not args.user_agreed then
+				if contents[1] then
+					T.Fail("The folder '%s' is not empty: it holds %s. Deleting it removes it and all it holds for good (no undo or recycle bin). "
+						.. "Ask the user; pass user_agreed: true only if they agreed.", entry.relative, listed(contents, 20))
+				end
+				T.Fail("Deleting '%s' removes it for good (no undo or recycle bin). Ask the user; pass user_agreed: true only if they agreed.", entry.relative)
+			end
+			local full = main.buildPath .. entry.relative:gsub("/$", "")
+			if entry.isFolder then
+				RemoveDir(full, contents[1] ~= nil)
+				if folderExists(entry.relative) then
+					fileFailure("delete the folder '%s' (or all it holds).", entry.relative)
+				end
+				if contents[1] then
+					local shown = { }
+					for i = 1, math.min(#contents, 50) do
+						t_insert(shown, contents[i])
+					end
+					result.deletedWith = shown
+					result.deletedCount = #contents
+				end
+			else
+				local done, msg = os.remove(full)
+				if not done then
+					fileFailure("delete '%s': %s", entry.relative, tostring(msg))
+				end
+			end
+			result.path = entry.relative
+		end
+		refreshBuildList()
+		return result
+	end,
+}
+
+------------------------------------------------------------------------------
+-- The Import/Export tab's Share (buildSites.UploadBuild).
+
+-- The sites Share uploads to: those with an upload address (ImportTab).
+local function uploadSites()
+	local sites = { }
+	for _, site in ipairs(buildSites.websiteList) do
+		if site.postUrl and site.postFields and site.codeOut then
+			t_insert(sites, site)
+		end
+	end
+	return sites
+end
+
+local function findUploadSite(name)
+	local wanted = (name or "pobb.in"):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	local labels = { }
+	for _, site in ipairs(uploadSites()) do
+		if site.label:lower() == wanted or site.id:lower() == wanted then
+			return site
+		end
+		t_insert(labels, site.label)
+	end
+	T.Fail("Path of Building cannot upload to '%s'. Sites: %s.", name, t_concat(labels, ", "))
+end
+
+T.Tool {
+	name = "build_upload",
+	title = "Upload the build",
+	description = "Uploads the open build's share code (with unsaved changes) to a build site and returns its link, as Import/Export's "
+		.. "Share does: pobb.in (default), Maxroll, poe.ninja or poe2db.tw. It publishes the build: anyone with the link can see "
+		.. "it, and it cannot be taken down from here. It is refused unless user_agreed is true, which you may only pass when the "
+		.. "user agreed to publish it. Answers when the site does (a few seconds); a site's refusal says what it answered.",
+	openWorld = true,
+	-- Measured: about 50 bytes.
+	maxBytes = 4 * 1024,
+	input = {
+		site = { type = "string", description = "pobb.in (default), Maxroll, poe.ninja or poe2db.tw." },
+		user_agreed = { type = "boolean", description = "The user agreed to publish the build on that site. Only pass true when they did." },
+	},
+	run = function(args)
+		local build = T.Build()
+		local site = findUploadSite(args.site)
+		if not args.user_agreed then
+			T.Fail("Uploading publishes the build on %s: anyone with the link can see it, and it cannot be taken down from here. "
+				.. "Ask the user; pass user_agreed: true only if they agreed.", site.label)
+		end
+		local xml = build:SaveDB("code")
+		if not xml then
+			T.Fail("Path of Building could not compose the build.")
+		end
+		local code = encodeBuildCode(xml)
+		return T.Defer(function(resolve)
+			local subScriptId = buildSites.UploadBuild(code, site)
+			if not subScriptId then
+				return resolve(nil, "Path of Building could not start the upload.")
+			end
+			-- The sub-script's answer comes back as the Share button gets it.
+			launch:RegisterSubScript(subScriptId, function(pasteLink, errMsg)
+				if errMsg or not pasteLink then
+					local answer = tostring(errMsg or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+					if answer == "" then
+						return resolve(nil, s_format("%s gave no answer to the upload (the connection failed, or the site refused it without saying why). Try again later.", site.label))
+					end
+					if #answer > 500 then
+						answer = answer:sub(1, 500) .. "..."
+					end
+					return resolve(nil, s_format("%s refused the upload; it answered: %s", site.label, answer))
+				end
+				local link = site.codeOut .. (tostring(pasteLink):gsub("^%s+", ""):gsub("%s+$", ""))
+				local result = { site = site.label, link = link }
+				if not link:match(site.matchURL) then
+					result.note = s_format("This does not look like a %s link; it is what the site answered.", site.label)
+				end
+				resolve(result)
+			end)
+		end, 60)
 	end,
 }
 
