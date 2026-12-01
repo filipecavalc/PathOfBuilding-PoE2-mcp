@@ -3,8 +3,8 @@
 Run from the repository root (Python 3.10+), in this order:
 
     python .github/mcp_release.py prepare --version 0.23.1-mcp.1 --repo owner/name [--notes notes.md]
-    python .github/mcp_release.py package --branch mcp-release --out PoB.zip
-    python .github/mcp_release.py verify PoB.zip --version 0.23.1-mcp.1 --repo owner/name --branch mcp-release
+    python .github/mcp_release.py package --branch master --out PoB.zip
+    python .github/mcp_release.py verify PoB.zip --version 0.23.1-mcp.1 --repo owner/name --branch master
 
 `prepare` adds this fork's releases to changelog.txt and rewrites manifest.xml (new hashes, the
 version, and download URLs that point at this fork instead of upstream). `package` lays the files listed in manifest.xml out as an installed
@@ -63,7 +63,6 @@ def part_paths() -> dict[str, pathlib.Path]:
 
 
 VERSION_LINE = re.compile(r"^VERSION\[(.+)\]\[(.+)\]$")
-RELEASE_BRANCH_REF = "origin/mcp-release"
 
 
 def version_key(version: str) -> tuple[int, ...] | None:
@@ -119,15 +118,18 @@ def our_entry(version: str, date: str, notes: list[str]) -> tuple[str, list[str]
 def changelog(version: str, notes: list[str]) -> None:
     """Adds this release, and every earlier release of ours, to changelog.txt."""
     path = pathlib.Path("changelog.txt")
-    official = path.read_text(encoding="utf-8", newline="")
+    with path.open(encoding="utf-8", newline="") as file:  # keeps CRLF, read_text has no newline before 3.13
+        official = file.read()
     ours: dict[str, tuple[str, list[str]]] = {}
     # Earlier releases: their entries as the last release wrote them, or a short one for a
     # release made before entries were written.
-    previous = _git("show", f"{RELEASE_BRANCH_REF}:changelog.txt") or ""
+    tags = (_git("tag", "--list", "v*-mcp.*", "--sort=-v:refname") or "").split()
+    last = next((tag for tag in tags if tag != f"v{version}"), None)
+    previous = (_git("show", f"{last}:changelog.txt") if last else None) or ""
     for ver, entry in split_changelog(previous)[1]:
         if "-mcp." in ver:
             ours[ver] = (ver, entry)
-    for tag in (_git("tag", "--list", "v*-mcp.*") or "").split():
+    for tag in tags:
         ver = tag[1:]
         if ver != version and ver not in ours and version_key(ver):
             date = (_git("log", "-1", "--format=%cs", tag) or "").strip().replace("-", "/")
