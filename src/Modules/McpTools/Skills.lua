@@ -1271,3 +1271,313 @@ T.Tool {
 		end, RANK_TIMEOUT_SECONDS)
 	end,
 }
+
+-- The spectre and beast libraries, as the Manage Spectres... and Manage Beasts... buttons open them
+-- (buildMode:OpenSpectreLibrary): the monsters a build's Spectre and Companion skills choose from.
+local MINION_LIBRARIES = {
+	spectre = { list = "spectreList", title = "Spectre Library", word = "spectre", plural = "spectres" },
+	beast = { list = "beastList", title = "Beast Library", word = "beast", plural = "beasts" },
+}
+
+-- The Spectre Library's monster type checkboxes, in the order shown.
+local MONSTER_TYPES = { "Beast", "Humanoid", "Eldritch", "Construct", "Demon", "Undead" }
+
+-- The libraries' search mode and sort dropdowns, as the window lists them (the sorts without "Sort by ").
+local MINION_SEARCH_MODES = { "Names", "Skills", "Both" }
+local MINION_SORTS = { "Names", "Life + ES", "Life", "Energy Shield", "Attack Speed", "Base Damage", "Companion Reservation",
+	"Spectre Reservation", "Fire Resistance", "Cold Resistance", "Lightning Resistance", "Chaos Resistance", "Total Resistance",
+	"Movement Speed" }
+
+-- The library's stats panel shows a monster at this gem level unless the Gem Level box is changed.
+local LIBRARY_GEM_LEVEL = 20
+
+-- Open a library as its button does; returns the dialog's controls.
+local function openMinionLibrary(build, library)
+	build:OpenSpectreLibrary(library)
+	local popup = main.popups[1]
+	if not popup or popup.title ~= MINION_LIBRARIES[library].title then
+		T.Fail("Path of Building did not open the %s.", MINION_LIBRARIES[library].title)
+	end
+	return popup.controls
+end
+
+-- Pick an entry of one of the library's dropdowns by its label, as a click does.
+local function pickLibraryChoice(dropDown, label)
+	local index = isValueInArray(dropDown.list, label)
+	if not index then
+		T.Fail("The library offers no '%s' choice.", label)
+	end
+	dropDown:SetSel(index)
+end
+
+-- A monster as the library shows it, picked in a list of the dialog (as a click does): its row's tooltip
+-- (reservations, category, multipliers, resistances, damage, speeds, skills, where it spawns) and the
+-- stats panel's values at the Gem Level box's level.
+local function describeLibraryMonster(controls, listControl, index, inBuild)
+	local id = listControl.list[index]
+	listControl:SelectIndex(index)
+	local lines = T.TooltipLines(function(tooltip)
+		function tooltip:CheckForUpdate()
+			return true
+		end
+		listControl:AddValueTooltip(tooltip, index, id)
+	end)
+	-- The first line is the name
+	t_remove(lines, 1)
+	return {
+		id = id,
+		name = listControl.data.minions[id].name,
+		inBuild = inBuild or nil,
+		life = controls.lifeLabel.lifeValue,
+		energyShield = controls.energyshieldLabel.energyShieldValue,
+		armour = controls.armourLabel.armourValue,
+		evasion = controls.evasionLabel.evasionValue,
+		block = controls.blockLabel.blockValue,
+		tooltip = lines,
+	}
+end
+
+-- A page of the monsters a list of the dialog shows, described as the library shows them.
+local function libraryPage(controls, listControl, args, defaultLimit, maxLimit)
+	local indices = { }
+	for index = 1, #listControl.list do
+		indices[index] = index
+	end
+	local page, paging = T.Page(indices, args, defaultLimit, maxLimit)
+	local monsters = { }
+	for _, index in ipairs(page) do
+		local inBuild = isValueInArray(controls.list.list, listControl.list[index]) ~= nil
+		t_insert(monsters, describeLibraryMonster(controls, listControl, index, inBuild))
+	end
+	return T.Array(monsters), paging
+end
+
+-- The monster a client names among those a list of the dialog holds: by id, or by name ignoring case.
+-- Fails saying which to give: the ids of monsters that share the name, or close names.
+local function findLibraryMonster(minions, ids, ref, missing)
+	local function plain(text)
+		return StripEscapes(tostring(text)):lower():match("^%s*(.-)%s*$")
+	end
+	local found = { }
+	for index, id in ipairs(ids) do
+		if id == ref then
+			return index
+		elseif plain(minions[id].name) == plain(ref) then
+			t_insert(found, index)
+		end
+	end
+	if #found == 1 then
+		return found[1]
+	elseif found[1] then
+		local which = { }
+		for _, index in ipairs(found) do
+			local minion = minions[ids[index]]
+			local spawn = minion.spawnLocation and minion.spawnLocation[1]
+			t_insert(which, s_format("'%s' (%s%s)", ids[index], minion.monsterCategory or "?", spawn and (", spawns in " .. spawn) or ""))
+		end
+		T.Fail("Several monsters are called '%s': %s. Give the id of the one meant.", ref, t_concat(which, "; "))
+	end
+	local words = { }
+	for word in plain(ref):gmatch("[%w']+") do
+		if #word > 2 then
+			t_insert(words, word)
+		end
+	end
+	local scored, seen = { }, { }
+	for _, id in ipairs(ids) do
+		local name = minions[id].name
+		local score = 0
+		for _, word in ipairs(words) do
+			if name:lower():find(word, 1, true) then
+				score = score + 1
+			end
+		end
+		if score > 0 and not seen[name] then
+			seen[name] = true
+			t_insert(scored, { name = name, score = score })
+		end
+	end
+	t_sort(scored, function(a, b)
+		return a.score > b.score or (a.score == b.score and a.name < b.name)
+	end)
+	local close = { }
+	for i = 1, m_min(10, #scored) do
+		t_insert(close, scored[i].name)
+	end
+	T.Fail("%s%s", missing, close[1] and (" Close names: " .. t_concat(close, ", ") .. ".") or "")
+end
+
+-- The build's monsters in a library, by name.
+local function libraryNames(build, library)
+	local names = { }
+	for _, id in ipairs(build[MINION_LIBRARIES[library].list]) do
+		t_insert(names, build.data.minions[id].name)
+	end
+	return T.Array(names)
+end
+
+-- Measured headless on every monster the libraries offer (617 spectres, 35 recommended; 191 beasts, 40
+-- recommended): a monster is 0.35 to 0.8 KB with its tooltip, a page of 20 at most 12.7 KB (14.5 KB for
+-- the 20 largest together) and a page of 50 at most 34 KB. A build's libraries hold a few monsters.
+local MINIONS_MAX_BYTES = 40 * 1024
+
+T.Tool {
+	name = "skills_minions",
+	title = "Manage the spectre and beast libraries",
+	description = "The spectre and beast libraries, as the Manage Spectres... and Manage Beasts... buttons open them: the monsters "
+		.. "the build's Spectre and Companion skills choose from (pick one for the main skill with skills_set mainSkill.minion). "
+		.. "'list' reads the build's spectres and beasts (or one 'library'). 'search' lists the monsters a library offers, as its "
+		.. "dialog filters them: 'search' text in names, skills or both ('searchMode'), the monster types shown (spectre library "
+		.. "only; the beast library offers only beasts), 'showAll' (as the Show All checkbox: by default only the monsters Path "
+		.. "of Building recommends), and the sort dropdown's order. Each monster comes with what the library shows: its row's "
+		.. "tooltip (reservations, category, life and other multipliers, resistances, base damage, attack and movement speed, "
+		.. "skills, where it spawns) and the stats panel's life, energy shield, armour, evasion and block at 'gemLevel' (the "
+		.. "Gem Level box, default " .. LIBRARY_GEM_LEVEL .. "), in pages. 'add' and 'remove' change the build's library with "
+		.. "the dialog's Add and Remove buttons and its Save; name monsters by name or by id (several monsters share a name: "
+		.. "give the id then). Every monster is checked on the dialog's copy of the library before Save, so one unknown, "
+		.. "one already in the library or one not in it refuses the whole call before anything changes. 'add' finds every "
+		.. "monster the library offers, recommended or not. A Spectre or Companion skill whose monster is removed is left as "
+		.. "Path of Building leaves it. The result of add and remove is the library after the change, with the side bar stats "
+		.. "that moved.",
+	destructive = true,
+	modifies = true,
+	usesDialog = true,
+	maxBytes = MINIONS_MAX_BYTES,
+	input = {
+		action = { type = "string", enum = { "list", "search", "add", "remove" }, description = "What to do." },
+		library = { type = "string", enum = { "spectre", "beast" }, description = "The library: spectre or beast (list: default both; search, add, remove: required)." },
+		monsters = { type = "array", minItems = 1, maxItems = 20, items = { type = "string", minLength = 1, maxLength = 200 },
+			description = "add, remove: the monsters, by name or id, one after another." },
+		search = { type = "string", maxLength = 100, description = "search: the search box's text (part of a name, or of a skill's name)." },
+		searchMode = { type = "string", enum = MINION_SEARCH_MODES, description = "search: what the search box matches (default Names)." },
+		types = { type = "array", minItems = 1, maxItems = #MONSTER_TYPES, items = { type = "string", enum = MONSTER_TYPES },
+			description = "search, spectre library: the monster types to show (default all)." },
+		showAll = { type = "boolean", description = "search: show every monster the library offers, not only those Path of Building recommends (default false)." },
+		sort = { type = "string", enum = MINION_SORTS, description = "search: the sort dropdown's order (default Names)." },
+		gemLevel = { type = "integer", minimum = 1, maximum = 999, description = "list, search: the Gem Level box, for the stats panel's values (default " .. LIBRARY_GEM_LEVEL .. ")." },
+		limit = T.PageArgs(20, 50).limit,
+		offset = T.PageArgs(20, 50).offset,
+	},
+	required = { "action" },
+	run = function(args, ctx)
+		local build = T.Build()
+		build:ProcessBuildFlag()
+		local action, library = args.action, args.library
+		if action ~= "search" then
+			for _, key in ipairs({ "search", "searchMode", "types", "showAll", "sort" }) do
+				if args[key] ~= nil then
+					T.Fail("'%s' is for search.", key)
+				end
+			end
+		end
+		local changes = action == "add" or action == "remove"
+		if changes ~= (args.monsters ~= nil) then
+			T.Fail(changes and s_format("Give the monsters to %s ('monsters': names or ids).", action) or "'monsters' is for add and remove.")
+		end
+		if changes and (args.gemLevel or args.limit or args.offset) then
+			T.Fail("'gemLevel', 'limit' and 'offset' are for list and search.")
+		end
+		if action ~= "list" and not library then
+			T.Fail("Say which library ('library': spectre or beast).")
+		end
+		if action == "list" then
+			local result = { gemLevel = args.gemLevel or LIBRARY_GEM_LEVEL }
+			for _, name in ipairs({ "spectre", "beast" }) do
+				if not library or library == name then
+					local controls = openMinionLibrary(build, name)
+					if args.gemLevel then
+						controls.minionGemLevel:SetText(tostring(args.gemLevel), true)
+					end
+					local monsters, paging = libraryPage(controls, controls.list, args, 20, 50)
+					controls.cancel.onClick()
+					result[MINION_LIBRARIES[name].plural] = { monsters = monsters, page = paging }
+				end
+			end
+			return result
+		end
+		local info = MINION_LIBRARIES[library]
+		local controls = openMinionLibrary(build, library)
+		if action == "search" then
+			local source = controls.source
+			if args.types then
+				if library == "beast" then
+					T.Fail("The Beast Library offers only beasts; 'types' is for the spectre library.")
+				end
+				for _, monsterType in ipairs(MONSTER_TYPES) do
+					T.Tick(controls["sortMonsterCheckbox" .. monsterType], isValueInArray(args.types, monsterType) ~= nil)
+				end
+			end
+			if args.showAll then
+				T.Tick(controls.sortMonsterCheckboxShowAll, true)
+			end
+			if args.searchMode then
+				pickLibraryChoice(source.controls.searchModeDropDown, args.searchMode)
+			end
+			if args.sort then
+				pickLibraryChoice(source.controls.sortModeDropDown, "Sort by " .. args.sort)
+			end
+			-- As the search box filters what is typed
+			local search = (args.search or ""):gsub("%c", "")
+			if search ~= "" then
+				source.controls.searchText:SetText(search, true)
+			end
+			if args.gemLevel then
+				controls.minionGemLevel:SetText(tostring(args.gemLevel), true)
+			end
+			local monsters, paging = libraryPage(controls, source, args, 20, 50)
+			controls.cancel.onClick()
+			return {
+				library = library,
+				search = search ~= "" and search or nil,
+				searchMode = MINION_SEARCH_MODES[source.controls.searchModeDropDown.selIndex],
+				types = library == "spectre" and T.Array(args.types or MONSTER_TYPES) or nil,
+				showAll = args.showAll or false,
+				sort = args.sort or MINION_SORTS[1],
+				gemLevel = args.gemLevel or LIBRARY_GEM_LEVEL,
+				monsters = monsters,
+				page = paging,
+			}
+		end
+		-- Add and remove act on the dialog's copy of the library: nothing changes until Save.
+		local inBuild = controls.list
+		local done = { }
+		if action == "add" then
+			-- Every monster the library offers, recommended or not
+			T.Tick(controls.sortMonsterCheckboxShowAll, true)
+			local source = controls.source
+			for n, ref in ipairs(args.monsters) do
+				local where = s_format("monsters[%d]: ", n - 1)
+				local index = findLibraryMonster(build.data.minions, source.list, ref, s_format("%sThe %s offers no monster '%s'%s.",
+					where, info.title, ref, library == "beast" and " (it offers only beasts)" or ""))
+				source:SelectIndex(index)
+				local id = source.selValue
+				if not source.controls.add.enabled() then
+					T.Fail("%s%s is already in the build's %s library.", where, build.data.minions[id].name, info.word)
+				end
+				source.controls.add.onClick()
+				t_insert(done, build.data.minions[id].name)
+			end
+		else
+			for n, ref in ipairs(args.monsters) do
+				local where = s_format("monsters[%d]: ", n - 1)
+				local names = { }
+				for _, id in ipairs(inBuild.list) do
+					t_insert(names, build.data.minions[id].name)
+				end
+				local index = findLibraryMonster(build.data.minions, inBuild.list, ref, s_format("%s'%s' is not in the build's %s library%s.",
+					where, ref, info.word, names[1] and (" (it has " .. t_concat(names, ", ") .. ")") or ", which is empty"))
+				inBuild:SelectIndex(index)
+				t_insert(done, build.data.minions[inBuild.selValue].name)
+				inBuild.controls.delete.onClick()
+			end
+		end
+		controls.save.onClick()
+		ctx:Changed()
+		return {
+			library = library,
+			done = s_format("%s %s %s the %s library.", action == "add" and "Added" or "Removed", t_concat(done, ", "),
+				action == "add" and "to" or "from", info.word),
+			[info.plural] = libraryNames(build, library),
+		}
+	end,
+}
