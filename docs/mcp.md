@@ -11,6 +11,18 @@ window as if it had been made by hand.
 
 The server is **off by default**.
 
+## Installing this version
+
+1. Download `PathOfBuilding-PoE2-MCP-Portable.zip` from this fork's
+   [latest release](https://github.com/filipecavalc/PathOfBuilding-PoE2-mcp/releases/latest).
+2. Extract it to a new, empty folder (not over another Path of Building) and run `Path of Building-PoE2.exe`.
+3. Turn the server on as described below.
+
+The folder is self-contained: its builds and settings stay in it, apart from any official Path of Building you have. To
+keep using your builds folder, set it in **Options** → *Build save path*. This version updates itself from this fork,
+the same way the official one does: Path of Building checks on start and shows *Update Ready* at the bottom left. New
+official versions reach it once they are merged into this fork and released.
+
 ## Turning it on
 
 1. Open **Options** (bottom left) and, under *Application options*, click **Configure...** next to *Local MCP server*.
@@ -512,4 +524,12 @@ A tool that needs another tab's checks gets them through `T` from that tab's fil
 headless: `docker-compose up`, or `busted --lua=luajit -p TestMcp`. Headless, `Deflate`/`Inflate` and file searches are
 stubs and nothing downloads, so the specs stand in for them (on `_G`: busted gives each spec file its own environment); the
 Trade specs stand in for the trade site with its real answers, recorded in `spec/System/fixtures`.
+
+**Releasing.** Run the *MCP release* workflow in the fork's Actions tab from `feature/mcp-server`, with the version of the
+official release it contains followed by `-mcp.N` (`0.23.1-mcp.1`, `0.23.1-mcp.2`, then `0.24.0-mcp.1` once 0.24.0 is
+merged in). It runs the specs, rewrites `manifest.xml` with `.github/mcp_release.py` (new hashes, the version, download
+URLs pointing at this fork), builds and checks the portable zip, tags `v<version>`, publishes the release, and moves the
+`mcp-release` branch to that commit. Installs read `manifest.xml` and download changed files from `mcp-release`, so only
+the workflow moves it, and `manifest.xml` on `feature/mcp-server` stays as upstream has it. To bring in a new official
+version, merge its tag (`upstream/master`) into `feature/mcp-server` through a pull request, then release.
 Lua changes need Path of Building restarted, and the client reconnected, to take effect.
