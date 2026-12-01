@@ -1,3 +1,13 @@
+VERSION[0.23.1-mcp.2][2026/12/01]
+
+--- MCP server ---
+* MCP release: list this fork's releases in the update popup
+
+VERSION[0.23.1-mcp.1][2026/12/01]
+
+--- MCP server ---
+* Path of Building (PoE2) with the local MCP server.
+
 VERSION[0.23.1][2026/07/28]
 
 --- Fixed Crashes ---
