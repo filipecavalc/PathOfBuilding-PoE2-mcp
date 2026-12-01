@@ -527,7 +527,8 @@ Trade specs stand in for the trade site with its real answers, recorded in `spec
 
 **Releasing.** Run the *MCP release* workflow in the fork's Actions tab from `feature/mcp-server`, with the version of the
 official release it contains followed by `-mcp.N` (`0.23.1-mcp.1`, `0.23.1-mcp.2`, then `0.24.0-mcp.1` once 0.24.0 is
-merged in). It runs the specs, rewrites `manifest.xml` with `.github/mcp_release.py` (new hashes, the version, download
+merged in). It runs the specs, and with `.github/mcp_release.py` adds the release to `changelog.txt` (the pull requests
+merged since the last release, so the update popup shows them), rewrites `manifest.xml` (new hashes, the version, download
 URLs pointing at this fork), builds and checks the portable zip, tags `v<version>`, publishes the release, and moves the
 `mcp-release` branch to that commit. Installs read `manifest.xml` and download changed files from `mcp-release`, so only
 the workflow moves it, and `manifest.xml` on `feature/mcp-server` stays as upstream has it. To bring in a new official
