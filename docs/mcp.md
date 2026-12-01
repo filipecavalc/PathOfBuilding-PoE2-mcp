@@ -1,10 +1,12 @@
 # Local MCP server
 
 This fork of Path of Building (PoE2) can run a small [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server,
-so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening and
-saving builds, the level, class and ascendancy, the Configuration, Skills, Items and Tree tabs, comparing builds,
-importing your characters, what a change would do before making it, the Calcs tab, and the Items tab's Trader (trade
-site searches and pricing). Every number comes from Path of Building's own calculations, and every change shows in the
+so MCP clients on the same computer can read and change the build open in the window: its stats, its notes, opening,
+saving, sharing and managing builds, exporting them to the in-game build planner, the level, class and ascendancy,
+loadouts, the Configuration, Skills (with the spectre and beast libraries), Items (with crafting) and Tree tabs, the Party
+tab, comparing builds, importing your characters, what a change would do before making it, the Calcs tab, and the Items
+tab's Trader (trade site searches and pricing). It also offers prompts for common jobs (pricing an item, analysing the
+build, finding upgrades, setting up a party). Every number comes from Path of Building's own calculations, and every change shows in the
 window as if it had been made by hand.
 
 The server is **off by default**.
@@ -47,9 +49,11 @@ requests, so you can see what a client did.
 - Nothing replaces the open build while it has unsaved changes, unless the client explicitly asks to discard them; clients
   are told to do that only when you agree. A build that cannot be opened leaves the open one as it was.
 - Tools that change the build are refused while you have a dialog open in Path of Building. Changes mark the build as
-  unsaved, so Path of Building asks before closing it. The server never saves on its own: only `build_save` writes build
-  files, and it never replaces another existing file unless told to.
-- Build links are downloaded by Path of Building itself. Nothing is uploaded.
+  unsaved, so Path of Building asks before closing it. The server never saves on its own: build files are written only by
+  `build_save`, `build_export_planner` (the game's BuildPlanner folder) and `builds_manage`, and none of them replaces an
+  existing file unless told to; deleting a build or folder needs your agreement.
+- Build links are downloaded by Path of Building itself. A build is uploaded only by `build_upload`, which is refused
+  unless you agreed.
 - `trade_search` and `trade_price` search the Path of Exile 2 trade site with the Path of Exile login Path of Building
   keeps (*Authorize with Path of Exile*, Import/Export tab or the Trader); the login never leaves Path of Building, and no
   session cookie is used. Their requests go through Path of Building's own queue and the trade site's rate limits, shared
@@ -68,18 +72,25 @@ requests, so you can see what a client did.
 | `build_open` | Open a saved build, a build code, a build link (pobb.in, poe.ninja, Maxroll) or a new build |
 | `build_save` | Save, or save under a new name |
 | `build_export` | The build's share code, or its XML in pages |
+| `build_export_planner` | Write the build as a `.build` file for the in-game build planner (one tree, skill set and item set, or one file per loadout), as Import/Export's export does |
+| `builds_manage` | The build list's New Folder, Copy, Rename, Move and Delete; delete only when you agreed |
+| `build_upload` | Upload the build to pobb.in, Maxroll, poe.ninja or poe2db.tw as Import/Export's Share does, and return the link; only when you agreed |
 | `build_notes` | A build's notes: the open build, a saved build, a code or a link, without opening it |
 | `build_stats` | The side bar as shown (Spirit and Deflection included), Path of Building's warnings, raw output values |
 | `build_edit` | Level and level mode, class and ascendancy, notes |
+| `loadouts_get` | The loadouts the top bar's Loadouts dropdown lists, each with the tree, item set, skill set and configuration set it switches to; the active loadout and the active tree and sets; the trees and sets in no loadout |
+| `loadouts_set` | Switch loadouts as the dropdown does (with the side bar stats that moved); create, copy, rename and delete loadouts and make one from four chosen sets, as the Manage dialog does; sync the list |
 | `skills_get` | Skill groups and their gems in the active skill set, as the Skills tab shows them (weapon sets, groups Path of Building adds itself, why a gem does nothing), the skill sets, the main skill as the side bar shows it, and the limits Path of Building only warns about; one group's tooltip text on request |
 | `skills_set` | Add, edit (label, enabled, Full DPS, weapon sets, position) and delete skill groups; add, edit and delete their gems; pick the main skill as the side bar does; switch, create, copy, rename and delete skill sets; set, group and gem changes are all checked before any is made |
 | `skills_rank_supports` | The gems that would most improve a skill group, as the gem selector's Sort by DPS works them out, by any of its stats; spread over frames so the window keeps responding |
+| `skills_minions` | The spectre and beast libraries (*Manage Spectres...* / *Manage Beasts...*): list the build's spectres and beasts; search the monsters a library offers with its filters (search text in names or skills, monster types, Show All, sort) and what it shows per monster (its tooltip and the stats panel at a gem level); add and remove monsters as the dialog's buttons and Save do |
 | `config_get` | Configuration options that differ from their default, a search, or every option; whether the window shows each one for this build; configuration sets and custom modifier groups |
 | `config_set` | Change Configuration options, by var or label, or put them back to their default; wrong values are rejected one by one, with the reason. Switch, create, copy, rename and delete configuration sets. Add, edit, enable or disable, rename and delete custom modifier groups, with the lines Path of Building does not recognise |
 | `items_get` | The Items tab as it shows in the active item set: each slot's item (sockets, runes, mod lines as the tooltip shows them, flasks and charms on or off, the charms past the belt's limit), the empty slots, both weapon sets, the character's rune slots, the item sets, and the build's other items in pages; on request one item's text, its variant dropdowns, or its tooltip with what equipping it changes |
 | `items_set` | Add, equip, unequip, edit (runes, sockets, quality, variants, catalyst, or a whole new text) and delete items, turn flasks and charms on or off, choose the character's runes; switch, create, copy, rename and delete item sets; show Weapon Set I or II; every change is checked before any is made |
 | `items_db_search` | Path of Building's uniques or rare templates with the Items tab's list filters, sorted by name or by a stat as the list's Sort by works it out (spread over frames so the window keeps responding); one item's text or variant dropdowns |
-| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, the passives in each weapon set, the attribute nodes by the attribute chosen, the allocated jewel sockets with their jewel, and the tree list; every allocated passive in pages on request |
+| `items_craft` | The Items tab's crafting, returning the item's text with nothing in the build changed: *Craft item...*'s base types and bases, a new item of a base; a crafted item's prefix and suffix dropdowns by tier and roll; *Add modifier...* (Prefix, Suffix, Essence, Desecrated, Rune-Influenced, Emotion, a custom line); *Anoint...*; from item text or a slot's item, each option list in pages and sorted by a stat as the dialogs' Sort by does (spread over frames so the window keeps responding) |
+| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, the passives in each weapon set, the attribute nodes by the attribute chosen, the allocated jewel sockets with their jewel, the passives items grant (anoints and other "Allocates" lines, with the item and slot), and the tree list; every allocated passive in pages on request |
 | `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
 | `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
 | `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
@@ -87,12 +98,74 @@ requests, so you can see what a client did.
 | `compare_set` | Add a build to compare (a code, a link, a saved build or a copy of the open build), remove one, pick the one shown and its tree, item, skill and configuration sets and main skill |
 | `compare_copy` | Copy a compared build's tree, one of its items (or equip it) or its configuration into the open build, as the tab's buttons do |
 | `compare_power` | The Compare tab's Power Report: how much each passive, item, skill group, support and option the compared build has would change a metric of the open build (spread over frames) |
+| `party_get` | The Party tab: for each destination (party member stats, auras, curses, warcries, links, enemy conditions and modifiers) the lines in its box and what is in effect, each aura, curse, warcry and link with its effect; boxes with text that is not in effect; whether the open build has Export Support on and what it then exports; box text on request |
+| `party_set` | Import a party member's build (a code, a link or a saved build exported with Export Support) into a destination, replacing or appending; clear a destination; replace a box's text; Disable Party Effects and Rebuild All; turn the open build's Export Support on or off |
 | `import_character` | List the characters of the Path of Exile account Path of Building is signed in to, and import one into the open build through the Import/Export tab |
 | `simulate` | What a change would do, without making it: one item in a slot (or a slot emptied) or one character rune, flasks and charms turned on or off, passives removed and allocated, Configuration options; the side bar stats that change, as Path of Building's tooltips word them, the requirement warnings afterwards, and raw numbers before and after |
 | `calcs_breakdown` | The Calcs tab's cells with the values it shows, for the skill, mode and actor it details or another chosen for the call; one cell's breakdown, as hovering it shows it (the formula's lines, the tables of modifiers with their source, items, damage types) |
 | `trade_query` | The weighted trade search the Items tab's Trader ("Find best") builds for a slot, a jewel socket or one of its unique rows, with the Query Options dialog's choices and the stat weights: the query, the weighted stats in readable form and the trade site link (spread over frames so the window keeps responding) |
 | `trade_search` | Runs that search, a trade search link or a ready query on the trade site and measures every listing on the build as the Trader does: prices as listed and in exalted and divine orbs, when listed, the score per weighted stat, the seller's whisper or a link, and the item text to equip |
 | `trade_price` | Prices an item pasted from the game (Ctrl+Alt+C) for selling it, no build needed: comparable listings of the last 3 days, searched looser or tighter (at most 3 searches), summed up as quick sale, fair and ceiling prices with a confidence; bulk items (currency, runes, gems) from the Currency Exchange |
+
+The build file tools work through Path of Building's own paths: `build_export_planner` through the Import/Export tab's
+*Export to in-game build planner* (`Modules/BuildExportPoE2`), `builds_manage` through the build list's buttons (New
+Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V), and `build_upload` through the tab's *Share*.
+
+- `build_export_planner` writes one passive tree, one skill set and one item set, or with `all_loadouts` one file per
+  loadout of the Loadouts dropdown, to the folder of the tab's save location (by default the game's
+  `Documents/My Games/Path of Exile 2/BuildPlanner`), named as the tab names them (the build name and the tree version,
+  and the loadout). Without a tree, skill set or item set it exports the active ones (what the side bar calculates),
+  not the tab's dropdowns, which go back to the first of each whenever the sets change. The name is the tab's Build
+  name box, or the build's own name when the box is empty; author, description and *Generated text for empty item
+  notes* are the tab's unless given. The tab itself is left as it is, and the build is not changed. Every file is
+  checked before any is written: an existing file is not replaced unless `overwrite` (the tab asks first too), and two
+  loadouts that would write the same file are refused. The format holds the passives (with weapon sets and passive
+  notes), the ascendancy, each skill group's chosen active skill and supports, and a note per item slot; it leaves out
+  the configuration, the level, the main skill, jewels, the attribute chosen on attribute passives, and gem levels and
+  quality (only as note text); the result says so. Path of Building's export stops with an error on a gem it does not
+  know (old builds keep gems since renamed), so such a skill set is refused, naming the gems. Measured: about 600 bytes,
+  6.4 KB for a build with 50 loadouts.
+- `builds_manage` takes paths as `builds_list` returns them and keeps them inside the builds folder (no `..`, drive or
+  wildcards); names lose the characters a file name cannot have, as the list's name boxes do. Nothing replaces an
+  existing build or folder (where the list's paste would add "[2]" to the name, the tool refuses instead), and a folder
+  cannot be copied or moved into itself. Delete removes for good, as in Path of Building (no undo or recycle bin): it is
+  refused unless `user_agreed: true`, which clients are told to pass only when you agreed; a folder that is not empty is
+  listed in the refusal and deleted with all it holds. The open build's own file, or a folder holding it, is not renamed,
+  moved or deleted (the build list only does that with no build open, and the build would go on saving to its old
+  file); copying it copies its saved file, and the result says when its unsaved changes are not in the copy. When the
+  build list is showing, it is refreshed. Measured: about 100 bytes; deleting a folder lists at most 50 of the entries
+  it held.
+- `build_upload` uploads the open build's share code (unsaved changes included) with Path of Building's own upload
+  (`buildSites.UploadBuild`, in the background), to pobb.in unless another site is named. It publishes the build: anyone
+  with the link can see it, and it cannot be taken down from Path of Building. It is refused unless `user_agreed: true`,
+  which clients are told to pass only when you agreed. It answers when the site does (at most 60 seconds); a refusal
+  says what the site answered. Measured: about 50 bytes.
+
+The Loadouts tools work through the top bar's Loadouts dropdown and its Manage dialog (its list, its New, Rename, Copy,
+Delete and New/Copy Custom buttons and their name boxes, the dropdown's Sync), so every change shows in the window and
+marks the build unsaved. Path of Building does not store loadouts: the dropdown lists each tree whose title an item set,
+a skill set and a configuration set share (a kind with only one set goes with every tree), and each `{tag}` that a tree's
+and the sets' titles share ("tagged" loadouts, which the Manage dialog does not list). Loadout changes have no undo, as in
+the window; a single tree or set is changed with the Tree, Items, Skills and Configuration tools.
+
+- The active loadout is the one whose tree and sets are all active; when the active ones are not one loadout's, there is
+  none, and `loadouts_get` still gives the active tree and sets. It also lists the trees and sets no loadout uses (at most
+  30 of each kind, counting the others).
+- `new` makes an empty tree, item set, skill set and configuration set with the name as title; `copy` copies a loadout's
+  four; `custom` copies a chosen tree and sets (by index, id or title), with a new empty one for each kind not chosen. The
+  new loadout becomes the active one. `rename` retitles the tree and sets, a kind's only set too; `delete` removes them
+  except a kind's only set, answers the window's confirmation, and switches to the loadout before it.
+- Names are checked as the dialog's name box checks them: not blank, at most 100 bytes, and not the title of a tree. A
+  `{tag}` in the name makes a tagged loadout with `new` and `rename`; `copy` and `custom` refuse one, as Path of Building
+  fails on it. Rename, copy and delete take only the loadouts the Manage dialog lists; delete needs another listed
+  loadout, and is refused while the dropdown shows a tagged loadout (Path of Building fails there too). Everything is
+  checked before anything changes.
+- Deleting the first loadout while it is active leaves Path of Building on the deleted tree; the tool then makes the
+  listed tree active, as the tree selector does.
+- A copy can take other loadouts apart (copying a kind's only set means it no longer goes with every tree); the result
+  names them.
+- Measured: the Grim Pillars build, 0.5 KB; switching loadouts there, 1.9 KB in 0.13 s; 62 loadouts with titles of about
+  45 characters, a 50-loadout page 22.8 KB.
 
 The Skills tools work on the active skill set, through the Skills tab's own controls (the group list, the group's and
 each gem slot's controls, the side bar's main skill lists, the set selector and the Manage dialog), so every change shows
@@ -112,6 +185,19 @@ changes made by hand; the main skill, as in the side bar, has no undo.
 - `skills_rank_supports` calculates the build once per candidate (100 to 300 of them), a few per frame, so the window keeps
   responding; it takes a few seconds. If the build changes meanwhile, it stops and says to run it again. It leaves the
   build as it was.
+
+`skills_minions` opens the spectre or beast library as the *Manage Spectres...* and *Manage Beasts...* buttons do, works its
+controls (search box and mode, monster type check boxes, Show All, sort dropdown, Gem Level box, Add, Remove, Save) and
+closes it again; the result is what the dialog shows. By default a search lists, as the dialog does, only the monsters Path
+of Building recommends (35 spectres, 40 beasts); `showAll` lists every one it offers (617 spectres; the beast library
+offers 191 beasts). Each monster comes with its row's tooltip (reservations, category, multipliers, resistances, base
+damage, speeds, skills, spawn areas) and the stats panel's life, energy shield, armour, evasion and block at the Gem Level
+box's level (default 20). `add` and `remove` act on the dialog's copy of the library and click Save only once every monster
+is found, so an unknown monster, one already in the library or one not in it refuses the whole call before anything
+changes. `add` finds every monster the library offers, recommended or not. Monsters are named by name or by id: 51 names
+are shared by several monsters, and those are refused with their ids (and category and spawn area, to tell them apart).
+The main skill's minion is left as Path of Building leaves it; pick one with `skills_set` `mainSkill.minion`. Measured: a
+monster is 0.35 to 0.8 KB, a page of 20 at most 12.7 KB, of 50 at most 34 KB (40 KB limit).
 
 The Configuration tools work on the active configuration set, through the tab's own controls, so every change shows in the
 tab and marks the build unsaved. Option and custom modifier changes can be undone with Ctrl+Z in that tab, as changes made
@@ -161,6 +247,34 @@ Items tab, one at a time, as changes made by hand.
   uniques on real builds, under one for one slot's, longer in the window. One sort runs at a time; if the build changes
   meanwhile, it stops and says to run it again. The values it writes on the shared database items are put back.
 
+`items_craft` runs the Items tab's own crafting (*Craft item...*, the crafted item's prefix and suffix dropdowns and roll
+sliders, *Add modifier...*, *Anoint...*) on a stand-in for the tab, so the item open in the editor, its dropdowns and the
+choices the dialogs remember are left as they are, and the dialogs it opens are closed again. It only returns item text:
+nothing in the build or the Items tab changes. Try the item with `simulate` and equip it with `items_set` (`text`).
+
+- An action starts from an item's text (as `create` or a previous call returns it, or copied from the game) or from the
+  item in a slot of the open build; with a slot the item is compared in that slot, otherwise where Path of Building
+  compares it (where an item from the build is equipped, else its first slot).
+- `create` makes the item as *Craft item...* does: magic and rare items are crafted items, with prefix and suffix
+  dropdowns; flasks and charms are magic at most; a unique or relic comes without modifiers (the window opens its text
+  editor for them). `affix` chooses a prefix or suffix of a crafted item as its dropdown and roll slider do: the options
+  are the dropdown's (a modifier group another prefix or suffix already has is not offered), by label or mod id, `tier` 1
+  the best, `roll` 0 to 1. `modifier` offers the sources *Add modifier...* offers for the item (Prefix and Suffix only for
+  items that are not crafted, Essence, Desecrated and Rune-Influenced where the base has them, Emotion for jewels, Custom).
+  `anoint` takes a notable of the anoint list, in the anoint slots the editor shows (*Anoint 2...* to *4...* only where the
+  item allows them and the one before is taken), or removes one; it says when the notable is already allocated or anointed.
+- An unknown base, item, slot, source, modifier or notable is refused with close names; a slot that does not take the item
+  is refused too.
+- Left without a choice, an action lists its options, 25 at a time (up to 100), narrowed by `search`. `sort_by` orders them
+  by a stat as the dialogs' Sort by does: each option is added to the item and the build calculated with it in the
+  comparison slot (the anoint list in the item's type's slot, as the window's), a little every frame. Measured headless on
+  a real build: every anointable notable (875) in 2.3 to 2.6 seconds, an item's 137 to 304 Desecrated modifiers in 0.5 to
+  1.4 seconds, longer in the window. One sort runs at a time; if the build changes meanwhile, it stops and says to run it
+  again. The anoint list's values are kept off the tree's notables, which the window's own anoint list shares.
+- Measured on a real build: a page of 25 options 2.3 to 4.9 KB, of 100 at most 20 KB (the anoint list sorted), an item
+  0.7 to 1 KB, the base types 2.7 KB, under the 48 KB limit.
+- Corrupting is not offered: Path of Building's own *Corrupt...* is still PoE1's.
+
 The Tree tools work on the active passive tree, through the Tree tab's own paths (a click on a passive, the weapon set
 chosen with Alt+scroll, the attribute dialog and hotkeys, the tree selector and the Manage trees dialog, the convert
 buttons), so every change shows in the window and marks the build unsaved. Passive changes can be undone with Ctrl+Z in the
@@ -186,6 +300,9 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   passives, so the Tree tab's own node power and heat map are left as they are. It calculates the build once per passive,
   a little every frame: 7 to 18 seconds of calculation for the whole tree on real builds, longer in the window, less with
   `maxDepth`. One runs at a time; if the build changes meanwhile, it stops and says to run it again.
+- `tree_get` lists the passives items grant (an amulet's anoint, other "Allocates" lines) as the calculation adds them to
+  the tree, with the item and slot granting each, and whether the passive is also allocated; an item in the weapon set
+  Path of Building does not calculate with grants nothing.
 - There is no tree link: Path of Building has no official PoE2 tree link, and its own export leaves out weapon sets and
   attribute choices. Comparing trees, per-passive notes, importing tree links and the timeless jewel finder are not
   offered.
@@ -219,6 +336,29 @@ one download). Only the user can sign in, with **Authorize with Path of Exile** 
 login and refuses when Path of Building is not signed in. As in the window, importing the tree also sets the level, the
 resistance penalty and the quest rewards in the Configuration; the result lists them, with the items Path of Building
 could not import and the mod lines it does not understand. Characters of other accounts are imported as build links.
+
+The Party tools work through the Party tab's own controls (the Import button with the destination list and Append box,
+Clear, Disable Party Effects, Rebuild All, the text boxes) and the Import/Export tab's *Export Support* check box, so
+every change shows in the window and marks the build unsaved; the result lists the side bar stats that moved.
+
+- A party member is imported from a build code (or build XML), a build link (the same sites as `build_open`) or a saved
+  build in the builds folder. It must have been saved with *Export Support* on: a build without it, or without anything
+  for the destination chosen, is refused before anything changes (the window would empty the destination and import
+  nothing). Without `append` the destination's boxes are replaced; with it, they are added to, except curses and link
+  skills, which still replace, as in the window.
+- The tab's own destination list, Append box and code box are left as the user had them; only the boxes change.
+- As in the window, Clear also stops the enemy conditions and modifiers until Rebuild All, a replaced box takes effect only
+  with Rebuild All (`effects: true`), and Disable Party Effects keeps the boxes' text. `party_get` names the boxes with
+  text that is not in effect. A replaced box's text goes in as a paste does (characters outside ASCII become '?'), so
+  Ctrl+Z in the tab undoes it; text with other control characters than line breaks and tabs is refused.
+- `party_set` changes, in order: clear, import, text, effects, Export Support; everything is checked first, and clear and
+  import go in separate calls. A call that changes nothing leaves the build saved and says `unchanged`. It refuses while
+  the tab is downloading a build for its own Import button.
+- *Export Support* is the open build's own setting: with it on, its code, link or file carries its auras, curses, enemy
+  conditions and modifiers and party member stats for other builds' Party tabs, and `party_get` lists those sections.
+- Measured with a real build's export (a level 93 Blood Mage: party member stats, 20 enemy conditions, 7 enemy modifiers)
+  imported into a new build: `party_get` 1.3 KB, 2.3 KB with every box's text (limit 64 KB); `party_set` 1.5 KB (limit
+  32 KB). The lists are not paged: a destination holds one support's few effects.
 
 `simulate` works a change out with the calculator Path of Building's tooltips use, so its numbers are the ones the window's
 tooltips show, and nothing in the build or the window changes.
@@ -277,12 +417,30 @@ them could be checked yet.
 
 Large results come in pages (`offset`, `next_offset`): a build's XML is often 40 to 150 KB, so it is returned 20000
 characters at a time, `config_get` lists every option 50 at a time (up to 200), `skills_rank_supports` its candidates 25 at a time,
-`items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100),
+`loadouts_get` its loadouts 25 at a time (up to 50), `skills_minions` its monsters 20 at a time (up to 50),
+`items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100), `items_craft` its options and bases 25 at a time (up to 100; 875 anointable notables),
 `tree_get` the allocated passives 100 at a time (up to 200), `tree_search` and `tree_node_power` their passives 25 at a
 time (up to 100), `compare_get` the Calcs rows 50 at a time (up to 200) and the differing passives 100 at a time (up to
 200), `compare_power` its rows 25 at a time (up to 100), `import_character` the characters 50 at a time (up to 200), and
 `calcs_breakdown` the Calcs tab's cells 50 at a time (up to 200; real builds have 240 to 330), and `trade_search` its
 listings 20 at a time (up to 50).
+
+## Prompts
+
+The server also offers MCP prompts: ready requests a client shows its user, often as slash commands, that walk the
+client through the tools for one job. Their text is in English; each tells the client to answer in the user's language
+and to keep game terms (item, base, mod, gem, skill, passive and stat names) exactly as Path of Building shows them,
+untranslated.
+
+| Prompt | Arguments | What it does |
+|---|---|---|
+| `price_check` | `item` (required): the item text as the game copies it | Prices an item to sell with `trade_price`: what each verdict means (bulk items are priced by the tool itself), a retry without the least important filter when nothing comparable is found, and the answer as a range (quick sale, fair, ceiling in exalted and divine orbs), its basis (listings, the search's filters, confidence, link), why, and how to list it. Read only: nothing is bought, listed or sent |
+| `analyze_build` | `focus` (optional), for example `bossing` | Reads the open build (stats and warnings, Configuration, tree, items, skills, notes), reports strengths and weaknesses, and recommends only changes measured with `simulate` |
+| `best_upgrade` | `slot`, `budget` (both optional) | Finds item upgrades (uniques and rare templates, crafted items, and the trade site only with a budget or when the user agrees), measures each with `simulate` and ranks them; equips only when asked |
+| `party_setup` | `support` (required): a build code or link exported with Export Support | Imports the support player's build into the Party tab with `party_set` and shows what it changes |
+
+Prompts change nothing by themselves: each is one user message; the client then calls the tools, under the same rules as
+any other call.
 
 ## Running from the repository
 
@@ -307,17 +465,21 @@ copies of your builds in the repository's own builds folder (`src/Builds`), neve
 | File | Purpose |
 |---|---|
 | `src/Modules/McpHttp.lua` | Parses HTTP/1.1 requests and composes responses. No sockets. |
-| `src/Modules/McpProtocol.lua` | MCP over Streamable HTTP: protocol versions, Host/Origin/token checks, argument validation. No sockets. |
+| `src/Modules/McpProtocol.lua` | MCP over Streamable HTTP: protocol versions, Host/Origin/token checks, argument validation, prompts. No sockets. |
 | `src/Modules/McpServer.lua` | The LuaSocket listener polled from `main:OnFrame`, its settings, the idle wait. |
 | `src/Modules/McpSettingsDialog.lua` | The *Local MCP server* dialog. |
-| `src/Modules/McpTools.lua` | The tool framework: registration, calls, dialogs, deferred results, size limits, paging. |
+| `src/Modules/McpTools.lua` | The tool framework: registration, calls, dialogs, deferred results, size limits, paging; the prompts. |
 | `src/Modules/McpTools/*.lua` | The tools, one file per area of the window. |
 | `src/Modules/McpPricing.lua` | `trade_price`'s pricing: reads the item, picks what drives its price, builds the searches, reads the Currency Exchange rates and sums up the listings. No requests. |
 
 **Protocol.** One endpoint, `POST /mcp`, answered with `application/json` (no event stream; `GET` and `DELETE` get 405). It
 serves protocol version 2026-07-28 (no `initialize`; version and client capabilities in every request's `_meta`, mirrored
 in the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers; `server/discover`) and, for clients that start with
-`initialize`, version 2025-11-25. No session ids are issued.
+`initialize`, version 2025-11-25. No session ids are issued. Prompts: `prompts/list` and `prompts/get`, with the `prompts`
+capability (in `initialize` and `server/discover`), in both versions; 2026-07-28 caches the list as it does the tool list
+and mirrors the prompt's name in `Mcp-Name`. Prompt arguments are checked before the prompt is made: strings only, only
+the prompt's own, required ones present and not blank (-32602 otherwise, as for an unknown prompt, whose message lists the
+prompts).
 
 **Frames.** Everything runs on the main thread between frames, on the objects the UI uses. SimpleGraphic skips `OnFrame`
 for an unfocused window unless a coroutine is yielded, so while the server runs it keeps one yielded and `McpServer:Poll`
