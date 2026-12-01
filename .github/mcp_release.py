@@ -2,12 +2,12 @@
 
 Run from the repository root (Python 3.10+), in this order:
 
-    python .github/mcp_release.py prepare --version 0.23.1-mcp.1 --repo owner/name
+    python .github/mcp_release.py prepare --version 0.23.1-mcp.1 --repo owner/name [--notes notes.md]
     python .github/mcp_release.py package --branch mcp-release --out PoB.zip
     python .github/mcp_release.py verify PoB.zip --version 0.23.1-mcp.1 --repo owner/name --branch mcp-release
 
-`prepare` rewrites manifest.xml (new hashes, the version, and download URLs that point at this
-fork instead of upstream). `package` lays the files listed in manifest.xml out as an installed
+`prepare` adds this fork's releases to changelog.txt and rewrites manifest.xml (new hashes, the
+version, and download URLs that point at this fork instead of upstream). `package` lays the files listed in manifest.xml out as an installed
 copy, flat in the zip's root, with a manifest that names the branch installs update from.
 `verify` checks the zip the way Path of Building's update check would read it.
 Used by .github/workflows/mcp-release.yml.
@@ -15,8 +15,11 @@ Used by .github/workflows/mcp-release.yml.
 
 import argparse
 import configparser
+import datetime
 import hashlib
 import pathlib
+import re
+import subprocess
 import sys
 import xml.etree.ElementTree as Et
 import zipfile
@@ -59,7 +62,93 @@ def part_paths() -> dict[str, pathlib.Path]:
     return {part: pathlib.Path(config[part]["path"]) for part in config.sections()}
 
 
-def prepare(version: str, repo: str) -> None:
+VERSION_LINE = re.compile(r"^VERSION\[(.+)\]\[(.+)\]$")
+RELEASE_BRANCH_REF = "origin/mcp-release"
+
+
+def version_key(version: str) -> tuple[int, ...] | None:
+    """0.23.1 -> (0, 23, 1, 0); 0.23.1-mcp.2 -> (0, 23, 1, 2), so ours follow the official one they contain."""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-mcp\.(\d+))?", version)
+    return tuple(int(n or 0) for n in match.groups()) if match else None
+
+
+def split_changelog(text: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """Lines before the first VERSION line, then (version, lines) for each entry."""
+    preamble: list[str] = []
+    entries: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        match = VERSION_LINE.match(line)
+        if match:
+            entries.append((match.group(1), [line]))
+        elif entries:
+            entries[-1][1].append(line)
+        else:
+            preamble.append(line)
+    return preamble, entries
+
+
+def merge_changelog(official: str, ours: list[tuple[str, list[str]]]) -> str:
+    """Official entries with ours placed above the official version each one contains, newest first.
+
+    Path of Building's update popup lists entries from the top until it meets the installed version,
+    so updating from 0.23.1-mcp.2 to 0.24.0-mcp.1 shows 0.24.0-mcp.1 and the official 0.24.0.
+    """
+    preamble, entries = split_changelog(official)
+    pending = sorted(ours, key=lambda entry: version_key(entry[0]), reverse=True)
+    lines = list(preamble)
+    for version, entry in entries:
+        key = version_key(version)
+        while pending and key is not None and version_key(pending[0][0]) > key:
+            lines += pending.pop(0)[1]
+        lines += entry
+    for _, entry in pending:
+        lines += entry
+    newline = "\r\n" if "\r\n" in official else "\n"
+    return newline.join(lines) + newline
+
+
+def _git(*args: str) -> str | None:
+    result = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8")
+    return result.stdout if result.returncode == 0 else None
+
+
+def our_entry(version: str, date: str, notes: list[str]) -> tuple[str, list[str]]:
+    return version, [f"VERSION[{version}][{date}]", "", "--- MCP server ---", *notes, ""]
+
+
+def changelog(version: str, notes: list[str]) -> None:
+    """Adds this release, and every earlier release of ours, to changelog.txt."""
+    path = pathlib.Path("changelog.txt")
+    official = path.read_text(encoding="utf-8", newline="")
+    ours: dict[str, tuple[str, list[str]]] = {}
+    # Earlier releases: their entries as the last release wrote them, or a short one for a
+    # release made before entries were written.
+    previous = _git("show", f"{RELEASE_BRANCH_REF}:changelog.txt") or ""
+    for ver, entry in split_changelog(previous)[1]:
+        if "-mcp." in ver:
+            ours[ver] = (ver, entry)
+    for tag in (_git("tag", "--list", "v*-mcp.*") or "").split():
+        ver = tag[1:]
+        if ver != version and ver not in ours and version_key(ver):
+            date = (_git("log", "-1", "--format=%cs", tag) or "").strip().replace("-", "/")
+            ours[ver] = our_entry(ver, date, ["* Path of Building (PoE2) with the local MCP server."])
+    ours[version] = our_entry(version, datetime.datetime.now(datetime.timezone.utc).strftime("%Y/%m/%d"), notes or ["* Maintenance release."])
+    path.write_text(merge_changelog(official, list(ours.values())), encoding="utf-8", newline="")
+
+
+def release_notes(markdown: str) -> list[str]:
+    """Changelog lines from GitHub's generated release notes: '* <title> by @user in <url>' -> '* <title>'."""
+    lines = []
+    for line in markdown.splitlines():
+        match = re.match(r"^\* (.+?) by @\S+ in \S+$", line.strip())
+        if match:
+            lines.append(f"* {match.group(1)}")
+    return lines
+
+
+def prepare(version: str, repo: str, notes_path: str | None) -> None:
+    notes = release_notes(pathlib.Path(notes_path).read_text(encoding="utf-8")) if notes_path else []
+    changelog(version, notes)
     sys.path.insert(0, str(pathlib.Path().absolute()))
     import update_manifest
 
@@ -126,6 +215,9 @@ def verify(path: str, version: str, repo: str, branch: str) -> None:
                 errors.append(f"'{dest}' is in the manifest but not in the zip")
             elif not updater_hash_matches(zf.read(dest), sha1):
                 errors.append(f"'{dest}' does not match its hash in the manifest")
+        top = split_changelog(zf.read("changelog.txt").decode("utf-8"))[1]
+        if not top or top[0][0] != version:
+            errors.append(f"changelog.txt does not start with {version}")
         for name in REQUIRED:
             if name not in names:
                 errors.append(f"'{name}' is missing")
@@ -153,6 +245,7 @@ def cli() -> None:
     p = commands.add_parser("prepare", help="rewrite manifest.xml for a release")
     p.add_argument("--version", required=True)
     p.add_argument("--repo", required=True, help="owner/name of the repository installs update from")
+    p.add_argument("--notes", help="GitHub's generated release notes (markdown), for changelog.txt")
     p = commands.add_parser("package", help="build the portable zip")
     p.add_argument("--branch", required=True, help="branch installs update from")
     p.add_argument("--out", required=True)
@@ -163,7 +256,7 @@ def cli() -> None:
     p.add_argument("--branch", required=True)
     args = parser.parse_args()
     if args.command == "prepare":
-        prepare(args.version, args.repo)
+        prepare(args.version, args.repo, args.notes)
     elif args.command == "package":
         package(args.branch, args.out)
     else:
