@@ -1,7 +1,7 @@
 name: MCP release
 run-name: MCP release ${{ inputs.version }}
 # Publishes this fork's portable zip of Path of Building (PoE2) with the MCP server, and moves the
-# mcp-release branch that installs update from. See "Installing this version" in docs/mcp.md.
+# branches installs update from (master and beta: see "Releasing" in docs/mcp.md). See "Installing this version" in docs/mcp.md.
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +13,10 @@ permissions:
 concurrency:
   group: mcp-release
 env:
-  RELEASE_BRANCH: mcp-release
+  # Installs update from master; Options switches them between master and beta on every Save.
+  # mcp-release is kept for installs of 0.23.1-mcp.1 and -mcp.2, which named it.
+  RELEASE_BRANCH: master
+  ALSO_PUSH_TO: beta mcp-release
   ZIP_NAME: PathOfBuilding-PoE2-MCP-Portable.zip
   VERSION: ${{ inputs.version }}
 jobs:
@@ -90,5 +93,8 @@ jobs:
         run: |
           gh release create "v$VERSION" "$ZIP_NAME" --verify-tag --latest \
             --title "Path of Building PoE2 + MCP $VERSION" --notes-file notes.md
-      - name: Move the branch installs update from
-        run: git push --force origin "HEAD:refs/heads/$RELEASE_BRANCH"
+      - name: Move the branches installs update from
+        run: |
+          refs="HEAD:refs/heads/$RELEASE_BRANCH"
+          for branch in $ALSO_PUSH_TO; do refs="$refs HEAD:refs/heads/$branch"; done
+          git push --force origin $refs

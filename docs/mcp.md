@@ -530,7 +530,10 @@ official release it contains followed by `-mcp.N` (`0.23.1-mcp.1`, `0.23.1-mcp.2
 merged in). It runs the specs, and with `.github/mcp_release.py` adds the release to `changelog.txt` (the pull requests
 merged since the last release, so the update popup shows them), rewrites `manifest.xml` (new hashes, the version, download
 URLs pointing at this fork), builds and checks the portable zip, tags `v<version>`, publishes the release, and moves the
-`mcp-release` branch to that commit. Installs read `manifest.xml` and download changed files from `mcp-release`, so only
-the workflow moves it, and `manifest.xml` on `feature/mcp-server` stays as upstream has it. To bring in a new official
-version, merge its tag (`upstream/master`) into `feature/mcp-server` through a pull request, then release.
+fork's `master` and `beta` branches (and `mcp-release`, for installs of 0.23.1-mcp.1 and -mcp.2) to that commit. Installs
+read `manifest.xml` and download changed files from `master`: every Save in **Options** sets the install's branch to
+`master`, or `beta` with *Opt-in to weekly beta test builds* ticked, so both must hold our release. Only the workflow
+moves them: never use *Sync fork* on them, or installs update to the official version and lose the server.
+`manifest.xml` on `feature/mcp-server` stays as upstream has it. To bring in a new official version, merge its tag
+(`upstream/master`) into `feature/mcp-server` through a pull request, then release.
 Lua changes need Path of Building restarted, and the client reconnected, to take effect.
