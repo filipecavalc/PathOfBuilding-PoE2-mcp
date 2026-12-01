@@ -676,6 +676,17 @@ local function checkPromptArguments(def, args)
 	return given
 end
 
+-- A request's arguments: an empty object when left out; nil and the error when they are not an object.
+local function requestArguments(params)
+	local args = params.arguments
+	if args == nil then
+		return M.Object()
+	elseif not isObject(args) then
+		return nil, { code = INVALID_PARAMS, message = "arguments must be an object" }
+	end
+	return args
+end
+
 function Server:GetPrompt(params, finish)
 	local prompts = self.options.prompts
 	local def = type(params.name) == "string" and prompts.find(params.name)
@@ -686,11 +697,9 @@ function Server:GetPrompt(params, finish)
 		end
 		return finish(nil, { code = INVALID_PARAMS, message = s_format("Unknown prompt: %s (the prompts: %s)", tostring(params.name), t_concat(names, ", ")) })
 	end
-	local args = params.arguments
-	if args == nil then
-		args = M.Object()
-	elseif not isObject(args) then
-		return finish(nil, { code = INVALID_PARAMS, message = "arguments must be an object" })
+	local args, err = requestArguments(params)
+	if not args then
+		return finish(nil, err)
 	end
 	local given, invalid = checkPromptArguments(def, args)
 	if not given then
@@ -708,11 +717,9 @@ function Server:CallTool(modern, params, finish)
 	if not def then
 		return finish(nil, { code = INVALID_PARAMS, message = "Unknown tool: " .. tostring(params.name) })
 	end
-	local args = params.arguments
-	if args == nil then
-		args = M.Object()
-	elseif not isObject(args) then
-		return finish(nil, { code = INVALID_PARAMS, message = "arguments must be an object" })
+	local args, argsError = requestArguments(params)
+	if not args then
+		return finish(nil, argsError)
 	end
 	local function done(result, errMessage)
 		if errMessage ~= nil then

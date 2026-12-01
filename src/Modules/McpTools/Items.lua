@@ -51,6 +51,7 @@ local function modLines(item, list)
 	end
 	return lines[1] and T.Array(lines) or nil
 end
+T.ItemModLines = modLines
 
 -- The runes and other augments in an item's sockets, as its rune socket controls show them.
 local function socketedRunes(item)
@@ -462,6 +463,7 @@ local function findSlot(tab, ref, where)
 	end
 	T.Fail("%s: no slot is '%s'. The slots the window shows are: %s.", where, tostring(ref), t_concat(names, ", "))
 end
+T.FindItemSlot = findSlot
 
 -- A slot the change uses, which the window must show.
 local function shownSlot(tab, plan, ref, where)
@@ -769,6 +771,7 @@ local function choose(control, index)
 	control.selFunc(index, control.list[index])
 	return true
 end
+T.ChooseInDropdown = choose
 
 -- Edit the item open in the editor with its controls, as the window's editor does; fail on anything the
 -- editor does not offer for it.

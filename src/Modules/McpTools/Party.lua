@@ -180,13 +180,19 @@ local function partySummary(build, text, withExports)
 		exports = withExports and openBuildExports(build) or nil,
 		destinations = { },
 	}
-	local inactive = { }
+	local inactive, emptyBox = { }, { }
+	-- Whether anything from the tab is in the calculation: false after 'Disable Party Effects' (until 'Rebuild All'),
+	-- or when nothing was imported or every box is empty.
+	result.effectsOn = false
 	for _, destination in ipairs(DESTINATIONS) do
 		local info = destinationInfo(partyTab, destination, text == "All" or text == destination.name)
 		t_insert(result.destinations, info)
 		if info.lines > 0 and not info.active then
 			t_insert(inactive, destination.name)
+		elseif info.lines == 0 and info.active then
+			t_insert(emptyBox, destination.name)
 		end
+		result.effectsOn = result.effectsOn or info.active
 	end
 	result.destinations = T.Array(result.destinations)
 	if not result.exportSupport then
@@ -195,6 +201,12 @@ local function partySummary(build, text, withExports)
 	if inactive[1] then
 		result.inactiveNote = s_format("Not in effect although their box has text: %s (after 'Disable Party Effects', Clear or "
 			.. "a box replaced since; 'Rebuild All', party_set effects: true, applies the boxes again).", t_concat(inactive, ", "))
+	end
+	if emptyBox[1] then
+		-- As in the window: Clear empties the Party Member Stats box but keeps its stats, and a box emptied by
+		-- pasting keeps what it held until the tab reads the boxes again.
+		result.emptyBoxNote = s_format("Still in effect although their box is empty: %s. Press Rebuild All (effects: true) or "
+			.. "Disable Party Effects (effects: false) to stop them, as in the window.", t_concat(emptyBox, ", "))
 	end
 	return result
 end
@@ -331,8 +343,10 @@ T.Tool {
 		.. "conditions and modifiers to the open build's calculations, from builds exported with 'Export Support'. For each of "
 		.. "the tab's destinations (Party Member Stats, Aura, Curse, Warcry Skills, Link Skills, EnemyConditions, EnemyMods) it "
 		.. "gives the lines in its box and what is in effect: each aura, curse, warcry or link with its effect in percent "
-		.. "(the support's own), the party member stats and flags, the enemy conditions and modifiers. A box with text but "
-		.. "nothing in effect (after 'Disable Party Effects', or a box replaced since) is named in inactiveNote. It also says "
+		.. "(the support's own), the party member stats and flags, the enemy conditions and modifiers; 'effectsOn' says whether "
+		.. "anything from the tab is in effect (false after 'Disable Party Effects' until 'Rebuild All'). A box with text but "
+		.. "nothing in effect (after 'Disable Party Effects', Clear, or a box replaced since) is named in inactiveNote; one "
+		.. "still in effect with its box empty (Clear keeps the party member stats) in emptyBoxNote. It also says "
 		.. "whether the open build itself has 'Export Support' on (Import/Export tab) and which sections it then exports for "
 		.. "other builds' Party tabs. 'text' adds a destination's box text, or every box's with All.",
 	readOnly = true,
@@ -355,8 +369,9 @@ T.Tool {
 	name = "party_set",
 	title = "Change the Party tab",
 	description = "Changes the Party tab as its controls do, in this order: 'clear' empties a destination's box (the Clear "
-		.. "button with that destination chosen; as in the window, it also stops the enemy conditions and modifiers until "
-		.. "'Rebuild All'); 'import' imports a party member's build into a destination as the Import button does, from exactly "
+		.. "button with that destination chosen; as in the window, it stops the auras, curses, warcries and links it empties "
+		.. "and all enemy conditions and modifiers, whatever the destination, until 'Rebuild All', but keeps the party member "
+		.. "stats in effect until 'Rebuild All' or 'Disable Party Effects'; the result's emptyBoxNote names them); 'import' imports a party member's build into a destination as the Import button does, from exactly "
 		.. "one of a build code (or build XML), a build link (Path of Building downloads it) or a saved build in the builds "
 		.. "folder, replacing the destination's boxes or, with append, adding to them (curses and link skills still replace, "
 		.. "as in the window); 'text' replaces one box's text as pasting into it does (it takes effect with 'Rebuild All'); "

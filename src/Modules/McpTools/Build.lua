@@ -856,7 +856,7 @@ local function checkPlannerGems(skillsTab, skillSetId)
 	end
 	if unknown[1] then
 		T.Fail("Path of Building's planner export fails on gems it does not know: %s, in skill set '%s'. Remove or replace them in the "
-			.. "Skills tab first (skills_set), or export another skill set; nothing was written.", t_concat(unknown, ", "), skillSet.title or "Default")
+			.. "Skills tab first (skills_set), or export another skill set; nothing was written.", t_concat(unknown, ", "), T.Title(skillSet))
 	end
 end
 
@@ -882,7 +882,7 @@ T.Tool {
 		.. "Documents/My Games/Path of Exile 2/BuildPlanner), named after the build name and the tree version. The name defaults to "
 		.. "the tab's Build name box, or the build's own name when it is empty; author, description and 'Generated text for empty "
 		.. "item notes' default to the tab's; the tab is left as it is. It never replaces an existing file unless overwrite is true. The build "
-		.. "is not changed. The result lists the files written (in its folder) and what the format leaves out (configuration, level, items "
+		.. "is not changed. The result lists the files written (in its folder), any loadouts whose file could not be written ('failed'), and what the format leaves out (configuration, level, items "
 		.. "only as notes, gem levels only as text).",
 	destructive = true,
 	idempotent = true,
@@ -890,7 +890,7 @@ T.Tool {
 	-- 6.4 KB for a build with 50 loadouts with long titles.
 	maxBytes = 16 * 1024,
 	input = {
-		tree = { type = { "integer", "string" }, description = "The passive tree: its position in the tree list or its title (default: the active tree)." },
+		tree = { type = { "integer", "string" }, description = "The passive tree, by index or title, as tree_get lists them (default: the active tree)." },
 		skill_set = { type = { "integer", "string" }, description = "The skill set: its id or title (default: the active skill set)." },
 		item_set = { type = { "integer", "string" }, description = "The item set: its id or title (default: the active item set)." },
 		all_loadouts = { type = "boolean", description = "Write one file per loadout, each with its own sets, as 'Export All Loadouts' does (leave out tree, skill_set and item_set)." },
@@ -921,19 +921,10 @@ T.Tool {
 		if not metadata.name:match("%S") then
 			T.Fail("Give the build a name ('name').")
 		end
-		local treeEntries = { }
-		for index, spec in ipairs(treeTab.specList) do
-			t_insert(treeEntries, { key = index, label = spec.title or "Default" })
-		end
-		local function setTitle(sets)
-			return function(id)
-				return sets[id].title or "Default"
-			end
-		end
 		-- Not the tab's dropdowns, which go back to the first of each whenever the sets change: the sets the side bar calculates.
-		local specIndex = args.tree ~= nil and T.FindEntry(treeEntries, args.tree, "passive tree", "position") or treeTab.activeSpec
-		local skillSetId = args.skill_set ~= nil and T.FindSetId(skillsTab.skillSetOrderList, setTitle(skillsTab.skillSets), args.skill_set, "skill set") or skillsTab.activeSkillSetId
-		local itemSetId = args.item_set ~= nil and T.FindSetId(itemsTab.itemSetOrderList, setTitle(itemsTab.itemSets), args.item_set, "item set") or itemsTab.activeItemSetId
+		local specIndex = args.tree ~= nil and T.FindTree(build, args.tree) or treeTab.activeSpec
+		local skillSetId = args.skill_set ~= nil and T.FindSet(build, "skill", args.skill_set) or skillsTab.activeSkillSetId
+		local itemSetId = args.item_set ~= nil and T.FindSet(build, "item", args.item_set) or itemsTab.activeItemSetId
 		local spec = treeTab.specList[specIndex]
 
 		-- The folder of the tab's save location (its path box), as the tab names the file.
@@ -967,15 +958,34 @@ T.Tool {
 			end
 			local written, errors = BuildExportPoE2.WriteAllLoadouts(build, path, metadata, loadouts)
 			if not written[1] then
-				T.Fail("Path of Building could not write the files: %s. Check that the folder exists and is writable.", t_concat(errors, "; "))
+				T.Fail("Path of Building could not write the files, so none was written: %s. Check that the folder exists and is writable.", t_concat(errors, "; "))
 			end
-			result.loadouts = T.Array(names)
-			result.files = { }
+			-- The loadouts written, and those whose file failed (WriteAllLoadouts names each failure "<file>: <why>")
+			local wasWritten = { }
 			for _, writtenPath in ipairs(written) do
-				t_insert(result.files, writtenPath:match("([^/\\]+)$"))
+				wasWritten[writtenPath] = true
 			end
-			if errors[1] then
-				result.failed = T.Array(errors)
+			result.loadouts, result.files = { }, { }
+			local failed = { }
+			for index, loadoutPath in ipairs(paths) do
+				local file = loadoutPath:match("([^/\\]+)$")
+				if wasWritten[loadoutPath] then
+					t_insert(result.loadouts, names[index])
+					t_insert(result.files, file)
+				else
+					local why
+					for _, err in ipairs(errors) do
+						if err:sub(1, #file + 2) == file .. ": " then
+							why = err:sub(#file + 3)
+						end
+					end
+					t_insert(failed, { loadout = names[index], file = file, error = why or "not written" })
+				end
+			end
+			if failed[1] then
+				result.failed = failed
+				result.note = s_format("Only %d of the %d loadouts were written (in 'loadouts' and 'files'); the files in 'failed' "
+					.. "were not. Check that the folder is writable, then export again with overwrite: true.", #written, #paths)
 			end
 		else
 			checkPlannerGems(skillsTab, skillSetId)
@@ -987,9 +997,9 @@ T.Tool {
 				T.Fail("Path of Building could not write %s: %s Check that the folder exists and is writable.", path, tostring(err))
 			end
 			result.files = { written:match("([^/\\]+)$") }
-			result.tree = spec.title or "Default"
-			result.skillSet = skillsTab.skillSets[skillSetId].title or "Default"
-			result.itemSet = itemsTab.itemSets[itemSetId].title or "Default"
+			result.tree = T.Title(spec)
+			result.skillSet = T.Title(skillsTab.skillSets[skillSetId])
+			result.itemSet = T.Title(itemsTab.itemSets[itemSetId])
 		end
 		result.leftOut = PLANNER_LEFT_OUT
 		return result
@@ -1236,7 +1246,7 @@ T.Tool {
 				if entry.isFolder then
 					local failure = dialogMessage(main.CopyFolder, source, target)
 					if failure then
-						fileFailure("copy the whole folder: %s", failure)
+						fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", failure, relative)
 					end
 				else
 					local done, msg = copyFile(source, target)
@@ -1251,7 +1261,7 @@ T.Tool {
 			elseif action == "move" and entry.isFolder then
 				local failure = dialogMessage(main.MoveFolder, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
 				if failure then
-					fileFailure("move the whole folder: %s", failure)
+					fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", failure, relative)
 				end
 			else
 				local done, msg = os.rename(source, target)

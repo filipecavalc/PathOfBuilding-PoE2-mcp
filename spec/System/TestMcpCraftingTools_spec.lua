@@ -116,7 +116,7 @@ describe("MCP items_craft", function()
 		frame()
 		build.modFlag = false
 		registry = McpTools.New({ })
-		for _, name in ipairs({ "Tree", "Crafting" }) do
+		for _, name in ipairs({ "Items", "Tree", "Crafting" }) do
 			assert.is_true(registry:Load(name, function(T)
 				LoadModule("Modules/McpTools/" .. name, T)
 			end))
@@ -229,6 +229,47 @@ describe("MCP items_craft", function()
 		assert.is_truthy(message:find("tier", 1, true), message)
 	end)
 
+	it("lands on the tier and roll asked for at every tier of a long series", function()
+		-- No series has this many tiers yet (13 at most); floating point once picked the next tier at the top
+		-- of some tiers of longer ones (7 and 14 of 25, 15 of 29). A series of stand-in maximum Mana prefixes.
+		local item = craft({ action = "create", base = "Solar Amulet" }).item
+		local affixes = new("Item"):Item(item).affixes
+		local model
+		for _, option in ipairs(craft({ action = "affix", item = item, search = "to maximum Mana" }).options) do
+			if option.label == "+# to maximum Mana" then
+				model = affixes[option.bestId]
+			end
+		end
+		assert.is_truthy(model, "no maximum Mana prefix")
+		for _, tiers in ipairs({ 25, 29 }) do
+			local ids = { }
+			finally(function()
+				for _, id in ipairs(ids) do
+					affixes[id] = nil
+				end
+			end)
+			for tier = 1, tiers do
+				local id = "McpSpecTier" .. tiers .. "_" .. tier
+				local mod = copyTable(model)
+				-- Ranges far apart, so none is flipped as the tab's verifyRange flips touching ones
+				mod[1] = "+(" .. (tier * 10 + 1) .. "-" .. (tier * 10 + 5) .. ") to maximum Mana"
+				mod.level = tier
+				mod.group = "McpSpecTiers" .. tiers
+				mod.statOrder = { 999990 + tiers }
+				affixes[id] = mod
+				ids[tier] = id
+			end
+			for tier = 1, tiers do
+				for _, roll in ipairs({ 0, 0.5, 1 }) do
+					local set = craft({ action = "affix", item = item, modifier = ids[tier], roll = roll })
+					local affix = set.affixes[1]
+					assert.are.same({ id = ids[tier], tier = tiers - tier + 1, tiers = tiers, roll = roll },
+						{ id = affix.id, tier = affix.tier, tiers = affix.tiers, roll = affix.roll })
+				end
+			end
+		end
+	end)
+
 	it("adds modifiers as 'Add modifier...' does, from each source it offers", function()
 		local before = tabState()
 		local listing = craft({ action = "modifier", slot = "Amulet" })
@@ -297,6 +338,11 @@ describe("MCP items_craft", function()
 		assert.are.same(window, labels(sorted.options))
 		assert.is_true(sorted.options[1].change > 0)
 		assert.are.equals(sorted.options[1].value - sorted.sort.current, sorted.options[1].change)
+		-- Rounded as the stat comparisons show Life: whole numbers
+		for _, option in ipairs(sorted.options) do
+			assert.are.equals(math.floor(option.value), option.value)
+			assert.are.equals(math.floor(option.change), option.change)
+		end
 		assert.are.same(before, tabState())
 		-- An affix list too, in the order the tab's Modifier sorting gives it
 		local item = craft({ action = "create", base = "Solar Amulet" }).item
@@ -365,6 +411,9 @@ describe("MCP items_craft", function()
 			assert.is_true((sorted.notables[i - 1].change or 0) >= (sorted.notables[i].change or 0))
 		end
 		assert.is_true(sorted.notables[1].change > 0)
+		for _, notable in ipairs(sorted.notables) do
+			assert.are.equals(math.floor(notable.change or 0), notable.change or 0)
+		end
 		for _, node in pairs(build.spec.tree.nodes) do
 			assert.is_nil(node.measuredPower)
 		end

@@ -212,7 +212,9 @@ local function grantedByItems(build)
 end
 
 -- Measured on 3 real builds (a level 80 Ranger, a level 93 Blood Mage and a level 94 Acolyte of Chayula with an
--- older tree): the summary 2.1 to 3.3 KB, a page of 200 nodes at most 16 KB.
+-- older tree): the summary 2.1 to 3.3 KB, a page of 200 nodes at most 16 KB. With the passives items grant, the
+-- Blood Mage's summary is 3.4 KB: each granted passive adds about 130 bytes (an anoint on every item that takes
+-- one and a jewel or two add under 2 KB).
 T.Tool {
 	name = "tree_get",
 	title = "Read the passive tree",

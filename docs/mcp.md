@@ -98,7 +98,7 @@ requests, so you can see what a client did.
 | `compare_set` | Add a build to compare (a code, a link, a saved build or a copy of the open build), remove one, pick the one shown and its tree, item, skill and configuration sets and main skill |
 | `compare_copy` | Copy a compared build's tree, one of its items (or equip it) or its configuration into the open build, as the tab's buttons do |
 | `compare_power` | The Compare tab's Power Report: how much each passive, item, skill group, support and option the compared build has would change a metric of the open build (spread over frames) |
-| `party_get` | The Party tab: for each destination (party member stats, auras, curses, warcries, links, enemy conditions and modifiers) the lines in its box and what is in effect, each aura, curse, warcry and link with its effect; boxes with text that is not in effect; whether the open build has Export Support on and what it then exports; box text on request |
+| `party_get` | The Party tab: for each destination (party member stats, auras, curses, warcries, links, enemy conditions and modifiers) the lines in its box and what is in effect, each aura, curse, warcry and link with its effect; whether anything is in effect; boxes with text that is not in effect, and effects still on with their box empty; whether the open build has Export Support on and what it then exports; box text on request |
 | `party_set` | Import a party member's build (a code, a link or a saved build exported with Export Support) into a destination, replacing or appending; clear a destination; replace a box's text; Disable Party Effects and Rebuild All; turn the open build's Export Support on or off |
 | `import_character` | List the characters of the Path of Exile account Path of Building is signed in to, and import one into the open build through the Import/Export tab |
 | `simulate` | What a change would do, without making it: one item in a slot (or a slot emptied) or one character rune, flasks and charms turned on or off, passives removed and allocated, Configuration options; the side bar stats that change, as Path of Building's tooltips word them, the requirement warnings afterwards, and raw numbers before and after |
@@ -108,8 +108,9 @@ requests, so you can see what a client did.
 | `trade_price` | Prices an item pasted from the game (Ctrl+Alt+C) for selling it, no build needed: comparable listings of the last 3 days, searched looser or tighter (at most 3 searches), summed up as quick sale, fair and ceiling prices with a confidence; bulk items (currency, runes, gems) from the Currency Exchange |
 
 The build file tools work through Path of Building's own paths: `build_export_planner` through the Import/Export tab's
-*Export to in-game build planner* (`Modules/BuildExportPoE2`), `builds_manage` through the build list's buttons (New
-Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V), and `build_upload` through the tab's *Share*.
+*Export to in-game build planner* (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
+(New Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V: the same file operations; folders through
+Path of Building's own CopyFolder and MoveFolder), and `build_upload` through the tab's *Share*.
 
 - `build_export_planner` writes one passive tree, one skill set and one item set, or with `all_loadouts` one file per
   loadout of the Loadouts dropdown, to the folder of the tab's save location (by default the game's
@@ -119,7 +120,8 @@ Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V), and `build
   name box, or the build's own name when the box is empty; author, description and *Generated text for empty item
   notes* are the tab's unless given. The tab itself is left as it is, and the build is not changed. Every file is
   checked before any is written: an existing file is not replaced unless `overwrite` (the tab asks first too), and two
-  loadouts that would write the same file are refused. The format holds the passives (with weapon sets and passive
+  loadouts that would write the same file are refused. When only some loadouts' files can be written, the result lists
+  the loadouts and files written and, in `failed`, each file not written with why. The format holds the passives (with weapon sets and passive
   notes), the ascendancy, each skill group's chosen active skill and supports, and a note per item slot; it leaves out
   the configuration, the level, the main skill, jewels, the attribute chosen on attribute passives, and gem levels and
   quality (only as note text); the result says so. Path of Building's export stops with an error on a gem it does not
@@ -128,7 +130,8 @@ Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V), and `build
 - `builds_manage` takes paths as `builds_list` returns them and keeps them inside the builds folder (no `..`, drive or
   wildcards); names lose the characters a file name cannot have, as the list's name boxes do. Nothing replaces an
   existing build or folder (where the list's paste would add "[2]" to the name, the tool refuses instead), and a folder
-  cannot be copied or moved into itself. Delete removes for good, as in Path of Building (no undo or recycle bin): it is
+  cannot be copied or moved into itself. A folder copy or move that fails partway says so: part of it may already be
+  in the new place, to check with `builds_list`. Delete removes for good, as in Path of Building (no undo or recycle bin): it is
   refused unless `user_agreed: true`, which clients are told to pass only when you agreed; a folder that is not empty is
   listed in the refusal and deleted with all it holds. The open build's own file, or a folder holding it, is not renamed,
   moved or deleted (the build list only does that with no build open, and the build would go on saving to its old
@@ -270,9 +273,13 @@ nothing in the build or the Items tab changes. Try the item with `simulate` and 
   comparison slot (the anoint list in the item's type's slot, as the window's), a little every frame. Measured headless on
   a real build: every anointable notable (875) in 2.3 to 2.6 seconds, an item's 137 to 304 Desecrated modifiers in 0.5 to
   1.4 seconds, longer in the window. One sort runs at a time; if the build changes meanwhile, it stops and says to run it
-  again. The anoint list's values are kept off the tree's notables, which the window's own anoint list shares.
-- Measured on a real build: a page of 25 options 2.3 to 4.9 KB, of 100 at most 20 KB (the anoint list sorted), an item
-  0.7 to 1 KB, the base types 2.7 KB, under the 48 KB limit.
+  again. The anoint list's values are kept off the tree's notables, which the window's own anoint list shares. Values and
+  changes are rounded as Path of Building's stat comparisons show the stat (whole numbers for Life, one decimal for Full
+  DPS).
+- Measured on a real build: a page of 25 options 2.3 to 4.9 KB, of 100 at most 14 KB (Desecrated modifiers sorted), the
+  anoint list's 100 notables 17.6 KB, 19.5 KB sorted, an item 0.65 to 2 KB, the base types 2.7 KB, 100 bases 13 KB. The
+  limit is about 43 KB: an item result holds the item's text and its mod lines, at most about twice the 20,000 characters the
+  `item` argument takes.
 - Corrupting is not offered: Path of Building's own *Corrupt...* is still PoE1's.
 
 The Tree tools work on the active passive tree, through the Tree tab's own paths (a click on a passive, the weapon set
@@ -347,9 +354,13 @@ every change shows in the window and marks the build unsaved; the result lists t
   nothing). Without `append` the destination's boxes are replaced; with it, they are added to, except curses and link
   skills, which still replace, as in the window.
 - The tab's own destination list, Append box and code box are left as the user had them; only the boxes change.
-- As in the window, Clear also stops the enemy conditions and modifiers until Rebuild All, a replaced box takes effect only
-  with Rebuild All (`effects: true`), and Disable Party Effects keeps the boxes' text. `party_get` names the boxes with
-  text that is not in effect. A replaced box's text goes in as a paste does (characters outside ASCII become '?'), so
+- As in the window, Clear empties the boxes of the destination chosen and stops the auras, curses, warcries and links in
+  them, and it stops every enemy condition and modifier whatever the destination (until Rebuild All, which reads the
+  boxes again), but it keeps the party member stats in effect with their box empty until Rebuild All (`effects: true`)
+  or Disable Party Effects (`effects: false`). A replaced box takes effect only with Rebuild All, and Disable Party
+  Effects keeps the boxes' text. `party_get` names the boxes with text that is not in effect (`inactiveNote`) and those
+  still in effect with their box empty (`emptyBoxNote`), and `effectsOn` says whether anything from the tab is in
+  effect (false after Disable Party Effects until Rebuild All). A replaced box's text goes in as a paste does (characters outside ASCII become '?'), so
   Ctrl+Z in the tab undoes it; text with other control characters than line breaks and tabs is refused.
 - `party_set` changes, in order: clear, import, text, effects, Export Support; everything is checked first, and clear and
   import go in separate calls. A call that changes nothing leaves the build saved and says `unchanged`. It refuses while

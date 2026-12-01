@@ -238,6 +238,22 @@ describe("MCP build file tools", function()
 			assert.are.equals("Mine - Endgame", dkjson.decode(assert(readFile(second))).name)
 		end)
 
+		it("says which loadouts' files were written and which failed", function()
+			build.treeTab.specList[1].title = "Leveling"
+			local endgame = addTree("Endgame")
+			-- A folder where the second file goes: the file cannot be written there
+			local second = BuildExportPoE2.LoadoutPath(plannerFile("Mine"), "Endgame", endgame.treeVersion)
+			os.execute('mkdir -p "' .. second .. '"')
+			local result = ok("build_export_planner", { name = "Mine", all_loadouts = true, overwrite = true })
+			local leveling = BuildExportPoE2.LoadoutPath(plannerFile("Mine"), "Leveling", build.treeTab.specList[1].treeVersion)
+			assert.are.same({ leveling:match("([^/]+)$") }, result.files)
+			assert.are.same({ "Leveling" }, result.loadouts)
+			assert.are.equals(1, #result.failed)
+			assert.are.same({ "Endgame", second:match("([^/]+)$") }, { result.failed[1].loadout, result.failed[1].file })
+			assert.is_string(result.failed[1].error)
+			assert.is_truthy(result.note:find("1 of the 2", 1, true), result.note)
+		end)
+
 		it("refuses to replace an existing file unless overwrite is true", function()
 			local path = plannerFile("Kept")
 			writeFile(path, "the user's file")
@@ -264,7 +280,7 @@ describe("MCP build file tools", function()
 			local message = fails("build_export_planner", { name = "None", skill_set = "Nope" })
 			assert.is_truthy(message:find("No skill set is 'Nope'", 1, true))
 			message = fails("build_export_planner", { name = "None", tree = 5 })
-			assert.is_truthy(message:find("No passive tree is '5'", 1, true))
+			assert.is_truthy(message:find("No tree is '5'", 1, true))
 			assert.is_nil(readFile(plannerFile("None")))
 			message = fails("build_export_planner", { name = "None", all_loadouts = true, tree = 1 })
 			assert.is_truthy(message:find("all_loadouts", 1, true))
@@ -378,6 +394,34 @@ describe("MCP build file tools", function()
 			assert.is_truthy(message:find("access denied", 1, true))
 			assert.is_nil(main.popups[1])
 			assert.is_true(exists("Leveling/Act One.xml"))
+		end)
+
+		it("says a folder copied or moved partway may be partly there", function()
+			local copyFile = main.CopyFolder
+			finally(function()
+				main.CopyFolder = copyFile
+			end)
+			-- As main:CopyFolder does when a file fails after others were copied: a message dialog
+			main.CopyFolder = function(self, source, target)
+				MakeDir(target)
+				self:OpenMessagePopup("Error", "Couldn't copy 'Act One.xml'")
+			end
+			local message = fails("builds_manage", { action = "copy", path = "Leveling", name = "Leveling Copy" })
+			assert.is_truthy(message:find("Couldn't copy", 1, true), message)
+			assert.is_truthy(message:find("may already be copied", 1, true), message)
+			assert.is_truthy(message:find("builds_list", 1, true), message)
+			assert.is_nil(main.popups[1])
+			local moveFolder = main.MoveFolder
+			finally(function()
+				main.MoveFolder = moveFolder
+			end)
+			main.MoveFolder = function(self)
+				self:OpenMessagePopup("Error", "Couldn't move 'Act One.xml'")
+			end
+			ok("builds_manage", { action = "new_folder", name = "Endgame" })
+			message = fails("builds_manage", { action = "move", path = "Leveling", folder = "Endgame" })
+			assert.is_truthy(message:find("may already be moved", 1, true), message)
+			assert.is_truthy(message:find("builds_list", 1, true), message)
 		end)
 
 		it("moves builds and folders, never onto an existing one or into itself", function()

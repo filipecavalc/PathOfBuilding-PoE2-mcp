@@ -6,16 +6,32 @@
 --
 local T = ...
 
+-- The Items tools' own helpers, so that items and slots read and choose here as there
+local choose = assert(T.ChooseInDropdown, "the Crafting tools need the Items tools")
+local findSlot = T.FindItemSlot
+local modLines = T.ItemModLines
+
 local t_insert = table.insert
 local t_concat = table.concat
 local t_sort = table.sort
 local m_min = math.min
+local m_max = math.max
 local m_huge = math.huge
 local s_format = string.format
 
 -- Option and base lists come in pages of this many (at most OPTIONS_MAX).
 local OPTIONS_PAGE = 25
 local OPTIONS_MAX = 100
+
+-- The longest item text the 'item' argument takes.
+local ITEM_TEXT_MAX = 20000
+
+-- Measured headless on a real build (Grim Pillars): the base types are 2.7 KB, a page of 100 bases 13 KB; a page
+-- of 100 options is up to 11 KB (Desecrated modifiers of an amulet), 14 KB sorted by Full DPS; the anoint list's
+-- 100 notables 17.6 KB, 19.5 KB sorted by Full DPS; an item made or changed 0.65 to 2 KB (a rare amulet with six
+-- affixes). An item result holds the item's text and its mod lines, so one from the longest text the 'item'
+-- argument takes is at most about twice that.
+local MAX_BYTES = 2 * ITEM_TEXT_MAX + 4 * 1024
 
 -- A sort by a stat calculates the build for a while every frame, then lets the window draw.
 local FRAME_MS = 50
@@ -35,14 +51,6 @@ local function plain(text)
 	return clean(text):lower()
 end
 
--- Choose an entry in a dropdown as a click does: nothing happens when it is already the one chosen.
-local function choose(control, index)
-	if control.selIndex ~= index then
-		control.selIndex = index
-		control.selFunc(index, control.list[index])
-	end
-end
-
 -- Up to 10 labels that contain the text asked for, to offer when nothing is called that.
 local function closeLabels(labels, wanted)
 	local close = { }
@@ -53,20 +61,6 @@ local function closeLabels(labels, wanted)
 		end
 	end
 	return close
-end
-
--- The item's mod lines of one kind as its tooltip shows them, without colour codes; nil when there are none.
-local function modLines(item, list)
-	local lines = { }
-	for _, modLine in ipairs(list or { }) do
-		local formatted = itemLib.formatModLine(modLine, false, true)
-		if formatted then
-			for _ = 1, item:GetModLineVariantCount(modLine) do
-				t_insert(lines, StripEscapes(formatted))
-			end
-		end
-	end
-	return lines[1] and T.Array(lines) or nil
 end
 
 ------------------------------------------------------------------------------
@@ -107,28 +101,11 @@ local function openDialog(open)
 	return main.popups[1].controls
 end
 
--- The slot a client names, by the window's slot name (or a passive tree socket by its label).
-local function findSlot(itemsTab, ref)
-	local wanted = plain(ref)
-	for _, slot in ipairs(itemsTab.orderedSlots) do
-		if slot.slotName:lower() == wanted or (slot.nodeId and slot:IsShown() and slot.label:lower() == wanted) then
-			return slot
-		end
-	end
-	local names = { }
-	for _, slot in ipairs(itemsTab.orderedSlots) do
-		if slot:IsShown() and not slot.nodeId then
-			t_insert(names, slot.slotName)
-		end
-	end
-	T.Fail("slot: no slot is '%s'. The slots the window shows are: %s.", tostring(ref), t_concat(names, ", "))
-end
-
 -- The item to craft on: its text, or a copy of the item in a slot of the open build (as opening it in the
 -- editor makes one). With a slot, the item is compared in that slot.
 local function startItem(build, args)
 	local itemsTab = build.itemsTab
-	local slot = args.slot and findSlot(itemsTab, args.slot)
+	local slot = args.slot and findSlot(itemsTab, args.slot, "slot")
 	if slot and not slot:IsShown() then
 		T.Fail("slot: the window hides %s; give a slot it shows.", slot.slotName)
 	end
@@ -242,6 +219,24 @@ local function finite(value)
 	return type(value) == "number" and value == value and value ~= m_huge and value ~= -m_huge and value or nil
 end
 
+-- The decimals Path of Building's stat comparisons show a stat with: its side bar format's ("d" none, ".1f"
+-- one), two more for a percentage kept as a fraction (Move speed); one for a stat the side bar does not show.
+local function statDecimals(build, stat)
+	for _, statData in ipairs(build.displayStats) do
+		if statData.stat == stat and statData.fmt then
+			local places = tonumber(statData.fmt:match("%.(%d)f")) or 0
+			return (statData.pc or statData.mod) and places + 2 or places
+		end
+	end
+	return 1
+end
+
+-- A sort value rounded as the comparisons show it, or nil when there is none.
+local function rounded(value, places)
+	value = finite(value)
+	return value and round(value, places)
+end
+
 -- A modifier's value for the sort, as the dialogs work it out (getSortedModValue in ItemsTab): the item with the
 -- modifier added (by addMod), calculated in its comparison slot.
 local function sortedModValue(item, sortOption, calcFunc, slotName, addMod)
@@ -306,15 +301,15 @@ local function measureOptions(build, options, measure, finish)
 	end, SORT_TIMEOUT_SECONDS)
 end
 
--- A page of options as a listing returns them, with each one's value and change when sorted.
-local function optionsPage(options, args, describe, sort)
+-- A page of options as a listing returns them, with each one's value and change when sorted (rounded to places).
+local function optionsPage(options, args, describe, sort, current, places)
 	local entries = { }
 	for _, option in ipairs(options) do
 		local entry = describe(option)
 		if sort then
 			local value = finite(option.sortValue)
-			entry.value = value
-			entry.change = value and sort.current and value - sort.current or nil
+			entry.value = rounded(value, places)
+			entry.change = value and current and rounded(value - current, places) or nil
 		end
 		t_insert(entries, entry)
 	end
@@ -336,7 +331,8 @@ local function searched(options, search, labelOf)
 	return kept
 end
 
--- A listing's options, sorted by args.sort_by when given (deferred): result(options, sort) makes the answer.
+-- A listing's options, sorted by args.sort_by when given (deferred): result(options, sort, current, places)
+-- makes the answer, with the stat's current value and the decimals to round values to.
 local function listOptions(build, args, options, addModFor, item, slotName, result)
 	if not args.sort_by then
 		return result(options)
@@ -344,14 +340,15 @@ local function listOptions(build, args, options, addModFor, item, slotName, resu
 	local sortOption = findSortStat(args.sort_by)
 	local calcFunc = build.calcsTab:GetMiscCalculator()
 	local useFullDPS = sortOption.stat == "FullDPS"
-	local current = data.powerStatList.GetFromOutput(calcFunc({ repSlotName = slotName, repItem = item }, useFullDPS), sortOption)
+	local current = finite(data.powerStatList.GetFromOutput(calcFunc({ repSlotName = slotName, repItem = item }, useFullDPS), sortOption))
+	local places = statDecimals(build, sortOption.stat)
 	for index, option in ipairs(options) do
 		option.defaultSortOrder = index
 	end
 	return measureOptions(build, options, function(option)
 		option.sortValue = sortedModValue(item, sortOption, calcFunc, slotName, addModFor(option))
 	end, function()
-		return result(options, { stat = sortOption.label, current = finite(current) })
+		return result(options, { stat = sortOption.label, current = rounded(current, places) }, current, places)
 	end)
 end
 
@@ -526,16 +523,36 @@ local function verifyRange(item, entry, range, index)
 	return range
 end
 
-local function setAffix(item, control, entry, sliderVal)
+-- How far inside a tier's part of the slider a roll at its edge is put: far below any roll that matters, far above
+-- floating point error.
+local ROLL_MARGIN = 1e-6
+
+-- The roll slider's value for the tier at a position in a series and a roll within it. The slider spans every
+-- tier and picks one with ceil(value * tiers): a roll at a tier's edge, taken exactly, can land in the tier next
+-- to it ((7 - 1 + 1) / 25 * 25 is just above 7), so the value is kept a margin inside the tier.
+local function sliderValue(position, tiers, roll)
+	return (position - 1 + m_min(m_max(roll, ROLL_MARGIN), 1 - ROLL_MARGIN)) / tiers
+end
+
+-- Choose an option of an affix dropdown at a roll (0 to 1), as its selFunc and slider do; with a series of tiers,
+-- the one at 'position'.
+local function setAffix(item, control, entry, roll, position)
 	local affix = { modId = "None", fractured = item[control.outputTable][control.outputIndex].fractured }
 	if type(entry) == "table" and entry.modId then
 		affix.modId = entry.modId
-		affix.range = sliderVal
+		affix.range = roll
 	elseif type(entry) == "table" and entry.modList then
 		local slider = new("SliderControl"):SliderControl(nil, { 0, 0, 100, 16 })
-		slider.val = sliderVal
 		slider.divCount = #entry.modList
+		slider.val = sliderValue(position, slider.divCount, roll)
 		local index, range = slider:GetDivVal()
+		if index ~= position then
+			T.Fail("Path of Building's roll slider chose another tier than the one asked for; try a roll a little further from 0 or 1.")
+		end
+		-- The roll asked for, without the margin
+		if math.abs(range - roll) <= 2 * ROLL_MARGIN then
+			range = roll
+		end
 		affix.modId = entry.modList[index]
 		affix.range = verifyRange(item, entry, range, index)
 	end
@@ -580,7 +597,7 @@ function actions.affix(build, args, item, proxy, slotName)
 	local control = affixControl(proxy, item, outputTable, index)
 	local slot = { type = which, index = index }
 	if args.remove then
-		setAffix(item, control, control.list[1], 0)
+		setAffix(item, control, control.list[1])
 		return itemResult(proxy, item, { removed = slot })
 	end
 	local options = { }
@@ -597,7 +614,7 @@ function actions.affix(build, args, item, proxy, slotName)
 				testItem[outputTable][outputIndex] = { modId = modId, range = main.defaultItemAffixQuality }
 				testItem:Craft()
 			end
-		end, item, proxy:GetComparisonSlotNameForItem(item), function(list, sort)
+		end, item, proxy:GetComparisonSlotNameForItem(item), function(list, sort, current, places)
 			local page, paging = optionsPage(list, args, function(entry)
 				local best = { }
 				for _, line in ipairs(item.affixes[entry.modList[#entry.modList]]) do
@@ -609,7 +626,7 @@ function actions.affix(build, args, item, proxy, slotName)
 					best = T.Array(best),
 					bestId = entry.modList[#entry.modList],
 				}
-			end, sort)
+			end, sort, current, places)
 			return { affixSlot = slot, sort = sort, options = page, page = paging,
 				note = "Give one of these labels, or a mod id, as 'modifier', with 'tier' (1 is the best) and 'roll'." }
 		end)
@@ -646,18 +663,7 @@ function actions.affix(build, args, item, proxy, slotName)
 		end
 		position = tiers - tier + 1
 	end
-	local roll = args.roll or main.defaultItemAffixQuality or 0.5
-	local sliderVal
-	if chosen.modId then
-		sliderVal = roll
-	else
-		-- The slider spans every tier; an exact boundary would select the tier below (as UpdateAffixControl avoids)
-		if roll == 0 and position > 1 then
-			roll = 1e-4
-		end
-		sliderVal = (position - 1 + roll) / #chosen.modList
-	end
-	setAffix(item, control, chosen, sliderVal)
+	setAffix(item, control, chosen, args.roll or main.defaultItemAffixQuality or 0.5, position)
 	return itemResult(proxy, item, { set = slot })
 end
 
@@ -740,10 +746,10 @@ function actions.modifier(build, args, item, proxy, slotName)
 					t_insert(testItem.explicitModLines, { line = checkLineForAllocates(line, build.spec.nodes), modTags = entry.mod.modTags, [entry.type] = true })
 				end
 			end
-		end, item, proxy:GetComparisonSlotNameForItem(item), function(list, sort)
+		end, item, proxy:GetComparisonSlotNameForItem(item), function(list, sort, current, places)
 			local page, paging = optionsPage(list, args, function(entry)
 				return { label = label(entry), id = ids[entry.mod] }
-			end, sort)
+			end, sort, current, places)
 			return { source = source.label, sources = T.Array(labels), sort = sort, options = page, page = paging,
 				note = "Give one of these labels or ids as 'modifier'." }
 		end)
@@ -865,12 +871,12 @@ function actions.anoint(build, args, item, proxy)
 	if args.search then
 		list.controls.search:SetText(args.search)
 	end
-	local function listing(values)
+	local function listing(values, places)
 		local entries = { }
 		for _, node in ipairs(list.list) do
 			local entry = describeNotable(build, node)
 			if values then
-				entry.change = finite(values[node])
+				entry.change = rounded(values[node], places)
 			end
 			t_insert(entries, entry)
 		end
@@ -917,7 +923,7 @@ function actions.anoint(build, args, item, proxy)
 				return
 			end
 			T.Settle(resolve, function()
-				return listing(values)
+				return listing(values, statDecimals(build, stat.stat))
 			end)
 		end
 	end, SORT_TIMEOUT_SECONDS)
@@ -944,9 +950,10 @@ T.Tool {
 	readOnly = true,
 	idempotent = true,
 	usesDialog = true,
+	maxBytes = MAX_BYTES,
 	input = {
 		action = { type = "string", enum = { "bases", "create", "affix", "modifier", "anoint" }, description = "What to do." },
-		item = { type = "string", maxLength = 20000, description = "The item to start from: its text, as 'create' or a previous call returns it, or as copied from the game or Path of Building." },
+		item = { type = "string", maxLength = ITEM_TEXT_MAX, description = "The item to start from: its text, as 'create' or a previous call returns it, or as copied from the game or Path of Building." },
 		slot = { type = "string", maxLength = 100, description = "A slot of the open build ('Amulet', 'Ring 2'): its item is the one to start from when 'item' is left out, and the item is compared there." },
 		base_type = { type = "string", maxLength = 100, description = "bases: the type, as 'Craft item...' lists it ('Amulet', 'Body Armour: Armour')." },
 		search = { type = "string", maxLength = 100, description = "bases: part of a base's name or implicit; affix, modifier: part of an option's label; anoint: the anoint list's search (names and stats)." },

@@ -15,9 +15,6 @@ local s_format = string.format
 -- The loadouts a result lists by default, and at most.
 local PAGE_DEFAULT, PAGE_MAX = 25, 50
 
--- What the window calls a tree or set without a title.
-local UNTITLED = "Default"
-
 -- The dropdown's own entries (header, separator, Manage, Sync, Help) start with this, so no title matches them.
 local OWN_ENTRY_PREFIX = "^7^7"
 local SYNC_ENTRY = OWN_ENTRY_PREFIX .. "Sync"
@@ -26,18 +23,36 @@ local function isLoadoutEntry(value)
 	return type(value) == "string" and value ~= "No Loadouts" and value:sub(1, #OWN_ENTRY_PREFIX) ~= OWN_ENTRY_PREFIX
 end
 
-local function titleOf(set)
-	return set and (set.title or UNTITLED)
+-- The sets a loadout holds besides its tree: their kind (T.SET_KINDS), the field results and 'custom' name them
+-- by, their id in a loadout's sets (buildMode:GetLoadoutByName) and their dropdown in the Create Custom Loadout dialog.
+local LOADOUT_SETS = {
+	{ kind = "item", field = "itemSet", id = "itemSetId", dropDown = "itemDropDown" },
+	{ kind = "skill", field = "skillSet", id = "skillSetId", dropDown = "skillDropDown" },
+	{ kind = "config", field = "configSet", id = "configSetId", dropDown = "configDropDown" },
+}
+
+-- A set kind's tab, and the kind as T.SET_KINDS describes it.
+local function setTab(build, loadoutSet)
+	local setKind = T.SET_KINDS[loadoutSet.kind]
+	return build[setKind.tab], setKind
 end
 
 -- A tree as tree_get names it, and a set as the set tools name it.
 local function treeRef(build, index)
 	local spec = index and build.treeTab.specList[index]
-	return spec and { index = index, title = titleOf(spec) } or nil
+	return spec and { index = index, title = T.Title(spec) } or nil
 end
 
-local function setRef(sets, id)
-	return id and sets[id] and { id = id, title = titleOf(sets[id]) } or nil
+local function setRef(build, loadoutSet, id)
+	local tab, setKind = setTab(build, loadoutSet)
+	local set = id and tab[setKind.sets][id]
+	return set and { id = id, title = T.Title(set) } or nil
+end
+
+-- The id of a kind's active set.
+local function activeSetId(build, loadoutSet)
+	local tab, setKind = setTab(build, loadoutSet)
+	return tab[setKind.active]
 end
 
 -- The loadouts as the dropdown lists them, in its order. Each has its position (from 1), name, place in
@@ -58,8 +73,15 @@ local function loadoutEntries(build)
 end
 
 local function holdsActiveSets(build, sets)
-	return sets.specId == build.treeTab.activeSpec and sets.itemSetId == build.itemsTab.activeItemSetId
-		and sets.skillSetId == build.skillsTab.activeSkillSetId and sets.configSetId == build.configTab.activeConfigSetId
+	if sets.specId ~= build.treeTab.activeSpec then
+		return false
+	end
+	for _, loadoutSet in ipairs(LOADOUT_SETS) do
+		if sets[loadoutSet.id] ~= activeSetId(build, loadoutSet) then
+			return false
+		end
+	end
+	return true
 end
 
 -- The active loadout: the one whose tree and sets are the active ones (the one the dropdown shows when
@@ -80,16 +102,17 @@ end
 
 local function describe(build, entry, active)
 	local sets = entry.sets
-	return {
+	local described = {
 		position = entry.position,
 		name = entry.name,
 		active = entry == active or nil,
 		tagged = not entry.row or nil,
 		tree = treeRef(build, sets.specId),
-		itemSet = setRef(build.itemsTab.itemSets, sets.itemSetId),
-		skillSet = setRef(build.skillsTab.skillSets, sets.skillSetId),
-		configSet = setRef(build.configTab.configSets, sets.configSetId),
 	}
+	for _, loadoutSet in ipairs(LOADOUT_SETS) do
+		described[loadoutSet.field] = setRef(build, loadoutSet, sets[loadoutSet.id])
+	end
+	return described
 end
 
 -- How many trees, and sets of each kind, in no loadout a result lists.
@@ -100,8 +123,13 @@ local function unassigned(build, entries)
 	local used = { tree = { }, item = { }, skill = { }, config = { } }
 	for _, entry in ipairs(entries) do
 		local sets = entry.sets
-		for kind, id in pairs({ tree = sets.specId, item = sets.itemSetId, skill = sets.skillSetId, config = sets.configSetId }) do
-			used[kind][id] = true
+		if sets.specId then
+			used.tree[sets.specId] = true
+		end
+		for _, loadoutSet in ipairs(LOADOUT_SETS) do
+			if sets[loadoutSet.id] then
+				used[loadoutSet.kind][sets[loadoutSet.id]] = true
+			end
 		end
 	end
 	local result, more = { }, { }
@@ -114,23 +142,22 @@ local function unassigned(build, entries)
 			result.more = more
 		end
 	end
-	local function unusedSets(field, order, sets, kind)
-		result[field] = T.Array()
-		for _, id in ipairs(order) do
-			if not used[kind][id] then
-				add(field, setRef(sets, id))
-			end
-		end
-	end
 	result.trees = T.Array()
 	for index in ipairs(build.treeTab.specList) do
 		if not used.tree[index] then
 			add("trees", treeRef(build, index))
 		end
 	end
-	unusedSets("itemSets", build.itemsTab.itemSetOrderList, build.itemsTab.itemSets, "item")
-	unusedSets("skillSets", build.skillsTab.skillSetOrderList, build.skillsTab.skillSets, "skill")
-	unusedSets("configSets", build.configTab.configSetOrderList, build.configTab.configSets, "config")
+	for _, loadoutSet in ipairs(LOADOUT_SETS) do
+		local field = loadoutSet.field .. "s"
+		local tab, setKind = setTab(build, loadoutSet)
+		result[field] = T.Array()
+		for _, id in ipairs(tab[setKind.order]) do
+			if not used[loadoutSet.kind][id] then
+				add(field, setRef(build, loadoutSet, id))
+			end
+		end
+	end
 	return result
 end
 
@@ -144,14 +171,13 @@ local function overview(build, args)
 		t_insert(list, describe(build, entry, active))
 	end
 	local loadouts, page = T.Page(list, args, PAGE_DEFAULT, PAGE_MAX)
+	local activeSets = { tree = treeRef(build, build.treeTab.activeSpec) }
+	for _, loadoutSet in ipairs(LOADOUT_SETS) do
+		activeSets[loadoutSet.field] = setRef(build, loadoutSet, activeSetId(build, loadoutSet))
+	end
 	return {
 		active = active and active.name or nil,
-		activeSets = {
-			tree = treeRef(build, build.treeTab.activeSpec),
-			itemSet = setRef(build.itemsTab.itemSets, build.itemsTab.activeItemSetId),
-			skillSet = setRef(build.skillsTab.skillSets, build.skillsTab.activeSkillSetId),
-			configSet = setRef(build.configTab.configSets, build.configTab.activeConfigSetId),
-		},
+		activeSets = activeSets,
 		loadouts = loadouts,
 		page = page,
 		unassigned = unassigned(build, entries),
@@ -277,22 +303,12 @@ end
 local function customSources(build, args)
 	local sources = { }
 	if args.tree ~= nil then
-		local entries = { }
-		for index, spec in ipairs(build.treeTab.specList) do
-			t_insert(entries, { key = index, label = titleOf(spec) })
-		end
-		sources.tree = T.FindEntry(entries, args.tree, "tree", "index", "tree: ")
+		sources.tree = T.FindTree(build, args.tree, "tree: ")
 	end
-	local kinds = {
-		{ arg = "itemSet", tab = build.itemsTab, order = "itemSetOrderList", sets = "itemSets", what = "item set" },
-		{ arg = "skillSet", tab = build.skillsTab, order = "skillSetOrderList", sets = "skillSets", what = "skill set" },
-		{ arg = "configSet", tab = build.configTab, order = "configSetOrderList", sets = "configSets", what = "configuration set" },
-	}
-	for _, kind in ipairs(kinds) do
-		if args[kind.arg] ~= nil then
-			sources[kind.arg] = T.FindSetId(kind.tab[kind.order], function(id)
-				return titleOf(kind.tab[kind.sets][id])
-			end, args[kind.arg], kind.what, kind.arg .. ": ")
+	for _, loadoutSet in ipairs(LOADOUT_SETS) do
+		local field = loadoutSet.field
+		if args[field] ~= nil then
+			sources[field] = T.FindSet(build, loadoutSet.kind, args[field], field .. ": ")
 		end
 	end
 	return sources
@@ -344,9 +360,10 @@ local function plan(build, args)
 			manageList(build).controls.custom.onClick()
 			local controls = main.popups[1].controls
 			controls.treeDropDown:SetSel(sources.tree and sources.tree + 1 or 1)
-			controls.itemDropDown:SetSel(customPosition(build.itemsTab.itemSetOrderList, sources.itemSet))
-			controls.skillDropDown:SetSel(customPosition(build.skillsTab.skillSetOrderList, sources.skillSet))
-			controls.configDropDown:SetSel(customPosition(build.configTab.configSetOrderList, sources.configSet))
+			for _, loadoutSet in ipairs(LOADOUT_SETS) do
+				local tab, setKind = setTab(build, loadoutSet)
+				controls[loadoutSet.dropDown]:SetSel(customPosition(tab[setKind.order], sources[loadoutSet.field]))
+			end
 			saveName(name)
 			return s_format("Created the loadout '%s' from copies of the chosen tree and sets (new ones where none was "
 				.. "chosen), titled '%s'. It is now the active loadout.", name, name), true

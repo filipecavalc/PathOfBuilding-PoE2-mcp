@@ -36,6 +36,11 @@ end
 
 -- The ids of the monsters a library offers that Path of Building recommends, as the library finds them.
 local function recommended(flag, category)
+	-- In a fixed order, those with a name no other monster has first (so a test can name them by it)
+	local count = { }
+	for _, minion in pairs(build.data.spectres) do
+		count[minion.name] = (count[minion.name] or 0) + 1
+	end
 	local ids = { }
 	for id in pairs(build.data.spectres) do
 		local minion = build.data.minions[id]
@@ -43,6 +48,13 @@ local function recommended(flag, category)
 			table.insert(ids, id)
 		end
 	end
+	table.sort(ids, function(a, b)
+		local uniqueA, uniqueB = count[build.data.minions[a].name] == 1, count[build.data.minions[b].name] == 1
+		if uniqueA ~= uniqueB then
+			return uniqueA
+		end
+		return a < b
+	end)
 	return ids
 end
 

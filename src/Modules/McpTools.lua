@@ -456,6 +456,41 @@ function Registry:Helpers()
 		return T.FindEntry(entries, ref, what, "id", prefix)
 	end
 
+	--- What the window calls a passive tree or a set without a title.
+	T.UNTITLED = "Default"
+	--- A passive tree's or set's title as the window shows it.
+	function T.Title(treeOrSet)
+		return treeOrSet.title or T.UNTITLED
+	end
+
+	--- The set kinds, by the name T.FindSet takes: the tab, its order list, its sets, its active set's id
+	--- and what a message calls one.
+	T.SET_KINDS = {
+		item = { tab = "itemsTab", order = "itemSetOrderList", sets = "itemSets", active = "activeItemSetId", what = "item set" },
+		skill = { tab = "skillsTab", order = "skillSetOrderList", sets = "skillSets", active = "activeSkillSetId", what = "skill set" },
+		config = { tab = "configTab", order = "configSetOrderList", sets = "configSets", active = "activeConfigSetId", what = "configuration set" },
+	}
+
+	--- The index of the passive tree a client names, by index or title, as tree_get lists them; fails
+	--- saying which to give. prefix as T.FindEntry's.
+	function T.FindTree(build, ref, prefix)
+		local entries = { }
+		for index, spec in ipairs(build.treeTab.specList) do
+			t_insert(entries, { key = index, label = T.Title(spec) })
+		end
+		return T.FindEntry(entries, ref, "tree", "index", prefix)
+	end
+
+	--- The id of the item, skill or configuration set (kind "item", "skill" or "config") a client names,
+	--- by id or title; fails saying which to give. prefix as T.FindEntry's.
+	function T.FindSet(build, kind, ref, prefix)
+		local setKind = T.SET_KINDS[kind]
+		local tab = build[setKind.tab]
+		return T.FindSetId(tab[setKind.order], function(id)
+			return T.Title(tab[setKind.sets][id])
+		end, ref, setKind.what, prefix)
+	end
+
 	--- The title for a copy of a set: the one given, or the source's with " (Copy)", as the tabs name a
 	--- copy; fails if it is not one the set managers' name box would take.
 	function T.CopyTitle(source, name)
