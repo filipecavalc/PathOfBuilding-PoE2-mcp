@@ -1,0 +1,87 @@
+name: MCP release
+run-name: MCP release ${{ inputs.version }}
+# Publishes this fork's portable zip of Path of Building (PoE2) with the MCP server, and moves the
+# mcp-release branch that installs update from. See "Installing this version" in docs/mcp.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version: the upstream version it is based on, then -mcp.N (e.g. 0.23.1-mcp.1)'
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: mcp-release
+env:
+  RELEASE_BRANCH: mcp-release
+  ZIP_NAME: PathOfBuilding-PoE2-MCP-Portable.zip
+  VERSION: ${{ inputs.version }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the branch and the version
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/feature/mcp-server" ]; then
+            echo "::error::Run this workflow from feature/mcp-server, not $GITHUB_REF"
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-mcp\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not a version like 0.23.1-mcp.1"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::v$VERSION was already released"
+            exit 1
+          fi
+  test:
+    needs: check
+    runs-on: ubuntu-latest
+    container: ghcr.io/pathofbuildingcommunity/pathofbuilding-tests:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Run tests
+        run: |
+          set -eu
+          for spec in $(find spec/System -name '*_spec.lua' | sort); do
+            echo "::group::$spec"
+            busted --lua=luajit "../$spec"
+            echo "::endgroup::"
+          done
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Point the manifest at this fork
+        run: python3 .github/mcp_release.py prepare --version "$VERSION" --repo "$GITHUB_REPOSITORY"
+      - name: Build the portable zip
+        run: python3 .github/mcp_release.py package --branch "$RELEASE_BRANCH" --out "$ZIP_NAME"
+      - name: Check the portable zip
+        run: python3 .github/mcp_release.py verify "$ZIP_NAME" --version "$VERSION" --repo "$GITHUB_REPOSITORY" --branch "$RELEASE_BRANCH"
+      - name: Commit and tag the release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release $VERSION"
+          git tag "v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          previous=$(git tag --list 'v*-mcp.*' --sort=-v:refname | grep -vx "v$VERSION" | head -n 1 || true)
+          cat > notes.md <<EOF
+          Path of Building (PoE2) with the local MCP server. Download **$ZIP_NAME**, extract it to a new folder and run
+          \`Path of Building-PoE2.exe\`. It updates itself from this fork. To turn the MCP server on, see
+          [Installing this version](https://github.com/$GITHUB_REPOSITORY/blob/feature/mcp-server/docs/mcp.md#installing-this-version).
+          EOF
+          gh release create "v$VERSION" "$ZIP_NAME" --verify-tag --latest \
+            --title "Path of Building PoE2 + MCP $VERSION" \
+            --notes-file notes.md --generate-notes ${previous:+--notes-start-tag "$previous"}
+      - name: Move the branch installs update from
+        run: git push --force origin "HEAD:refs/heads/$RELEASE_BRANCH"
