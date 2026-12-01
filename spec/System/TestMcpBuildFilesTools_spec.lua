@@ -1,0 +1,539 @@
+local McpTools = LoadModule("Modules/McpTools")
+local McpProtocol = LoadModule("Modules/McpProtocol")
+local BuildExportPoE2 = require("Modules.BuildExportPoE2")
+local dkjson = require("dkjson")
+
+local registry
+
+-- Call a tool and run frames until it answers; returns result, message.
+local function call(name, args, beforeFrame)
+	local def = registry.tools.find(name)
+	assert.is_truthy(def, "no tool " .. name)
+	local input = McpProtocol.Object(args or { })
+	assert.is_nil(McpProtocol.ValidateArguments(def.inputSchema, input))
+	local answer
+	registry.tools.call(def, input, function(result, message)
+		answer = { result = result, message = message }
+	end)
+	local frames = 0
+	while not answer and frames < 100 do
+		if beforeFrame then
+			beforeFrame(frames)
+		end
+		registry:OnFrame()
+		frames = frames + 1
+	end
+	assert.is_truthy(answer, "no answer from " .. name)
+	return answer.result, answer.message
+end
+
+local function ok(name, args, beforeFrame)
+	local result, message = call(name, args, beforeFrame)
+	assert.is_truthy(result, tostring(message))
+	return result
+end
+
+local function fails(name, args, beforeFrame)
+	local result, message = call(name, args, beforeFrame)
+	assert.is_nil(result)
+	assert.is_string(message)
+	return message
+end
+
+local function readFile(path)
+	local file = io.open(path, "r")
+	if not file then
+		return nil
+	end
+	local text = file:read("*a")
+	file:close()
+	return text
+end
+
+local function writeFile(path, text)
+	local file = assert(io.open(path, "w"))
+	file:write(text)
+	file:close()
+end
+
+local function isDir(path)
+	local done = os.execute('test -d "' .. path .. '"')
+	return done == 0 or done == true
+end
+
+local function tempFolder()
+	local dir = os.tmpname() .. "-builds/"
+	os.execute('mkdir -p "' .. dir .. 'Leveling"')
+	return dir
+end
+
+-- Headless, NewFileSearch finds nothing, and MakeDir and RemoveDir do nothing: stand-ins that use
+-- the real folders. They are set on _G: busted runs each spec file in its own environment, which
+-- the tools do not see.
+local realNewFileSearch, realMakeDir, realRemoveDir
+local function fakeFiles()
+	realNewFileSearch, realMakeDir, realRemoveDir = _G.NewFileSearch, _G.MakeDir, _G.RemoveDir
+	_G.NewFileSearch = function(spec, findDirectories)
+		local dir, pattern = spec:match("^(.*/)([^/]*)$")
+		local namePattern = "^" .. pattern:gsub("%.", "%%."):gsub("%*", ".*") .. "$"
+		local names = { }
+		local pipe = io.popen('ls -1p "' .. dir .. '" 2>/dev/null')
+		for line in pipe:lines() do
+			local name, slash = line:match("^(.-)(/?)$")
+			if (slash == "/") == (findDirectories == true) and name:match(namePattern) then
+				table.insert(names, name)
+			end
+		end
+		pipe:close()
+		table.sort(names)
+		if not names[1] then
+			return nil
+		end
+		local i = 1
+		return {
+			GetFileName = function() return names[i] end,
+			GetFileModifiedTime = function() return 0 end,
+			NextFile = function() i = i + 1 return names[i] ~= nil end,
+		}
+	end
+	_G.MakeDir = function(path)
+		local done = os.execute('mkdir "' .. path .. '" 2>/dev/null')
+		if done == 0 or done == true then
+			return true
+		end
+		return nil, "could not create it"
+	end
+	_G.RemoveDir = function(path, recurse)
+		local done = os.execute((recurse and 'rm -r "' or 'rmdir "') .. path .. '" 2>/dev/null')
+		if done == 0 or done == true then
+			return true
+		end
+		return nil, "could not remove it"
+	end
+end
+local function restoreFiles()
+	_G.NewFileSearch, _G.MakeDir, _G.RemoveDir = realNewFileSearch, realMakeDir, realRemoveDir
+end
+
+-- Headless, Deflate and Inflate return "": stand-ins that round-trip.
+local realDeflate, realInflate
+local function fakeCompression()
+	realDeflate, realInflate = _G.Deflate, _G.Inflate
+	_G.Deflate = function(text) return "Z" .. text end
+	_G.Inflate = function(data) return data:sub(1, 1) == "Z" and data:sub(2) or nil end
+end
+local function restoreCompression()
+	_G.Deflate, _G.Inflate = realDeflate, realInflate
+end
+
+local function loadFixture(name)
+	local file = assert(io.open("../spec/System/fixtures/" .. name, "r"))
+	local text = file:read("*a")
+	file:close()
+	return text
+end
+
+-- A second passive tree, so that the build has two loadouts (one skill, item and configuration set each).
+local function addTree(title)
+	local spec = new("PassiveSpec"):PassiveSpec(build, latestTreeVersion)
+	spec.title = title
+	table.insert(build.treeTab.specList, spec)
+	build:SyncLoadouts()
+	return spec
+end
+
+describe("MCP build file tools", function()
+	before_each(function()
+		if build then
+			build.abortSave = true
+		end
+		while main.popups[1] do
+			main:ClosePopup()
+		end
+		newBuild()
+		registry = McpTools.New({ })
+		assert.is_true(registry:Load("Build", function(T)
+			LoadModule("Modules/McpTools/Build", T)
+		end))
+	end)
+
+	after_each(function()
+		build.abortSave = true
+		while main.popups[1] do
+			main:ClosePopup()
+		end
+	end)
+
+	describe("build_export_planner", function()
+		local dir
+
+		before_each(function()
+			fakeFiles()
+			dir = tempFolder()
+			-- The path box of the tab, pointed at a test folder as the user can edit it.
+			build.importTab.controls.poe2ExportPath:SetText(dir .. "Unnamed Build.build")
+		end)
+
+		after_each(function()
+			restoreFiles()
+		end)
+
+		local function plannerFile(name, spec)
+			return BuildExportPoE2.BuildPath(name, (spec or build.spec).treeVersion, dir .. "x.build")
+		end
+
+		it("writes the tab's sets to one file, without changing the build", function()
+			local result = ok("build_export_planner", { name = "My Build", author = "Me", description = "Line one\nLine two" })
+			local path = plannerFile("My Build")
+			local json = dkjson.decode(assert(readFile(path)))
+			assert.are.equals("My Build", json.name)
+			assert.are.equals("Me", json.author)
+			assert.are.equals("Line one\nLine two", json.description)
+			assert.are.equals(1, #result.files)
+			assert.are.equals(path, result.folder .. result.files[1])
+			assert.is_truthy(result.leftOut[1])
+			assert.is_falsy(build:HasUnsavedChanges())
+		end)
+
+		it("takes the tab's name and author when none is given", function()
+			build.importTab.controls.buildPlannerBuildName:SetText("From Tab")
+			local result = ok("build_export_planner")
+			assert.are.equals(plannerFile("From Tab"), result.folder .. result.files[1])
+			assert.are.equals("Author", dkjson.decode(readFile(result.folder .. result.files[1])).author)
+		end)
+
+		it("takes the build's own name when the tab's name box is empty", function()
+			build.buildName = "My Witch"
+			local result = ok("build_export_planner")
+			assert.are.equals(plannerFile("My Witch"), result.folder .. result.files[1])
+			assert.are.equals("My Witch", dkjson.decode(readFile(result.folder .. result.files[1])).name)
+		end)
+
+		it("exports the active tree, skill set and item set when none is chosen, not the tab's dropdowns", function()
+			build.treeTab.specList[1].title = "Leveling"
+			local endgame = addTree("Endgame")
+			build.treeTab:SetActiveSpec(2)
+			build.importTab:RefreshBuildPlannerSets()
+			assert.are.equals(1, build.importTab.exportSpecIndex)
+			local result = ok("build_export_planner", { name = "Active" })
+			assert.are.equals("Endgame", result.tree)
+			assert.are.equals(plannerFile("Active", endgame), result.folder .. result.files[1])
+		end)
+
+		it("exports the chosen tree, skill set and item set", function()
+			local endgame = addTree("Endgame")
+			local result = ok("build_export_planner", { name = "Chosen", tree = "Endgame", skill_set = 1, item_set = "Default" })
+			assert.are.equals("Endgame", result.tree)
+			assert.are.equals(plannerFile("Chosen", endgame), result.folder .. result.files[1])
+		end)
+
+		it("writes one file per loadout", function()
+			build.treeTab.specList[1].title = "Leveling"
+			local endgame = addTree("Endgame")
+			local result = ok("build_export_planner", { name = "Mine", all_loadouts = true })
+			assert.are.equals(2, #result.files)
+			local leveling = BuildExportPoE2.LoadoutPath(plannerFile("Mine"), "Leveling", build.treeTab.specList[1].treeVersion)
+			local second = BuildExportPoE2.LoadoutPath(plannerFile("Mine"), "Endgame", endgame.treeVersion)
+			assert.are.equals("Mine - Leveling", dkjson.decode(assert(readFile(leveling))).name)
+			assert.are.equals("Mine - Endgame", dkjson.decode(assert(readFile(second))).name)
+		end)
+
+		it("refuses to replace an existing file unless overwrite is true", function()
+			local path = plannerFile("Kept")
+			writeFile(path, "the user's file")
+			local message = fails("build_export_planner", { name = "Kept" })
+			assert.is_truthy(message:find("overwrite", 1, true))
+			assert.are.equals("the user's file", readFile(path))
+			ok("build_export_planner", { name = "Kept", overwrite = true })
+			assert.are.equals("Kept", dkjson.decode(readFile(path)).name)
+		end)
+
+		it("checks every loadout's file before writing any", function()
+			build.treeTab.specList[1].title = "Leveling"
+			local endgame = addTree("Endgame")
+			local second = BuildExportPoE2.LoadoutPath(plannerFile("Mine"), "Endgame", endgame.treeVersion)
+			writeFile(second, "the user's file")
+			local message = fails("build_export_planner", { name = "Mine", all_loadouts = true })
+			assert.is_truthy(message:find("Mine - Endgame", 1, true))
+			local leveling = BuildExportPoE2.LoadoutPath(plannerFile("Mine"), "Leveling", build.treeTab.specList[1].treeVersion)
+			assert.is_nil(readFile(leveling))
+			assert.are.equals("the user's file", readFile(second))
+		end)
+
+		it("refuses a set the build does not have, writing nothing", function()
+			local message = fails("build_export_planner", { name = "None", skill_set = "Nope" })
+			assert.is_truthy(message:find("No skill set is 'Nope'", 1, true))
+			message = fails("build_export_planner", { name = "None", tree = 5 })
+			assert.is_truthy(message:find("No passive tree is '5'", 1, true))
+			assert.is_nil(readFile(plannerFile("None")))
+			message = fails("build_export_planner", { name = "None", all_loadouts = true, tree = 1 })
+			assert.is_truthy(message:find("all_loadouts", 1, true))
+		end)
+
+		it("refuses gems Path of Building does not know, which its export fails on, and measures a real build", function()
+			loadBuildFromXML(loadFixture("McpTrade - Grim Pillars.xml"), "Grim Pillars")
+			build.importTab.controls.poe2ExportPath:SetText(dir .. "Unnamed Build.build")
+			-- This build has 'Unleash', a gem since renamed, next to its skill in group 3.
+			local message = fails("build_export_planner", { name = "Grim Pillars" })
+			assert.is_truthy(message:find("'Unleash' in skill group 3", 1, true))
+			assert.is_truthy(fails("build_export_planner", { name = "Grim Pillars", all_loadouts = true }):find("Unleash", 1, true))
+			assert.is_nil(readFile(plannerFile("Grim Pillars")))
+			local gemList = build.skillsTab.skillSets[1].socketGroupList[3].gemList
+			for i = #gemList, 1, -1 do
+				if not gemList[i].gemData then
+					table.remove(gemList, i)
+				end
+			end
+			local one = ok("build_export_planner", { name = "Grim Pillars" })
+			local all = ok("build_export_planner", { name = "Grim Pillars", all_loadouts = true, overwrite = true })
+			print(string.format("build_export_planner sizes: one %d bytes, all loadouts %d bytes (%d files)",
+				#McpProtocol.Encode(one), #McpProtocol.Encode(all), #all.files))
+			assert.is_true(#McpProtocol.Encode(one) < 4096)
+		end)
+
+		it("stays within its limit for a build with 50 loadouts", function()
+			build.treeTab.specList[1].title = "Loadout number 1 with a long title"
+			for i = 2, 50 do
+				build.treeTab.specList[i] = new("PassiveSpec"):PassiveSpec(build, latestTreeVersion)
+				build.treeTab.specList[i].title = "Loadout number " .. i .. " with a long title"
+			end
+			build:SyncLoadouts()
+			local all = ok("build_export_planner", { name = "A build name of some length", all_loadouts = true })
+			print(string.format("build_export_planner with 50 loadouts: %d bytes", #McpProtocol.Encode(all)))
+			assert.are.equals(50, #all.files)
+		end)
+	end)
+
+	describe("builds_manage", function()
+		local buildPath
+
+		before_each(function()
+			fakeFiles()
+			buildPath = main.buildPath
+			main.buildPath = tempFolder()
+			local xml = build:SaveDB("code")
+			writeFile(main.buildPath .. "Top Build.xml", xml)
+			writeFile(main.buildPath .. "Leveling/Act One.xml", xml)
+		end)
+
+		after_each(function()
+			restoreFiles()
+			main.buildPath = buildPath
+		end)
+
+		local function exists(relative)
+			return readFile(main.buildPath .. relative) ~= nil
+		end
+
+		it("creates folders, and never one that exists", function()
+			local result = ok("builds_manage", { action = "new_folder", name = "Endgame" })
+			assert.are.equals("Endgame/", result.path)
+			assert.is_true(isDir(main.buildPath .. "Endgame"))
+			ok("builds_manage", { action = "new_folder", name = "Act Two", folder = "Leveling" })
+			assert.is_true(isDir(main.buildPath .. "Leveling/Act Two"))
+			local message = fails("builds_manage", { action = "new_folder", name = "Leveling" })
+			assert.is_truthy(message:find("already", 1, true))
+			message = fails("builds_manage", { action = "new_folder", name = "X", folder = "Missing" })
+			assert.is_truthy(message:find("Missing", 1, true))
+		end)
+
+		it("copies a build under a new name or into another folder", function()
+			local result = ok("builds_manage", { action = "copy", path = "Top Build.xml", name = "Top Copy" })
+			assert.are.equals("Top Copy.xml", result.path)
+			assert.is_true(exists("Top Copy.xml") and exists("Top Build.xml"))
+			ok("builds_manage", { action = "copy", path = "Top Build", folder = "Leveling" })
+			assert.is_true(exists("Leveling/Top Build.xml"))
+			local message = fails("builds_manage", { action = "copy", path = "Leveling/Act One.xml", folder = "", name = "Top Build" })
+			assert.is_truthy(message:find("already", 1, true))
+			message = fails("builds_manage", { action = "copy", path = "Top Build.xml" })
+			assert.is_truthy(message:find("name", 1, true))
+		end)
+
+		it("copies a folder with what it holds, never into itself", function()
+			ok("builds_manage", { action = "copy", path = "Leveling/", name = "Leveling Copy" })
+			assert.is_true(exists("Leveling Copy/Act One.xml"))
+			assert.is_true(exists("Leveling/Act One.xml"))
+			local message = fails("builds_manage", { action = "copy", path = "Leveling", folder = "Leveling" })
+			assert.is_truthy(message:find("itself", 1, true))
+		end)
+
+		it("renames builds and folders, never onto an existing one", function()
+			ok("builds_manage", { action = "rename", path = "Top Build.xml", name = "Renamed" })
+			assert.is_true(exists("Renamed.xml"))
+			assert.is_false(exists("Top Build.xml"))
+			ok("builds_manage", { action = "rename", path = "Leveling", name = "Campaign" })
+			assert.is_true(exists("Campaign/Act One.xml"))
+			writeFile(main.buildPath .. "Other.xml", "x")
+			local message = fails("builds_manage", { action = "rename", path = "Renamed.xml", name = "Other" })
+			assert.is_truthy(message:find("already", 1, true))
+			assert.is_true(exists("Renamed.xml"))
+		end)
+
+		it("says why Path of Building could not move a folder, and closes its error dialog", function()
+			ok("builds_manage", { action = "new_folder", name = "Endgame" })
+			local makeDir = _G.MakeDir
+			_G.MakeDir = function() return nil, "access denied" end
+			local message = fails("builds_manage", { action = "move", path = "Leveling", folder = "Endgame" })
+			_G.MakeDir = makeDir
+			assert.is_truthy(message:find("access denied", 1, true))
+			assert.is_nil(main.popups[1])
+			assert.is_true(exists("Leveling/Act One.xml"))
+		end)
+
+		it("moves builds and folders, never onto an existing one or into itself", function()
+			ok("builds_manage", { action = "move", path = "Top Build.xml", folder = "Leveling" })
+			assert.is_true(exists("Leveling/Top Build.xml"))
+			assert.is_false(exists("Top Build.xml"))
+			ok("builds_manage", { action = "move", path = "Leveling/Top Build.xml", folder = "" })
+			assert.is_true(exists("Top Build.xml"))
+			ok("builds_manage", { action = "new_folder", name = "Endgame" })
+			ok("builds_manage", { action = "move", path = "Leveling", folder = "Endgame" })
+			assert.is_true(exists("Endgame/Leveling/Act One.xml"))
+			assert.is_false(isDir(main.buildPath .. "Leveling"))
+			local message = fails("builds_manage", { action = "move", path = "Endgame", folder = "Endgame/Leveling" })
+			assert.is_truthy(message:find("itself", 1, true))
+			writeFile(main.buildPath .. "Endgame/Top Build.xml", "x")
+			message = fails("builds_manage", { action = "move", path = "Top Build.xml", folder = "Endgame" })
+			assert.is_truthy(message:find("already", 1, true))
+			assert.is_true(exists("Top Build.xml"))
+		end)
+
+		it("deletes only when the user agreed, and says what a folder holds", function()
+			local message = fails("builds_manage", { action = "delete", path = "Top Build.xml" })
+			assert.is_truthy(message:find("user_agreed", 1, true))
+			assert.is_true(exists("Top Build.xml"))
+			ok("builds_manage", { action = "delete", path = "Top Build.xml", user_agreed = true })
+			assert.is_false(exists("Top Build.xml"))
+			message = fails("builds_manage", { action = "delete", path = "Leveling" })
+			assert.is_truthy(message:find("Act One.xml", 1, true))
+			assert.is_true(exists("Leveling/Act One.xml"))
+			local result = ok("builds_manage", { action = "delete", path = "Leveling", user_agreed = true })
+			assert.is_false(isDir(main.buildPath .. "Leveling"))
+			assert.are.equals("Leveling/Act One.xml", result.deletedWith[1])
+			print(string.format("builds_manage delete of a folder: %d bytes", #McpProtocol.Encode(result)))
+			ok("builds_manage", { action = "new_folder", name = "Empty" })
+			fails("builds_manage", { action = "delete", path = "Empty" })
+			ok("builds_manage", { action = "delete", path = "Empty", user_agreed = true })
+			assert.is_false(isDir(main.buildPath .. "Empty"))
+		end)
+
+		it("refuses paths and names that leave the builds folder", function()
+			for _, args in ipairs({
+				{ action = "delete", path = "../Top Build.xml", user_agreed = true },
+				{ action = "copy", path = "Top Build.xml", folder = "../" },
+				{ action = "rename", path = "Top Build.xml", name = "../Escaped" },
+				{ action = "delete", path = "C:/Windows", user_agreed = true },
+				{ action = "delete", path = "Lev*", user_agreed = true },
+			}) do
+				fails("builds_manage", args)
+			end
+			assert.is_true(exists("Top Build.xml"))
+			assert.is_true(exists("Leveling/Act One.xml"))
+			assert.is_truthy(fails("builds_manage", { action = "delete", path = "Missing.xml", user_agreed = true }):find("builds_list", 1, true))
+		end)
+
+		it("leaves the open build's file alone, but copies it", function()
+			build.dbFileName = main.buildPath .. "Leveling/Act One.xml"
+			build.buildName = "Act One"
+			build.dbFileSubPath = "Leveling/"
+			for _, args in ipairs({
+				{ action = "rename", path = "Leveling/Act One.xml", name = "Other" },
+				{ action = "move", path = "Leveling/Act One.xml", folder = "" },
+				{ action = "delete", path = "Leveling/Act One.xml", user_agreed = true },
+				{ action = "rename", path = "Leveling", name = "Campaign" },
+				{ action = "delete", path = "Leveling", user_agreed = true },
+			}) do
+				assert.is_truthy(fails("builds_manage", args):find("open", 1, true))
+			end
+			assert.is_true(exists("Leveling/Act One.xml"))
+			ok("builds_manage", { action = "copy", path = "Leveling/Act One.xml", name = "Act One Copy" })
+			assert.is_true(exists("Leveling/Act One Copy.xml"))
+		end)
+
+		it("works with the build list showing, and refreshes it", function()
+			main:SetMode("LIST")
+			main:ProcessModeChange()
+			ok("builds_manage", { action = "rename", path = "Top Build.xml", name = "Listed" })
+			local names = { }
+			for _, entry in ipairs(main.modes.LIST.list) do
+				names[entry.buildName or entry.folderName] = true
+			end
+			assert.is_true(names["Listed"])
+			assert.is_nil(names["Top Build"])
+			newBuild()
+		end)
+	end)
+
+	describe("build_upload", function()
+		local realLaunchSubScript, launched
+
+		before_each(function()
+			fakeCompression()
+			realLaunchSubScript = _G.LaunchSubScript
+			launched = { }
+			-- Stands in for the sub-script PoB uploads in: records what it was given, and answers
+			-- through launch:OnSubFinished as PoB does when it finishes.
+			_G.LaunchSubScript = function(script, funcs, subs, code)
+				local id = { }
+				table.insert(launched, { id = id, script = script, code = code })
+				return id
+			end
+		end)
+
+		after_each(function()
+			_G.LaunchSubScript = realLaunchSubScript
+			restoreCompression()
+		end)
+
+		local function answer(...)
+			local args = { ... }
+			local n = select("#", ...)
+			return function(frame)
+				if frame == 0 then
+					launch:OnSubFinished(launched[1].id, unpack(args, 1, n))
+				end
+			end
+		end
+
+		it("uploads the build's code to pobb.in and returns the link", function()
+			local result = ok("build_upload", { user_agreed = true }, answer("AbC123"))
+			assert.are.equals("https://pobb.in/AbC123", result.link)
+			print(string.format("build_upload: %d bytes", #McpProtocol.Encode(result)))
+			assert.are.equals("pobb.in", result.site)
+			assert.are.equals(1, #launched)
+			assert.is_truthy(launched[1].script:find("https://pobb.in/pob/", 1, true))
+			local xml = Inflate(common.base64.decode((launched[1].code:gsub("-", "+"):gsub("_", "/"))))
+			assert.is_truthy(xml:find("<PathOfBuilding2", 1, true))
+		end)
+
+		it("uploads to the site chosen", function()
+			local result = ok("build_upload", { site = "Maxroll", user_agreed = true }, answer("xyz"))
+			assert.are.equals("https://maxroll.gg/poe2/pob/xyz", result.link)
+			assert.is_truthy(launched[1].script:find("https://maxroll.gg/poe2/api/pob", 1, true))
+		end)
+
+		it("refuses without the user's agreement", function()
+			local message = fails("build_upload", { })
+			assert.is_truthy(message:find("user_agreed", 1, true))
+			assert.are.equals(0, #launched)
+		end)
+
+		it("refuses a site it cannot upload to", function()
+			local message = fails("build_upload", { site = "pastebin", user_agreed = true })
+			assert.is_truthy(message:find("pobb.in", 1, true))
+			assert.are.equals(0, #launched)
+		end)
+
+		it("says what the site answered when it refused", function()
+			local message = fails("build_upload", { user_agreed = true }, answer(nil, "Too many requests"))
+			assert.is_truthy(message:find("pobb.in", 1, true))
+			assert.is_truthy(message:find("Too many requests", 1, true))
+			message = fails("build_upload", { user_agreed = true }, function(frame)
+				if frame == 0 then
+					launch:OnSubFinished(launched[2].id, nil, "")
+				end
+			end)
+			assert.is_truthy(message:find("connection", 1, true))
+		end)
+	end)
+end)
