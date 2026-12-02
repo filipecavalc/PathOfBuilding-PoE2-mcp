@@ -476,6 +476,28 @@ describe("MCP trade tools", function()
 			end
 		end)
 
+		it("fails at once, and lets the next search run, when the trade site returns gems Path of Building cannot read", function()
+			loadGrimPillars()
+			logIn()
+			-- A gem listing, as the trade site returns one: no rarity, which Path of Building's reader writes first
+			local gem = copyTable(LISTINGS[1])
+			gem.id = "GEM"
+			gem.item.rarity = nil
+			gem.item.name = ""
+			gem.item.typeLine = "Uul-Netol's Embrace"
+			gem.item.baseType = "Uul-Netol's Embrace"
+			LISTING_BY_ID.GEM = gem
+			search.ids = { "GEM" }
+			local message = fails("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { term = "Uul-Netol's Embrace" } })
+			LISTING_BY_ID.GEM = nil
+			assert.is_truthy(message:find("could not read the listings", 1, true))
+			assert.is_truthy(message:find("rarity", 1, true))
+			assert.is_nil(message:find("The trade site answered", 1, true))
+			-- The search is over: the next one runs instead of waiting for it
+			search.ids = LISTING_IDS
+			ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Lazuli Ring" } })
+		end)
+
 		it("falls back to stat value as the Trader does when a currency has no rate", function()
 			loadGrimPillars()
 			logIn()

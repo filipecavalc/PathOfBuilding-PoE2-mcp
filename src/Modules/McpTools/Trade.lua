@@ -657,9 +657,14 @@ local function rateLimitWatch()
 	return watch
 end
 
+-- The start of the failure given when Path of Building's listing reader cannot read what the trade site returned.
+local UNREADABLE_LISTINGS = "Path of Building could not read the listings the trade site returned"
+
 -- What to tell the client when the trade site refuses a request; check says what to look at.
 local function tradeSiteFailure(errMsg, check)
-	if errMsg:find("Authorization") or errMsg:find("Response code: 40[13]") then
+	if errMsg:find(UNREADABLE_LISTINGS, 1, true) == 1 then
+		return errMsg
+	elseif errMsg:find("Authorization") or errMsg:find("Response code: 40[13]") then
 		return LOGIN_RENEWAL .. s_format(" (The trade site answered: %s.)", StripEscapes(errMsg))
 	end
 	return s_format("The trade site answered: %s. %s", StripEscapes(errMsg), check)
@@ -727,7 +732,8 @@ end
 
 -- The trade site's request queue for one call: its own queue and fetch count, and the Trader's rate limiter (so both
 -- stay under the site's limits together). It also keeps what Path of Building's listing reader leaves out: when each listing
--- was listed.
+-- was listed. A listing the reader cannot read (a gem has no rarity, which it writes first) fails the fetch, instead of
+-- raising in the download callback, where the call would wait for its timeout and the window show an error.
 local function searchRequests(rateLimiter, fetchCount)
 	local requests = new("TradeQueryRequests"):TradeQueryRequests(rateLimiter)
 	requests.maxFetchPerSearch = fetchCount
@@ -744,7 +750,11 @@ local function searchRequests(rateLimiter, fetchCount)
 					self.listed[entry.id] = entry.listing.indexed
 				end
 			end
-			return read(body, errMsg, ...)
+			local readOk, readErr = pcall(read, body, errMsg, ...)
+			if not readOk then
+				return callback(nil, s_format("%s (%s). Its listing reader reads items with a rarity, not gems: search for "
+					.. "items that fit the slot.", UNREADABLE_LISTINGS, tostring(readErr)))
+			end
 		end
 	end
 	return requests
