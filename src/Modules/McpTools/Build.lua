@@ -44,7 +44,9 @@ local function mainSkillName(build)
 	if not skill or not skill.activeEffect then
 		return nil
 	end
-	local name = skill.activeEffect.grantedEffect.name
+	-- As the side bar names it: a Companion or Spectre gem's effect is shared by every group that uses
+	-- the gem, and the reservation calculation writes the last group's monster into its name.
+	local name = build.calcsTab.calcs.getActiveSkillDisplayName(skill)
 	if skill.skillPartName then
 		name = name .. " (" .. skill.skillPartName .. ")"
 	end
