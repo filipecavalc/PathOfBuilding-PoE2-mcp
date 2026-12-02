@@ -123,6 +123,31 @@ describe("MCP build tools", function()
 			assert.is_true(status.pathOfExileLogin)
 			assert.is_nil(McpProtocol.Encode(status):find("secret-token-value", 1, true))
 		end)
+
+		it("names the main skill's own companion when another group uses the same gem with another beast", function()
+			-- Every Companion gem shares one granted effect, and the reservation calculation writes the
+			-- last group's beast into its name: here the second group's, not the main one's.
+			local function companion(beast)
+				return '<Skill enabled="true" mainActiveSkill="1" set1="true" set2="true">'
+					.. '<Gem enabled="true" count="1" level="20" quality="0" gemId="Metadata/Items/Gems/SkillGemSummonBeast"'
+					.. ' skillId="SummonBeastPlayer" variantId="SummonBeast" skillMinion="' .. beast .. '"'
+					.. ' skillMinionCalcs="' .. beast .. '" skillMinionSkill="1" skillMinionSkillCalcs="1"/></Skill>'
+			end
+			local mainBeast = "Metadata/Monsters/Quadrilla/QuadrillaBossMinion2"
+			local other = "Metadata/Monsters/BoneCultists/BoneCultists_Beast/BoneCultistBeast"
+			loadBuildFromXML('<?xml version="1.0" encoding="UTF-8"?><PathOfBuilding2>'
+				.. '<Build ascendClassName="Spirit Walker" className="Huntress" level="90" mainSocketGroup="1" targetVersion="0_1">'
+				.. '<BeastCompanion id="' .. mainBeast .. '"/><BeastCompanion id="' .. other .. '"/></Build>'
+				.. '<Skills activeSkillSet="1"><SkillSet id="1">' .. companion(mainBeast) .. companion(other) .. '</SkillSet></Skills>'
+				.. '</PathOfBuilding2>', "Two companions")
+			runCallback("OnFrame")
+			local mainName = "Companion: " .. build.data.minions[mainBeast].name
+			local otherName = "Companion: " .. build.data.minions[other].name
+			assert.are.equals(otherName, build.calcsTab.mainEnv.player.mainSkill.activeEffect.grantedEffect.name)
+			local status = ok("app_status")
+			assert.are.equals(mainName, (status.build.mainSkill:match("^[^(]+"):gsub("%s+$", "")))
+			assert.are.equals(status.build.mainSkill, ok("build_stats", { sidebar = false }).build.mainSkill)
+		end)
 	end)
 
 	describe("app_status login", function()
