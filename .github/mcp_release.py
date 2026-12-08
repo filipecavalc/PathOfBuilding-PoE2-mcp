@@ -5,11 +5,13 @@ Run from the repository root (Python 3.10+), in this order:
     python .github/mcp_release.py prepare --version 0.23.1-mcp.1 --repo owner/name [--notes notes.md]
     python .github/mcp_release.py package --branch master --out PoB.zip
     python .github/mcp_release.py verify PoB.zip --version 0.23.1-mcp.1 --repo owner/name --branch master
+    python .github/mcp_release.py installer PoB.zip --version 0.23.1-mcp.1 --repo owner/name --out PoB-Setup.exe
 
 `prepare` adds this fork's releases to changelog.txt and rewrites manifest.xml (new hashes, the
 version, and download URLs that point at this fork instead of upstream). `package` lays the files listed in manifest.xml out as an installed
 copy, flat in the zip's root, with a manifest that names the branch installs update from.
-`verify` checks the zip the way Path of Building's update check would read it.
+`verify` checks the zip the way Path of Building's update check would read it. `installer` builds the
+Windows installer (.github/mcp_installer.nsi, with NSIS's makensis) from the checked zip.
 Used by .github/workflows/mcp-release.yml.
 """
 
@@ -19,8 +21,10 @@ import datetime
 import hashlib
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as Et
 import zipfile
 
@@ -241,6 +245,23 @@ def verify(path: str, version: str, repo: str, branch: str) -> None:
     print(f"{path}: {len(files)} files match the manifest; updates come from {repo} ({branch})")
 
 
+def installer(path: str, version: str, repo: str, out: str) -> None:
+    """Packs the zip's files, unchanged, into the installer, which adds installed.cfg."""
+    makensis = shutil.which("makensis")
+    if not makensis:
+        sys.exit("makensis (NSIS) is not installed")
+    script = pathlib.Path(__file__).with_name("mcp_installer.nsi").resolve()
+    with tempfile.TemporaryDirectory() as staging:
+        with zipfile.ZipFile(path) as zf:
+            zf.extractall(staging)
+        if (pathlib.Path(staging) / "installed.cfg").exists():
+            sys.exit("the zip should not hold installed.cfg: it would make the portable copy an installed one")
+        subprocess.run([makensis, "-V2", f"-DVERSION={version}", f"-DREPO={repo}",
+                        f"-DSOURCE={pathlib.Path(staging).resolve()}", f"-DOUTFILE={pathlib.Path(out).resolve()}",
+                        str(script)], check=True)
+    print(f"Built {out}")
+
+
 def cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -256,13 +277,20 @@ def cli() -> None:
     p.add_argument("--version", required=True)
     p.add_argument("--repo", required=True)
     p.add_argument("--branch", required=True)
+    p = commands.add_parser("installer", help="build the Windows installer from the portable zip")
+    p.add_argument("zip")
+    p.add_argument("--version", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--out", required=True)
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.version, args.repo, args.notes)
     elif args.command == "package":
         package(args.branch, args.out)
-    else:
+    elif args.command == "verify":
         verify(args.zip, args.version, args.repo, args.branch)
+    else:
+        installer(args.zip, args.version, args.repo, args.out)
 
 
 if __name__ == "__main__":

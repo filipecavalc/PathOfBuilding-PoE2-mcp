@@ -1,6 +1,6 @@
 name: MCP release
 run-name: MCP release ${{ inputs.version }}
-# Publishes this fork's portable zip of Path of Building (PoE2) with the MCP server, and moves the
+# Publishes this fork's installer and portable zip of Path of Building (PoE2) with the MCP server, and moves the
 # branches installs update from (master and beta: see "Releasing" in docs/mcp.md). See "Installing this version" in docs/mcp.md.
 on:
   workflow_dispatch:
@@ -18,6 +18,7 @@ env:
   RELEASE_BRANCH: master
   ALSO_PUSH_TO: beta mcp-release
   ZIP_NAME: PathOfBuilding-PoE2-MCP-Portable.zip
+  SETUP_NAME: PathOfBuilding-PoE2-MCP-Setup.exe
   VERSION: ${{ inputs.version }}
 jobs:
   check:
@@ -68,8 +69,10 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="v$VERSION" -f target_commitish="$GITHUB_SHA" \
             ${previous:+-f previous_tag_name="$previous"} --jq .body > generated.md
           cat > notes.md <<EOF
-          Path of Building (PoE2) with the local MCP server. Download **$ZIP_NAME**, extract it to a new folder and run
-          \`Path of Building-PoE2.exe\`. It updates itself from this fork. To turn the MCP server on, see
+          Path of Building (PoE2) with the local MCP server. Download **$SETUP_NAME** and run it: it installs
+          **Path of Building PoE2 (MCP)** next to the official Path of Building, without changing it. To use it without
+          installing, download **$ZIP_NAME**, extract it to a new folder and run \`Path of Building-PoE2.exe\`.
+          Both update themselves from this fork. To turn the MCP server on, see
           [Installing this version](https://github.com/$GITHUB_REPOSITORY/blob/feature/mcp-server/docs/mcp.md#installing-this-version).
 
           EOF
@@ -80,6 +83,11 @@ jobs:
         run: python3 .github/mcp_release.py package --branch "$RELEASE_BRANCH" --out "$ZIP_NAME"
       - name: Check the portable zip
         run: python3 .github/mcp_release.py verify "$ZIP_NAME" --version "$VERSION" --repo "$GITHUB_REPOSITORY" --branch "$RELEASE_BRANCH"
+      - name: Build the installer
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nsis
+          python3 .github/mcp_release.py installer "$ZIP_NAME" --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out "$SETUP_NAME"
       - name: Commit and tag the release
         run: |
           git config user.name "github-actions[bot]"
@@ -91,7 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v$VERSION" "$ZIP_NAME" --verify-tag --latest \
+          gh release create "v$VERSION" "$SETUP_NAME" "$ZIP_NAME" --verify-tag --latest \
             --title "Path of Building PoE2 + MCP $VERSION" --notes-file notes.md
       - name: Move the branches installs update from
         run: |

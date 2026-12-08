@@ -13,14 +13,24 @@ The server is **off by default**.
 
 ## Installing this version
 
-1. Download `PathOfBuilding-PoE2-MCP-Portable.zip` from this fork's
-   [latest release](https://github.com/filipecavalc/PathOfBuilding-PoE2-mcp/releases/latest).
-2. Extract it to a new, empty folder (not over another Path of Building) and run `Path of Building-PoE2.exe`.
+1. Download `PathOfBuilding-PoE2-MCP-Setup.exe` from this fork's
+   [latest release](https://github.com/filipecavalc/PathOfBuilding-PoE2-mcp/releases/latest) and run it. It installs
+   for your Windows user only, with no administrator rights needed.
+2. Start **Path of Building PoE2 (MCP)** from the Start menu or the desktop.
 3. Turn the server on as described below.
 
-The folder is self-contained: its builds and settings stay in it, apart from any official Path of Building you have. To
-keep using your builds folder, set it in **Options** → *Build save path*. This version updates itself from this fork,
-the same way the official one does: Path of Building checks on start and shows *Update Ready* at the bottom left. New
+It installs next to the official Path of Building (PoE2), if you have it, and does not change it: its own folder
+(`%APPDATA%\Path of Building PoE2 (MCP)`), its own shortcuts and its own entry in *Installed apps*, where you can
+uninstall it. Both show the same builds (`Documents\Path of Building (PoE2)\Builds`). This one keeps its settings,
+the server's included, in `Settings-MCP.xml` beside the official `Settings.xml`, because the official app rewrites
+`Settings.xml` without them. On its first start it copies the official settings, so it starts with your options and
+Path of Exile login. Uninstalling it leaves your builds and settings.
+
+**Without installing.** Download `PathOfBuilding-PoE2-MCP-Portable.zip` instead, extract it to a new, empty folder
+(not over another Path of Building) and run `Path of Building-PoE2.exe`. That folder is self-contained: its builds
+and settings stay in it. To use your usual builds folder, set it in **Options** → *Build save path*.
+
+Both update themselves from this fork, the same way the official one does: Path of Building checks on start and shows *Update Ready* at the bottom left. New
 official versions reach it once they are merged into this fork and released.
 
 ## Turning it on
@@ -508,7 +518,7 @@ prompts).
 for an unfocused window unless a coroutine is yielded, so while the server runs it keeps one yielded and `McpServer:Poll`
 waits in `socket.select` (at most 90 ms) while nobody uses the window. A deferred tool call (a download, a support ranking) can do some work every frame until it answers; the
 window does not wait idle while one is pending. Changes to Path of Building's own files are
-kept to hooks: `main:ProcessModeChange` and the server calls in `Main.lua`, `buildMode:ProcessBuildFlag` and
+kept to hooks: `main:ProcessModeChange`, `main:SettingsPath` (an installed copy's `Settings-MCP.xml`) and the server calls in `Main.lua`, `buildMode:ProcessBuildFlag` and
 `buildMode:HasUnsavedChanges` in `Build.lua`, and each Configuration option control's `eligible` in `ConfigTab.lua`
 (whether the build shows the option, whatever the search box and *Show All* say).
 
@@ -529,7 +539,8 @@ Trade specs stand in for the trade site with its real answers, recorded in `spec
 official release it contains followed by `-mcp.N` (`0.23.1-mcp.1`, `0.23.1-mcp.2`, then `0.24.0-mcp.1` once 0.24.0 is
 merged in). It runs the specs, and with `.github/mcp_release.py` adds the release to `changelog.txt` (the pull requests
 merged since the last release, so the update popup shows them), rewrites `manifest.xml` (new hashes, the version, download
-URLs pointing at this fork), builds and checks the portable zip, tags `v<version>`, publishes the release, and moves the
+URLs pointing at this fork), builds and checks the portable zip, builds the installer from it (`mcp_release.py installer`,
+with NSIS and `.github/mcp_installer.nsi`), tags `v<version>`, publishes the release, and moves the
 fork's `master` and `beta` branches (and `mcp-release`, for installs of 0.23.1-mcp.1 and -mcp.2) to that commit. Installs
 read `manifest.xml` and download changed files from `master`: every Save in **Options** sets the install's branch to
 `master`, or `beta` with *Opt-in to weekly beta test builds* ticked, so both must hold our release. Only the workflow
