@@ -1,3 +1,16 @@
+VERSION[0.24.0-mcp.2][2026/12/08]
+
+--- MCP server ---
+* Add an installer that sits next to the official Path of Building
+
+VERSION[0.24.0-mcp.1][2026/12/08]
+
+--- MCP server ---
+* ADR 0002: the PoE1 fork is now filipecavalc/PathOfBuilding-mcp
+* MCP server: name the main skill's own companion or spectre
+* MCP server: fail a trade search whose listings PoB cannot read
+* Merge official release v0.24.0
+
 VERSION[0.24.0][2026/12/08]
 
 --- New to Path of Building ---
@@ -84,6 +97,21 @@ VERSION[0.24.0][2026/12/08]
 
 --- Fixed Bugs ---
 * Fix crash and stuck rate limit when the PoE login can't be refreshed (zediir)
+
+VERSION[0.23.1-mcp.3][2026/12/01]
+
+--- MCP server ---
+* MCP release: publish to master and beta, the branches installs use
+
+VERSION[0.23.1-mcp.2][2026/12/01]
+
+--- MCP server ---
+* MCP release: list this fork's releases in the update popup
+
+VERSION[0.23.1-mcp.1][2026/12/01]
+
+--- MCP server ---
+* Path of Building (PoE2) with the local MCP server.
 
 VERSION[0.23.1][2026/07/28]
 
