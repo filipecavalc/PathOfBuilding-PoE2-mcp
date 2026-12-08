@@ -560,14 +560,32 @@ function main:CallMode(func, ...)
 	end
 end
 
+-- An installed copy of this fork shares the official install's user folder, and so its builds, but keeps its own
+-- settings file: the official app rewrites Settings.xml without the MCP server's settings. Until this fork has saved
+-- its own, it reads the official one, so its first run starts from the official settings.
+function main:SettingsPath(forReading)
+	if not launch.installedMode then
+		return self.userPath.."Settings.xml"
+	end
+	local path = self.userPath.."Settings-MCP.xml"
+	if forReading then
+		local file = io.open(path, "r")
+		if not file then
+			return self.userPath.."Settings.xml"
+		end
+		file:close()
+	end
+	return path
+end
+
 function main:LoadSettings(ignoreBuild)
 	if self.errorReadingSettings then
 		return true
 	end
-	local setXML, errMsg = common.xml.LoadXMLFile(self.userPath.."Settings.xml")
+	local setXML, errMsg = common.xml.LoadXMLFile(self:SettingsPath(true))
 	if errMsg and errMsg:match(".*file returns nil") then
 		self.errorReadingSettings = true
-		self:OpenCloudErrorPopup(self.userPath.."Settings.xml")
+		self:OpenCloudErrorPopup(self:SettingsPath(true))
 		return true
 	elseif errMsg and not errMsg:match(".*No such file or directory") then
 		self.errorReadingSettings = true
@@ -728,10 +746,10 @@ function main:LoadSharedItems()
 	if self.errorReadingSettings then
 		return true
 	end
-	local setXML, errMsg = common.xml.LoadXMLFile(self.userPath.."Settings.xml")
+	local setXML, errMsg = common.xml.LoadXMLFile(self:SettingsPath(true))
 	if errMsg and errMsg:match(".*file returns nil") then
 		self.errorReadingSettings = true
-		self:OpenCloudErrorPopup(self.userPath.."Settings.xml")
+		self:OpenCloudErrorPopup(self:SettingsPath(true))
 		return true
 	elseif errMsg and not errMsg:match(".*No such file or directory") then
 		self.errorReadingSettings = true
@@ -854,7 +872,7 @@ function main:SaveSettings()
 		disableScrollControlInteraction = tostring(self.disableScrollControlInteraction),
 		dpiScaleOverridePercent = tostring(self.dpiScaleOverridePercent)
 	} })
-	local res, errMsg = common.xml.SaveXMLFile(setXML, self.userPath.."Settings.xml")
+	local res, errMsg = common.xml.SaveXMLFile(setXML, self:SettingsPath())
 	if not res then
 		launch:ShowErrMsg("Error saving 'Settings.xml': %s", errMsg)
 		return true
