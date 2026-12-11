@@ -6,12 +6,14 @@ Run from the repository root (Python 3.10+), in this order:
     python .github/mcp_release.py package --branch master --out PoB.zip
     python .github/mcp_release.py verify PoB.zip --version 0.23.1-mcp.1 --repo owner/name --branch master
     python .github/mcp_release.py installer PoB.zip --version 0.23.1-mcp.1 --repo owner/name --out PoB-Setup.exe
+    python .github/mcp_release.py extension --version 0.23.1-mcp.1 --out PoB.mcpb
 
 `prepare` adds this fork's releases to changelog.txt and rewrites manifest.xml (new hashes, the
 version, and download URLs that point at this fork instead of upstream). `package` lays the files listed in manifest.xml out as an installed
 copy, flat in the zip's root, with a manifest that names the branch installs update from.
 `verify` checks the zip the way Path of Building's update check would read it. `installer` builds the
-Windows installer (.github/mcp_installer.nsi, with NSIS's makensis) from the checked zip.
+Windows installer (.github/mcp_installer.nsi, with NSIS's makensis) from the checked zip. `extension` packs
+mcpb/ as a Claude Desktop extension (MCPB: a zip with manifest.json at its root) stamped with the version.
 Used by .github/workflows/mcp-release.yml.
 """
 
@@ -19,6 +21,7 @@ import argparse
 import configparser
 import datetime
 import hashlib
+import json
 import pathlib
 import re
 import shutil
@@ -262,6 +265,26 @@ def installer(path: str, version: str, repo: str, out: str) -> None:
     print(f"Built {out}")
 
 
+def extension(version: str, out: str) -> None:
+    """Packs mcpb/ (manifest and the stdio-to-HTTP bridge, no dependencies) as a Claude Desktop extension."""
+    source = pathlib.Path(__file__).resolve().parent.parent / "mcpb"
+    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    manifest["version"] = version
+    entry = manifest["server"]["entry_point"]
+    if not (source / entry).is_file():
+        sys.exit(f"mcpb/manifest.json names {entry}, which is not there")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(_entry("manifest.json"), json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+        for file in sorted((source / "server").rglob("*")):
+            if file.is_file():
+                zf.writestr(_entry(file.relative_to(source).as_posix()), file.read_bytes())
+    with zipfile.ZipFile(out) as zf:
+        names = zf.namelist()
+        if json.loads(zf.read("manifest.json"))["version"] != version or entry not in names:
+            sys.exit(f"{out} does not hold manifest.json at version {version} and {entry}")
+    print(f"Built {out}: {', '.join(names)}")
+
+
 def cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -282,6 +305,9 @@ def cli() -> None:
     p.add_argument("--version", required=True)
     p.add_argument("--repo", required=True)
     p.add_argument("--out", required=True)
+    p = commands.add_parser("extension", help="build the Claude Desktop extension (.mcpb)")
+    p.add_argument("--version", required=True)
+    p.add_argument("--out", required=True)
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.version, args.repo, args.notes)
@@ -289,8 +315,10 @@ def cli() -> None:
         package(args.branch, args.out)
     elif args.command == "verify":
         verify(args.zip, args.version, args.repo, args.branch)
-    else:
+    elif args.command == "installer":
         installer(args.zip, args.version, args.repo, args.out)
+    else:
+        extension(args.version, args.out)
 
 
 if __name__ == "__main__":
