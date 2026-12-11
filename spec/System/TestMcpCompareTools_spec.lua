@@ -659,7 +659,8 @@ describe("MCP Compare tools", function()
 		end)
 
 		it("says which tree is active when a copy has the title of another, as the window's loadouts pick", function()
-			loadBuildFromXML(GRIM_PILLARS, "Grim Pillars")
+			-- A build on the same tree version as the open one
+			newBuild()
 			frame()
 			local xml = build:SaveDB("code")
 			build.abortSave = true

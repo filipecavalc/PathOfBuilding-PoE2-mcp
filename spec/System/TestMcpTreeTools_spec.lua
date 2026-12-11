@@ -179,14 +179,14 @@ describe("MCP tree tools", function()
 			local result = ok("tree_get")
 			assert.are.equals("Ranger", result.class)
 			assert.is_nil(result.ascendancy)
-			assert.are.equals("0_5", result.treeVersion)
+			assert.are.equals(latestTreeVersion, result.treeVersion)
 			assert.is_nil(result.outdated)
 			assert.are.same({ used = 0, max = 123 }, result.points.passives)
 			assert.are.same({ used = 0, max = 24 }, result.points.weaponSet1)
 			assert.are.same({ used = 0, max = 24 }, result.points.weaponSet2)
 			assert.are.same({ used = 0, max = 8 }, result.points.ascendancy)
 			assert.are.equals(1, result.points.requiredLevel)
-			assert.are.same({ { index = 1, title = "Default", class = "Ranger", points = 0, version = "0_5", active = true } }, result.trees)
+			assert.are.same({ { index = 1, title = "Default", class = "Ranger", points = 0, version = latestTreeVersion, active = true } }, result.trees)
 			assert.are.equals(0, #result.keystones)
 			assert.are.equals(0, #result.notables)
 			assert.are.equals(0, #result.jewelSockets)
@@ -262,16 +262,21 @@ describe("MCP tree tools", function()
 		end)
 
 		it("says which multiple choice node an ascendancy option was chosen on", function()
+			-- The first ascendancy with options, whichever class it belongs to: each tree version has its own
 			local spec = build.spec
-			for id, ascendClass in pairs(spec.curClass.classes) do
-				if ascendClass.name == "Pathfinder" then
-					spec:SelectAscendClass(id)
-				end
-			end
 			local option
 			for _, node in pairs(spec.nodes) do
-				if node.isMultipleChoiceOption and node.path and (not option or node.id < option.id) then
+				if node.isMultipleChoiceOption and node.ascendancyName and (not option or node.id < option.id) then
 					option = node
+				end
+			end
+			local ascendancy = option.ascendancyName
+			for classId, class in pairs(spec.tree.classes) do
+				for ascendId, ascendClass in pairs(class.classes) do
+					if ascendClass.name == ascendancy then
+						spec:SelectClass(classId)
+						spec:SelectAscendClass(ascendId)
+					end
 				end
 			end
 			spec:AllocNode(option)
@@ -283,7 +288,7 @@ describe("MCP tree tools", function()
 				end
 			end
 			local result = ok("tree_get")
-			assert.are.equals("Pathfinder", result.ascendancy)
+			assert.are.equals(ascendancy, result.ascendancy)
 			local found
 			for _, entry in ipairs(result.ascendancyNodes) do
 				if entry.id == option.id then
@@ -303,7 +308,7 @@ describe("MCP tree tools", function()
 			local result = ok("tree_get")
 			assert.are.same({ index = 2, title = "Old" }, result.tree)
 			assert.are.equals("0_1", result.treeVersion)
-			assert.are.equals("0_5", result.outdated)
+			assert.are.equals(latestTreeVersion, result.outdated)
 			assert.are.equals(2, #result.trees)
 			assert.are.equals("Default", result.trees[1].title)
 			assert.are.equals("Witch", result.trees[1].class)
@@ -500,10 +505,10 @@ describe("MCP tree tools", function()
 		end)
 
 		it("marks the nodes an item allocates, as the window draws them", function()
-			local notable = build.spec.tree.notableMap["heartbreaking"]
-			equip("Rarity: RARE\nGrim Charm\nCrimson Amulet\nImplicits: 0\nAllocates Heartbreaking", "Amulet")
+			local notable = build.spec.tree.notableMap["barbaric strength"]
+			equip("Rarity: RARE\nGrim Charm\nCrimson Amulet\nImplicits: 0\nAllocates Barbaric Strength", "Amulet")
 			assert.is_truthy(build.calcsTab.mainEnv.grantedPassives[notable.id])
-			local found = byId(search({ query = "\"heartbreaking\"" }))[notable.id]
+			local found = byId(search({ query = "\"barbaric strength\"" }))[notable.id]
 			assert.is_true(found.grantedByItem)
 			assert.is_false(found.allocated)
 			assert.is_nil(found.pointsNeeded)

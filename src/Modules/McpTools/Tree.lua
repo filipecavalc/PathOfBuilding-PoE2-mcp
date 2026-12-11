@@ -1241,15 +1241,17 @@ local function realNodesCalculator(calcsTab, realOf)
 		end
 		return out
 	end
-	return function(override, useFullDPS)
+	-- PowerBuilder may pass more than the override and useFullDPS (options that skip parts of the calculation)
+	return function(override, ...)
 		local translated = setmetatable({ addNodes = real(override.addNodes), removeNodes = real(override.removeNodes) }, { __index = override })
-		return calcFunc(translated, useFullDPS)
+		return calcFunc(translated, ...)
 	end, calcBase
 end
 
 -- The Power Report's rows as the window lists them, filtered and sorted as its list does.
 local function powerReport(build, standInBuild, stat, args)
-	local report = build.treeTab.BuildPowerReportList({ build = standInBuild }, stat)
+	-- The Tree tab itself, but reading the stand-ins
+	local report = build.treeTab.BuildPowerReportList(setmetatable({ build = standInBuild }, { __index = build.treeTab }), stat)
 	local list = new("PowerReportListControl"):PowerReportListControl(nil, { 0, 0, 700, 170 }, nil)
 	list:SetReport(stat, report)
 	list.showClusters = args.filter == "unallocated_and_clusters"
@@ -1339,17 +1341,26 @@ T.Tool {
 				end,
 			}, { __index = calcsTab })
 			local builder = coroutine.create(calcsTab.PowerBuilder)
+			local pathsQueued
 			return function()
 				-- Another build or tree, or a change waiting for the next frame's calculation: the numbers would not hold
 				if main.mode ~= "BUILD" or build.spec ~= spec or build.buildFlag or build.outputRevision ~= revision then
 					T.Fail("The build changed while the node power was worked out; run it again.")
 				end
-				-- It stops by itself every 100 ms
+				-- It stops by itself after a few milliseconds
 				local resumed, err = coroutine.resume(builder, standInCalcs)
 				if not resumed then
 					error(err, 0)
 				end
 				if coroutine.status(builder) ~= "dead" then
+					return
+				end
+				-- PoB may leave each whole path's power for a second pass (CalcsTab:PathPowerBuilder), which the
+				-- Tree tab runs only while its report is shown; the report's per point column needs it.
+				-- rawget: the stand-in's own queue, never the Tree tab's
+				if not pathsQueued and rawget(standInCalcs, "pathPowerQueue") then
+					pathsQueued = true
+					builder = coroutine.create(calcsTab.PathPowerBuilder)
 					return
 				end
 				T.Settle(resolve, function()

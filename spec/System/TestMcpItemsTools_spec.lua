@@ -94,9 +94,18 @@ local function uniqueText(name)
 	end
 end
 
--- The longest unique in Path of Building's database, with every variant.
-local function megalomaniac()
-	return uniqueText("Megalomaniac")
+-- The longest unique in Path of Building's database, with every variant: Megalomaniac while its
+-- tree lists the notables it can allocate (0.5 does, 1.0's first export does not).
+local function longestUnique()
+	local longest = ""
+	for _, list in pairs(data.uniques) do
+		for _, raw in ipairs(list) do
+			if #raw > #longest then
+				longest = raw
+			end
+		end
+	end
+	return longest
 end
 
 -- Clear the unsaved flags, as saving the build does.
@@ -357,11 +366,13 @@ describe("MCP items tools", function()
 			local message = fails("items_get", { text = "Nothing" })
 			assert.is_truthy(message:find("Onslaught Glance", 1, true), message)
 			-- The longest text: a unique with every variant, which items_set takes back
-			local raw = megalomaniac()
+			local raw = longestUnique()
 			local jewel = equip(raw)
 			local long = ok("items_get", { text = jewel.id }).text.text
-			assert.is_true(#long > 60000)
-			assert.are.equals("Megalomaniac, Diamond", ok("items_set", { changes = { { action = "add", text = long } } }).changes[1].name)
+			assert.are.equals(jewel:BuildRaw(), long)
+			assert.is_true(#long > 10000)
+			local name, base = raw:match("^([^\n]+)\n([^\n]+)")
+			assert.are.equals(name .. ", " .. base, ok("items_set", { changes = { { action = "add", text = long } } }).changes[1].name)
 		end)
 
 		it("shows the note of a slot", function()
