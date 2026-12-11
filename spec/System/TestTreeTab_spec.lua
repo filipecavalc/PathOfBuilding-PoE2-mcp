@@ -18,6 +18,113 @@ describe("TreeTab", function()
 		viewer:Draw(build, viewport, {})
 	end)
 
+	it("chooses and changes a multiple-choice variant through the popup", function()
+		local spec = build.spec
+		spec:SelectClass(spec.tree.classNameMap.Ranger)
+		spec:SelectAscendClass(spec.tree.ascendNameMap.Pathfinder.ascendClassId)
+		local node = spec.nodes[16433]
+
+		build.treeTab:ModifyVariantPopup(node)
+		local controls = main.popups[1].controls
+		assert.are.same({ "Path of the Sorceress", "Path of the Warrior" }, controls.variantSelect.list)
+		controls.variantSelect:SetSel(2)
+		controls.save:Click()
+		assert.is_true(node.alloc)
+		assert.are.equals("Path of the Warrior", node.dn)
+
+		build.treeTab:ModifyVariantPopup(node)
+		controls = main.popups[1].controls
+		assert.are.equals(2, controls.variantSelect.selIndex)
+		controls.variantSelect:SetSel(1)
+		controls.close:Click()
+		assert.are.equals("Path of the Warrior", node.dn)
+
+		build.treeTab:ModifyVariantPopup(node)
+		controls = main.popups[1].controls
+		controls.variantSelect:SetSel(1)
+		controls.save:Click()
+		assert.are.equals("Path of the Sorceress", node.dn)
+	end)
+
+	it("distinguishes variants with the same name", function()
+		build.treeTab:ModifyVariantPopup(build.spec.nodes[15622])
+		local options = main.popups[1].controls.variantSelect.list
+		assert.are.equals(4, #options)
+		assert.matches("Leylines", options[1])
+		assert.matches("Remnants of Kalguur", options[2])
+		assert.matches("Conductive Runes", options[3])
+		assert.matches("Fragments Of The Past", options[4])
+		main:ClosePopup()
+	end)
+
+	it("shows the hovered or selected variant's stats in the dropdown tooltip", function()
+		build.treeTab:ModifyVariantPopup(build.spec.nodes[16433])
+		local dropdown = main.popups[1].controls.variantSelect
+		local tooltip = dropdown.tooltip
+
+		dropdown.tooltipFunc(tooltip, "HOVER", 1)
+		assert.are.equals("^7Can Allocate Passive Skills from the Sorceress's starting point", tooltip.lines[1].text)
+		assert.are.equals("^7Grants 4 Passive Skill Points", tooltip.lines[2].text)
+
+		dropdown.tooltipFunc(tooltip, "HOVER", 2)
+		assert.are.equals("^7Can Allocate Passive Skills from the Warrior's starting point", tooltip.lines[1].text)
+		assert.are.equals(2, #tooltip.lines)
+
+		dropdown.tooltipFunc(tooltip, "BODY", 1)
+		assert.are.equals("^7Can Allocate Passive Skills from the Sorceress's starting point", tooltip.lines[1].text)
+		dropdown.tooltipFunc(tooltip, "OUT", 1)
+		assert.are.equals(0, #tooltip.lines)
+		main:ClosePopup()
+	end)
+
+	it("Compare overlay highlights a node allocated in a different weapon set (issue #2189)", function()
+		local spec = build.spec
+		local node
+		for _, other in ipairs(spec.nodes[spec.curClass.startNodeId].linked) do
+			if other.type == "Normal" and not other.ascendancyName then
+				node = other
+				break
+			end
+		end
+		assert.is_not_nil(node)
+		spec.allocMode = 1
+		spec:AllocNode(node)
+		spec.allocMode = 0
+		assert.is_true(node.alloc)
+		assert.are.equals(1, node.allocMode)
+
+		-- The compared tree has the same node, but allocated outside of weapon sets
+		local compareSpec = build.treeTab:CopyTree(1, "Compare")
+		local compareNode = compareSpec.nodes[node.id]
+		assert.is_true(compareNode.alloc)
+		compareNode.allocMode = 0
+
+		local viewer = build.treeTab.viewer
+		viewer.compareSpec = compareSpec
+		assert.are.same({ 0, 0, 1 }, { viewer:GetCompareNodeColor(node, compareNode, spec, build) })
+
+		-- The same weapon set in both trees is not a difference
+		compareNode.allocMode = 1
+		assert.are.same({ 1, 1, 1 }, { viewer:GetCompareNodeColor(node, compareNode, spec, build) })
+		compareNode.allocMode = 0
+
+		-- The overlay uses that colour when it draws the node
+		local origGetCompareNodeColor = viewer.GetCompareNodeColor
+		local drawnColor
+		viewer.GetCompareNodeColor = function(self, drawnNode, ...)
+			local r, g, b = origGetCompareNodeColor(self, drawnNode, ...)
+			if drawnNode == node then
+				drawnColor = { r, g, b }
+			end
+			return r, g, b
+		end
+		local ok, err = pcall(viewer.Draw, viewer, build, { x = 0, y = 0, width = 1920, height = 1080 }, {})
+		viewer.GetCompareNodeColor = nil
+		viewer.compareSpec = nil
+		assert.is_true(ok, err)
+		assert.are.same({ 0, 0, 1 }, drawnColor)
+	end)
+
 	describe("CopyTree", function()
 		it("Copies a tree spec with a new name", function()
 			local newTitle = "Copied Tree"

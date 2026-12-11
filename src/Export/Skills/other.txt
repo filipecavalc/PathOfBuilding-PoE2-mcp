@@ -156,13 +156,13 @@ statMap = {
 #flags
 #mods
 #set BitterDeadExplosionPlayer
-#flags
+#flags spell area
 #mods
 #set BitterDeadChillAuraPlayer
-#flags
+#flags spell area
 #mods
 #set BitterDeadRuneAuraPlayer
-#flags
+#flags spell area
 #mods
 #skillEnd
 
@@ -1070,11 +1070,6 @@ statMap = {
 #skill SanguineRevelryPlayer
 #set SanguineRevelryPlayer
 #flags
-statMap = {
-	["sanguine_revelry_rage_gain_per_pickup"] = {
-		flag("Condition:CanGainRage", { type = "GlobalEffect", effectType = "Buff", effectName = "Sanguine Revelry" }),
-	},
-},
 #mods
 #skillEnd
 
