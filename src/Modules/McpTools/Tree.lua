@@ -44,7 +44,7 @@ local function isStart(node)
 	return node.type == "ClassStart" or node.type == "AscendClassStart"
 end
 
--- The weapon set an allocated node is in (1 or 2), or nil for the main tree.
+-- The weapon set an allocated node is in (1 to 3), or nil for the main tree.
 local function weaponSetOf(node)
 	local mode = node.allocMode or 0
 	return mode ~= 0 and mode or nil
@@ -78,17 +78,21 @@ local function treeList(treeTab)
 	return list
 end
 
--- The top bar's point counter (normal passives, Weapon Set 1, Weapon Set 2, ascendancy) and its tooltip.
+-- The top bar's point counter (normal passives, each weapon set, ascendancy) and its tooltip. It shows
+-- Weapon Set 3 only when the build has it.
 local function pointCounter(build)
 	local display = build.controls.pointDisplay
 	local points = { }
-	local names = { "passives", "weaponSet1", "weaponSet2", "ascendancy" }
-	local index = 1
+	local pairsShown = { }
 	for used, max in clean(display.str or ""):gmatch("(%d+)%s*/%s*(%d+)") do
-		if names[index] then
-			points[names[index]] = { used = tonumber(used), max = tonumber(max) }
+		t_insert(pairsShown, { used = tonumber(used), max = tonumber(max) })
+	end
+	if #pairsShown >= 2 then
+		points.passives = pairsShown[1]
+		points.ascendancy = pairsShown[#pairsShown]
+		for set = 1, #pairsShown - 2 do
+			points["weaponSet" .. set] = pairsShown[set + 1]
 		end
-		index = index + 1
 	end
 	local req = clean(display.req or "")
 	points.requiredLevel = tonumber(req:match("Required Level: (%d+)"))
@@ -220,7 +224,7 @@ T.Tool {
 	title = "Read the passive tree",
 	description = "Returns the active passive tree of the open build, as the Tree tab shows it: its title, class, ascendancy and tree "
 		.. "version ('outdated' names the current version when it is older), the top bar's point counter (passives, Weapon Set 1, "
-		.. "Weapon Set 2 and ascendancy points, used and available, the required level and act), Path of Building's warnings about "
+		.. "Weapon Set 2, Weapon Set 3 when the build has it, and ascendancy points, used and available, the required level and act), Path of Building's warnings about "
 		.. "points, the allocated keystones, notables and ascendancy nodes, the nodes allocated in each weapon set, the attribute "
 		.. "nodes by the attribute chosen, the ascendancy options chosen on a multiple choice node ('optionOf'), the allocated "
 		.. "jewel sockets with the Items tab's label ('Socket #n') and the jewel in them, the passives items grant ('grantedByItems': "
@@ -266,7 +270,7 @@ T.Tool {
 		-- What every frame does before drawing the Items tab: its tree sockets follow the allocated passives.
 		build.itemsTab:UpdateSockets()
 		local keystones, notables, ascendancyNodes, sockets = { }, { }, { }, { }
-		local weaponSets = { { }, { } }
+		local weaponSets = { { }, { }, { } }
 		local attributes = { }
 		for _, id in ipairs(ids) do
 			local node = spec.allocNodes[id]
@@ -295,6 +299,9 @@ T.Tool {
 		result.ascendancyNodes = T.Array(ascendancyNodes)
 		result.weaponSet1 = T.Array(weaponSets[1])
 		result.weaponSet2 = T.Array(weaponSets[2])
+		if weaponSets[3][1] or build.itemsTab:GetWeaponSetCount() == 3 then
+			result.weaponSet3 = T.Array(weaponSets[3])
+		end
 		result.attributes = attributes
 		result.jewelSockets = T.Array(sockets)
 		result.grantedByItems = grantedByItems(build)
@@ -362,12 +369,10 @@ local function isPickable(spec, node)
 end
 
 -- The attributes an attribute node offers, in the window's order.
+-- The attributes an attribute node offers, as the window's dialog lists them: some only once a passive that
+-- unlocks them is allocated (PassiveSpec:GetUnlockedAttributeListForNodeId).
 local function attributeChoices(spec, node)
-	local choices = { }
-	for _, option in ipairs(spec.tree.nodes[node.id].options or { }) do
-		t_insert(choices, option.dn)
-	end
-	return T.Array(choices)
+	return T.Array(spec:GetUnlockedAttributeListForNodeId(node.id))
 end
 
 local function isAllocated(node)
@@ -425,7 +430,7 @@ T.Tool {
 	description = "Finds passive nodes with the Tree tab's own search: every word must appear in a node's name, stats, modifier "
 		.. "names or type (\"quoted text\" is one word; Lua patterns work; start with 'oil:' for anoint recipes). The Tree tab's "
 		.. "search box is left as it is. Filter by allocation, node type ('ascendancy' covers every ascendancy node, 'attribute' the "
-		.. "nodes that take an attribute of your choice) and weapon set (0 the main tree, 1 or 2 the nodes allocated in that weapon "
+		.. "nodes that take an attribute of your choice) and weapon set (0 the main tree, 1 to 3 the nodes allocated in that weapon "
 		.. "set). Each node comes with its id, name, type, stats, whether it is allocated and in which weapon set, the points needed "
 		.. "to reach it on the shortest path (reachable false when it cannot be reached; grantedByItem for nodes an item allocates), "
 		.. "its ascendancy, and for attribute nodes the attributes it offers. Allocated nodes come first, then the nearest. Without a query it lists every node passing the "
@@ -437,7 +442,7 @@ T.Tool {
 		query = { type = "string", maxLength = 100, description = "Search text, as typed in the Tree tab's search box, for example 'life regeneration' or '\"maximum life\"'." },
 		allocated = { type = "string", enum = { "any", "allocated", "unallocated" }, description = "Which nodes to include (default any)." },
 		types = { type = "array", items = { type = "string", enum = NODE_CATEGORIES }, maxItems = #NODE_CATEGORIES, description = "Node types to include (default all)." },
-		weaponSet = { type = "integer", minimum = 0, maximum = 2, description = "Only nodes allocated in this weapon set: 0 the main tree, 1 or 2 a weapon set." },
+		weaponSet = { type = "integer", minimum = 0, maximum = 3, description = "Only nodes allocated in this weapon set: 0 the main tree, 1 to 3 a weapon set." },
 		limit = T.PageArgs(SEARCH_PAGE, SEARCH_MAX).limit,
 		offset = T.PageArgs(SEARCH_PAGE, SEARCH_MAX).offset,
 	},
@@ -605,9 +610,10 @@ end
 -- The index of an attribute among the ones an attribute node offers, or fail listing them.
 local function attributeIndex(spec, node, attribute, prefix)
 	local choices = attributeChoices(spec, node)
-	for index, name in ipairs(choices) do
+	for _, name in ipairs(choices) do
 		if name:lower() == attribute:lower() then
-			return index, name
+			-- The node's own option index, as the dialog's Allocate takes it
+			return spec:GetAttributeIndexForNodeId(node.id, name), name
 		end
 	end
 	T.Fail("%s%s offers %s; '%s' is not one of them.", prefix, clean(node.dn), t_concat(choices, ", "), attribute)
@@ -654,6 +660,10 @@ local function allocateNode(spec, viewer, request, prefix, record)
 		T.Fail("%s%s is where a class or ascendancy starts; change the class or ascendancy with build_edit.", prefix, name)
 	end
 	local weaponSet = request.weaponSet or 0
+	-- Alt+scroll reaches Weapon Set 3 only when the build has it
+	if weaponSet == 3 and spec.build.itemsTab:GetWeaponSetCount() < 3 then
+		T.Fail("%sThe build has no Weapon Set 3: Path of Building offers it only with 'Gain an additional Weapon Set'.", prefix)
+	end
 	if isGlobal(node) and weaponSet ~= 0 then
 		T.Fail("%sCannot allocate %s while weapon set %d is selected (%s). Tip, as the window gives it: switch to the main tree, here by leaving out 'weaponSet'.",
 			prefix, globalKind(node), weaponSet, name)
@@ -1073,8 +1083,8 @@ local ALLOCATE_INPUT = {
 	type = "object",
 	properties = {
 		node = { type = { "integer", "string" }, description = "The passive, by id (tree_get, tree_search) or exact name." },
-		weaponSet = { type = "integer", minimum = 1, maximum = 2, description = "Allocate in Weapon Set 1 or 2, as Alt+scroll in the Tree tab chooses; without it, the main tree." },
-		attribute = { type = "string", enum = { "Strength", "Dexterity", "Intelligence" }, description = "For an attribute node: the attribute it gives. Required to allocate one directly; on an allocated one, changes it." },
+		weaponSet = { type = "integer", minimum = 1, maximum = 3, description = "Allocate in Weapon Set 1, 2 or 3 (3 only with 'Gain an additional Weapon Set'), as Alt+scroll in the Tree tab chooses; without it, the main tree." },
+		attribute = { type = "string", maxLength = 50, description = "For an attribute node: the attribute it gives, one of the node's attributeChoices (Strength, Dexterity, Intelligence, and others a passive such as Traveller's Wisdom unlocks). Required to allocate one directly; on an allocated one, changes it." },
 	},
 	required = { "node" },
 	additionalProperties = false,
@@ -1089,7 +1099,7 @@ T.Tool {
 	title = "Change the passive tree",
 	description = "Changes the active passive tree the way clicks in the Tree tab do. 'remove' takes allocated passives off, with "
 		.. "every passive that depends on them. 'allocate' takes passives with the shortest path to them, in the main tree or in "
-		.. "Weapon Set 1 or 2 ('weaponSet', as Alt+scroll); keystones and jewel sockets only in the main tree and not through "
+		.. "Weapon Set 1, 2 or 3 ('weaponSet', as Alt+scroll; 3 only with 'Gain an additional Weapon Set'); keystones and jewel sockets only in the main tree and not through "
 		.. "weapon set passives, and ascendancy passives always in the main tree, as the window. An attribute node allocated "
 		.. "directly needs 'attribute' (as the window's dialog); the attribute nodes on a path get the last attribute chosen, "
 		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive of another ascendancy "
@@ -1241,15 +1251,17 @@ local function realNodesCalculator(calcsTab, realOf)
 		end
 		return out
 	end
-	return function(override, useFullDPS)
+	-- PowerBuilder may pass more than the override and useFullDPS (options that skip parts of the calculation)
+	return function(override, ...)
 		local translated = setmetatable({ addNodes = real(override.addNodes), removeNodes = real(override.removeNodes) }, { __index = override })
-		return calcFunc(translated, useFullDPS)
+		return calcFunc(translated, ...)
 	end, calcBase
 end
 
 -- The Power Report's rows as the window lists them, filtered and sorted as its list does.
 local function powerReport(build, standInBuild, stat, args)
-	local report = build.treeTab.BuildPowerReportList({ build = standInBuild }, stat)
+	-- The Tree tab itself, but reading the stand-ins
+	local report = build.treeTab.BuildPowerReportList(setmetatable({ build = standInBuild }, { __index = build.treeTab }), stat)
 	local list = new("PowerReportListControl"):PowerReportListControl(nil, { 0, 0, 700, 170 }, nil)
 	list:SetReport(stat, report)
 	list.showClusters = args.filter == "unallocated_and_clusters"
@@ -1339,17 +1351,26 @@ T.Tool {
 				end,
 			}, { __index = calcsTab })
 			local builder = coroutine.create(calcsTab.PowerBuilder)
+			local pathsQueued
 			return function()
 				-- Another build or tree, or a change waiting for the next frame's calculation: the numbers would not hold
 				if main.mode ~= "BUILD" or build.spec ~= spec or build.buildFlag or build.outputRevision ~= revision then
 					T.Fail("The build changed while the node power was worked out; run it again.")
 				end
-				-- It stops by itself every 100 ms
+				-- It stops by itself after a few milliseconds
 				local resumed, err = coroutine.resume(builder, standInCalcs)
 				if not resumed then
 					error(err, 0)
 				end
 				if coroutine.status(builder) ~= "dead" then
+					return
+				end
+				-- PoB may leave each whole path's power for a second pass (CalcsTab:PathPowerBuilder), which the
+				-- Tree tab runs only while its report is shown; the report's per point column needs it.
+				-- rawget: the stand-in's own queue, never the Tree tab's
+				if not pathsQueued and rawget(standInCalcs, "pathPowerQueue") then
+					pathsQueued = true
+					builder = coroutine.create(calcsTab.PathPowerBuilder)
 					return
 				end
 				T.Settle(resolve, function()
@@ -1407,15 +1428,23 @@ function T.SimulatePassives(build, request)
 	end
 	-- As buildMode:EstimatePlayerProgress counts them for the top bar
 	local function points(output)
-		local used, ascendancyUsed, _, _, weaponSet1Used, weaponSet2Used = copy:CountAllocNodes()
+		local used, ascendancyUsed, _, _, weaponSet1Used, weaponSet2Used, weaponSet3Used = copy:CountAllocNodes()
+		local setUsed = { weaponSet1Used, weaponSet2Used, weaponSet3Used }
+		local setCount = math.max(build.itemsTab:GetWeaponSetCount(), weaponSet3Used > 0 and 3 or 2)
+		-- A weapon set point is spent once for a node in every set, so only the most used set costs points
+		local shared = -math.max(weaponSet1Used, weaponSet2Used, weaponSet3Used)
+		for set = 1, setCount do
+			shared = shared + setUsed[set]
+		end
 		local weaponSetMax = build.maxWeaponSets + (output.PassivePointsToWeaponSetPoints or 0)
-		return {
-			-- Weapon set points a passive in both sets takes are paid once
-			passives = { used = used - math.min(weaponSet1Used, weaponSet2Used), max = 99 + build.maxWeaponSets + (output.ExtraPoints or 0) },
-			weaponSet1 = { used = weaponSet1Used, max = weaponSetMax },
-			weaponSet2 = { used = weaponSet2Used, max = weaponSetMax },
+		local result = {
+			passives = { used = used - shared, max = 99 + build.maxWeaponSets + (output.ExtraPoints or 0) },
 			ascendancy = { used = ascendancyUsed, max = 8 },
 		}
+		for set = 1, setCount do
+			result["weaponSet" .. set] = { used = setUsed[set], max = weaponSetMax }
+		end
+		return result
 	end
 	return { spec = copy, simulated = simulated, notes = notes, points = points }
 end

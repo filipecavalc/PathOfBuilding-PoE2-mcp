@@ -105,15 +105,26 @@ local function grantedBy(group)
 	return { kind = "other", name = tostring(group.source) }
 end
 
+-- The weapon sets a group is used in, of those the build has, as the group's label names them
+-- (SkillsTab:GetSocketGroupWeaponSetLabel); a group only in a set the build lacks names that set.
+local function groupWeaponSets(tab, group)
+	local sets = { }
+	for _, limit in ipairs({ tab.build.itemsTab:GetWeaponSetCount(), 3 }) do
+		for set = 1, limit do
+			if group["set" .. set] ~= false then
+				t_insert(sets, set)
+			end
+		end
+		if sets[1] then
+			break
+		end
+	end
+	return sets
+end
+
 local function describeGroup(build, group, index)
 	local used = gemsInUse(group)
-	local weaponSets = { }
-	if group.set1 then
-		t_insert(weaponSets, 1)
-	end
-	if group.set2 then
-		t_insert(weaponSets, 2)
-	end
+	local weaponSets = groupWeaponSets(build.skillsTab, group)
 	local gems = { }
 	for gemIndex, gem in ipairs(group.gemList) do
 		t_insert(gems, describeGem(group, gem, gemIndex, used))
@@ -251,7 +262,7 @@ T.Tool {
 	name = "skills_get",
 	title = "Read the Skills tab",
 	description = "Reads the Skills tab of the open build, in the active skill set: every skill group in order (position, the "
-		.. "label the group list shows, enabled, included in Full DPS, weapon sets 1 and 2, whether Path of Building adds it itself "
+		.. "label the group list shows, enabled, included in Full DPS, the weapon sets it is used in (1 to 3), whether Path of Building adds it itself "
 		.. "from an item, a passive or the default attack, and whether it is the main skill) with its gems (name, level, quality, "
 		.. "enabled, count, support, Path of Building's error for a name it cannot place, and 'inactive' for a gem that "
 		.. "does nothing, with the reason the group's tooltip gives, if any). Also the skill sets, the main skill as the side bar shows it (with the choices of each list that "
@@ -500,12 +511,12 @@ end
 -- that the window never refuses a step for leaving none. Returns whether anything changed.
 local function setWeaponSets(tab, wanted)
 	local changed = false
-	local states = { false, false }
+	local states = { false, false, false }
 	for _, set in ipairs(wanted) do
 		states[set] = true
 	end
 	for _, pass in ipairs({ true, false }) do
-		for set = 1, 2 do
+		for set = 1, tab.build.itemsTab:GetWeaponSetCount() do
 			if states[set] == pass and (tab.displayGroup["set" .. set] and true or false) ~= pass then
 				changed = tick(tab.controls["set" .. set .. "Enabled"], pass) or changed
 			end
@@ -553,7 +564,7 @@ local GROUP_ACTIONS = {
 			local request, group = step.request, groups[step.index]
 			-- A group's weapon sets follow a weapon in its slot: the window disables them.
 			if request.weaponSets and group.real and tab:IsSocketGroupWeaponSetLocked(group.real) then
-				local current = { group.real.set1 and 1 or nil, group.real.set2 and 2 or nil }
+				local current = groupWeaponSets(tab, group.real)
 				local same = #request.weaponSets == #current
 				for i, set in ipairs(request.weaponSets) do
 					same = same and current[i] == set
@@ -700,7 +711,7 @@ groupChangeProperties.gem = { type = { "integer", "string" }, description = "edi
 groupChangeProperties.label = { type = "string", maxLength = 50, description = "add, edit: the group's label." }
 groupChangeProperties.groupEnabled = { type = "boolean", description = "edit: the group's Enabled checkbox." }
 groupChangeProperties.includeInFullDPS = { type = "boolean", description = "edit: Include in Full DPS." }
-groupChangeProperties.weaponSets = { type = "array", minItems = 1, maxItems = 2, items = { type = "integer", minimum = 1, maximum = 2 }, description = "add, edit: the weapon sets the group is used in: [1], [2] or [1, 2]." }
+groupChangeProperties.weaponSets = { type = "array", minItems = 1, maxItems = 3, items = { type = "integer", minimum = 1, maximum = 3 }, description = "add, edit: the weapon sets the group is used in, for example [1], [2] or [1, 2]; set 3 only when the build has 'Gain an additional Weapon Set'." }
 groupChangeProperties.moveTo = { type = "integer", minimum = 1, description = "edit: move the group to this position, as dragging it in the list." }
 groupChangeProperties.gems = { type = "array", maxItems = 12, items = { type = "object", properties = GEM_FIELDS, required = { "name" }, additionalProperties = false },
 	description = "add: the group's gems, in order." }
@@ -713,6 +724,10 @@ local function planGroupChanges(tab, requests, groupList, activeSetChanges)
 	for n, request in ipairs(requests) do
 		local where = s_format("groups[%d] (%s)", n - 1, request.action)
 		local step = { request = request, action = GROUP_ACTIONS[request.action] }
+		-- The Set 3 checkbox shows only when the build has a third weapon set
+		if request.weaponSets and isValueInArray(request.weaponSets, 3) and tab.build.itemsTab:GetWeaponSetCount() < 3 then
+			T.Fail("%s: the build has no weapon set 3; Path of Building offers it only with 'Gain an additional Weapon Set'.", where)
+		end
 		if request.action ~= "add" then
 			step.index = findPlanned(groups, request.group, "skill group", "label", where)
 			if groups[step.index].unsettled then
@@ -727,7 +742,7 @@ local function planGroupChanges(tab, requests, groupList, activeSetChanges)
 end
 
 -- What Path of Building did with the weapon sets a change asked for, where it differs (a skill that
--- reserves Spirit is put in both sets; a set whose weapons cannot use the skill is left out).
+-- reserves Spirit is put in every set; a set whose weapons cannot use the skill is left out).
 local function weaponSetNotes(tab, steps)
 	local notes = { }
 	for _, step in ipairs(steps) do
@@ -738,11 +753,15 @@ local function weaponSetNotes(tab, steps)
 			for _, set in ipairs(wanted) do
 				asked[set] = true
 			end
-			if (asked[1] or false) ~= (group.set1 or false) or (asked[2] or false) ~= (group.set2 or false) then
+			local put = groupWeaponSets(tab, group)
+			local same = true
+			for set = 1, tab.build.itemsTab:GetWeaponSetCount() do
+				same = same and (asked[set] or false) == (group["set" .. set] or false)
+			end
+			if not same then
 				local index = isValueInArray(tab.socketGroupList, group)
 				t_insert(notes, s_format("Path of Building put group %s ('%s') in weapon set%s %s, not as asked: %s.",
-					tostring(index), StripEscapes(group.displayLabel or ""), group.set1 and group.set2 and "s" or "",
-					group.set1 and group.set2 and "1 and 2" or group.set1 and "1" or "2",
+					tostring(index), StripEscapes(group.displayLabel or ""), #put > 1 and "s" or "", t_concat(put, ", "),
 					group.forcedBoth and "the skill reserves Spirit in all weapon sets"
 						or tab:IsSocketGroupWeaponSetLocked(group) and "its weapon sets follow the weapon that grants it"
 						or "the weapons in the other set cannot use the skill"))

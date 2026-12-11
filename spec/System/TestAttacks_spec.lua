@@ -1,3 +1,16 @@
+-- Expected Critical Damage Bonus multiplier from Inevitable Critical Hits, where each failed roll stacks the penalty
+local function inevitableCritBonusMultiplier(critChance, failChance)
+	local multiplier = 0
+	local bonus = 1
+	local rerolls = 0
+	while bonus > 0 do
+		multiplier = multiplier + bonus * failChance ^ rerolls * critChance
+		rerolls = rerolls + 1
+		bonus = 1 + data.inevitableCritDamageBonusPerReroll / 100 * rerolls
+	end
+	return multiplier
+end
+
 describe("TestAttacks", function()
 	before_each(function()
 		newBuild()
@@ -16,6 +29,23 @@ describe("TestAttacks", function()
 		build.itemsTab:AddDisplayItem()
 		runCallback("OnFrame")
 		assert.are.equals(build.calcsTab.mainOutput.CritChance, 5 * build.calcsTab.mainOutput.HitChance / 100)
+	end)
+
+	it("adds attack damage of any type equal to a percentage of maximum life", function()
+		build.itemsTab:CreateDisplayItemFromRaw([[
+			Rarity: Rare
+			Test Ring
+			Ruby Ring
+			+1000 to maximum Life
+			Attacks have added Chaos damage equal to 3% of maximum Life
+		]])
+		build.itemsTab:AddDisplayItem()
+		runCallback("OnFrame")
+		local mainHand = build.calcsTab.mainOutput.MainHand
+		local expected = build.calcsTab.mainOutput.Life * 3 / 100
+		assert.True(mainHand.ChaosMinBase > 0)
+		assert.are.equals(mainHand.ChaosMinBase, mainHand.ChaosMaxBase)
+		assert.True(math.abs(mainHand.ChaosMinBase - expected) <= 1)
 	end)
 
 	it("creates an item and has the correct crit multi", function()
@@ -57,6 +87,40 @@ describe("TestAttacks", function()
 
 		-- the weapon-local crit damage must NOT reach the spell (it isn't using the weapon)
 		assert.are.equals(baseSpellCritMulti, build.calcsTab.mainOutput.CritMultiplier)
+	end)
+
+	it("Herald of Blood explosion is affected by increased Area of Effect for Attacks (issue #2573)", function()
+		-- the explosion needs a usable weapon equipped
+		build.itemsTab:CreateDisplayItemFromRaw([[
+			New Item
+			Heavy Bow
+		]])
+		build.itemsTab:AddDisplayItem()
+		build.skillsTab:PasteSocketGroup("Herald of Blood 20/0  1")
+		build.mainSocketGroup = 1
+		-- select the Explosion stat set
+		build.skillsTab.socketGroupList[1].gemList[1].statSet = { HeraldOfBloodPlayer = 2 }
+		build.buildFlag = true
+		runCallback("OnFrame")
+
+		local statSet = build.calcsTab.mainEnv.player.mainSkill.activeEffect.statSet
+		assert.are.equals("Explosion", statSet.statSet.label)
+		local skillFlags = statSet.skillFlags
+		assert.is_true(skillFlags.attack)
+		assert.is_true(skillFlags.area)
+		local baseAreaMod = build.calcsTab.mainOutput.AreaOfEffectMod
+		local baseRadius = build.calcsTab.mainOutput.AreaOfEffectRadius
+
+		build.itemsTab:CreateDisplayItemFromRaw([[
+			New Item
+			Ring
+			50% increased Area of Effect for Attacks
+		]])
+		build.itemsTab:AddDisplayItem()
+		runCallback("OnFrame")
+
+		assert.are.equals(baseAreaMod + 0.5, build.calcsTab.mainOutput.AreaOfEffectMod)
+		assert.is_true(build.calcsTab.mainOutput.AreaOfEffectRadius > baseRadius)
 	end)
 
 	it("correctly converts spell damage per stat to attack damage", function()
@@ -336,13 +400,7 @@ describe("TestAttacks", function()
 		runCallback("OnFrame")
 
 		critChance = 0.1
-		local nonCritChance = 1 - critChance
-
-		local critBonusMultiplier =
-			1 * critChance
-			+ .7 * nonCritChance * critChance
-			+ .4 * nonCritChance * nonCritChance * critChance
-			+ .1 * nonCritChance * nonCritChance * nonCritChance * critChance
+		local critBonusMultiplier = inevitableCritBonusMultiplier(critChance, 1 - critChance)
 
 		-- When adding them as MORE mods, they get auto rounded after *100, so we need to do the same
 		critBonusMultiplier = math.floor(critBonusMultiplier * 100 + 0.5)/100
@@ -405,12 +463,7 @@ describe("TestAttacks", function()
 
 		local critChance = 0.1
 		local failedStageChance = (1 - critChance) ^ 2
-		local critBonusMultiplier = 2 * critChance * (
-			1
-			+ .7 * failedStageChance
-			+ .4 * failedStageChance ^ 2
-			+ .1 * failedStageChance ^ 3
-		)
+		local critBonusMultiplier = 2 * inevitableCritBonusMultiplier(critChance, failedStageChance)
 		critBonusMultiplier = math.floor(critBonusMultiplier * 100 + 0.5) / 100
 
 		assert.are.equals(100, build.calcsTab.mainOutput.MainHand.CritChance)
@@ -617,4 +670,16 @@ describe("TestAttacks", function()
 		local combinedCritChance = mainHandCritChance + offHandCritChance - (mainHandCritChance * offHandCritChance / 100)
 		assert.are.equals(combinedCritChance, build.calcsTab.mainOutput.CritChance)
 	end) ]]
+
+	it("builds the accuracy breakdown for long enemy distances", function()
+		build.configTab.input.enemyDistance = 1005
+		build.configTab:BuildModList()
+		runCallback("OnFrame")
+		build.calcsTab:BuildOutput()
+
+		local breakdown = build.calcsTab.calcsEnv.player.breakdown
+		local accuracyBreakdown = breakdown.AccuracyHitChance or breakdown.MainHand.AccuracyHitChance
+		assert.truthy(accuracyBreakdown)
+		assert.truthy(accuracyBreakdown[#accuracyBreakdown]:find("100.5m: ", 1, true))
+	end)
 end)

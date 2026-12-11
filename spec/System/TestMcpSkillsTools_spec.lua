@@ -264,6 +264,21 @@ describe("MCP skills tools", function()
 			return { groups = list }
 		end
 
+		it("puts a group in weapon set 3 only when the build has it", function()
+			paste("Fireball 20/0  1")
+			local message = fails("skills_set", change({ action = "edit", group = "fireball", weaponSets = { 3 } }))
+			assert.is_truthy(message:find("no weapon set 3", 1, true), message)
+			assert.are.same({ 1, 2 }, ok("skills_get").groups[1].weaponSets)
+			build.configTab.input.customMods = "Gain an additional Weapon Set"
+			build.configTab:BuildModList()
+			build.buildFlag = true
+			runCallback("OnFrame")
+			ok("skills_set", change({ action = "edit", group = "fireball", weaponSets = { 3 } }))
+			assert.is_false(group(1).set1)
+			assert.is_true(group(1).set3)
+			assert.are.same({ 3 }, ok("skills_get").groups[1].weaponSets)
+		end)
+
 		it("edits a group with its own controls: label, enabled, Full DPS, weapon sets", function()
 			paste("Fireball 20/0  1")
 			paste("Spark 20/0  1")

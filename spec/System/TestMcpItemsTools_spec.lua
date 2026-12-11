@@ -94,9 +94,18 @@ local function uniqueText(name)
 	end
 end
 
--- The longest unique in Path of Building's database, with every variant.
-local function megalomaniac()
-	return uniqueText("Megalomaniac")
+-- The longest unique in Path of Building's database, with every variant: Megalomaniac while its
+-- tree lists the notables it can allocate (0.5 does, 1.0's first export does not).
+local function longestUnique()
+	local longest = ""
+	for _, list in pairs(data.uniques) do
+		for _, raw in ipairs(list) do
+			if #raw > #longest then
+				longest = raw
+			end
+		end
+	end
+	return longest
 end
 
 -- Clear the unsaved flags, as saving the build does.
@@ -357,11 +366,13 @@ describe("MCP items tools", function()
 			local message = fails("items_get", { text = "Nothing" })
 			assert.is_truthy(message:find("Onslaught Glance", 1, true), message)
 			-- The longest text: a unique with every variant, which items_set takes back
-			local raw = megalomaniac()
+			local raw = longestUnique()
 			local jewel = equip(raw)
 			local long = ok("items_get", { text = jewel.id }).text.text
-			assert.is_true(#long > 60000)
-			assert.are.equals("Megalomaniac, Diamond", ok("items_set", { changes = { { action = "add", text = long } } }).changes[1].name)
+			assert.are.equals(jewel:BuildRaw(), long)
+			assert.is_true(#long > 10000)
+			local name, base = raw:match("^([^\n]+)\n([^\n]+)")
+			assert.are.equals(name .. ", " .. base, ok("items_set", { changes = { { action = "add", text = long } } }).changes[1].name)
 		end)
 
 		it("shows the note of a slot", function()
@@ -834,7 +845,7 @@ describe("MCP items tools", function()
 			local moved = table.concat(result.statChanges, "\n")
 			assert.is_truthy(moved:find("Life", 1, true), moved)
 			ok("items_set", { set = { action = "new", name = "Spare" } })
-			build.itemsTab.activeItemSet.useSecondWeaponSet = true
+			build.itemsTab.activeItemSet.weaponSet = 2
 			result = ok("items_set", { set = { action = "switch", target = 1 }, weaponSet = 1,
 				changes = { { action = "equip", text = "New Item\nCrude Bow", slot = "Weapon 1" } } })
 			assert.are.equals(1, result.weaponSet)
@@ -863,10 +874,23 @@ describe("MCP items tools", function()
 			assert.are.equals("Four", build.itemsTab.itemSets[result.itemSet.id].title)
 		end)
 
+		it("shows Weapon Set III only when the build has it, as the window shows its button", function()
+			assert.is_truthy(fails("items_set", { weaponSet = 3 }):find("no Weapon Set III", 1, true))
+			build.configTab.input.customMods = "Gain an additional Weapon Set"
+			build.configTab:BuildModList()
+			frame()
+			local result = ok("items_set", { weaponSet = 3, changes = { { action = "equip", text = "New Item\nRazor Quarterstaff", slot = "Weapon 1 Set 3" } } })
+			assert.are.equals(3, result.weaponSet)
+			assert.are.equals(3, build.itemsTab.activeItemSet.weaponSet)
+			assert.are.equals(result.changes[1].id, find(result.equipped, "Weapon 1 Set 3").id)
+			result = ok("items_set", { weaponSet = 1 })
+			assert.is_true(find(result.equipped, "Weapon 1 Set 3").otherWeaponSet)
+		end)
+
 		it("shows Weapon Set II as its button does, and equips into it in the same call", function()
 			local result = ok("items_set", { weaponSet = 2, changes = { { action = "equip", text = "New Item\nRazor Quarterstaff", slot = "Weapon 1 Swap" } } })
 			assert.are.equals(2, result.weaponSet)
-			assert.is_true(build.itemsTab.activeItemSet.useSecondWeaponSet)
+			assert.are.equals(2, build.itemsTab.activeItemSet.weaponSet)
 			assert.are.equals(result.changes[1].id, find(result.equipped, "Weapon 1 Swap").id)
 			assert.is_nil(find(result.equipped, "Weapon 1 Swap").otherWeaponSet)
 			markSaved()

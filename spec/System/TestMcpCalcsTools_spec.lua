@@ -418,7 +418,7 @@ describe("MCP calcs tools", function()
 			local group = build.skillsTab.socketGroupList[1]
 			group.set1, group.set2 = true, false
 			build.mainSocketGroup = 1
-			build.itemsTab.activeItemSet.useSecondWeaponSet = true
+			build.itemsTab.activeItemSet.weaponSet = 2
 			frame()
 			assert.are.equals(1, build.calcsTab.mainEnv.weaponSet)
 			local result = ok("simulate", { equip = { text = "New Item\nCrude Bow", slot = "Weapon 1 Swap" } })

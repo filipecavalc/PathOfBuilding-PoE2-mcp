@@ -112,7 +112,7 @@ requests, so you can see what a client did.
 | `items_set` | Add, equip, unequip, edit (runes, sockets, quality, variants, catalyst, or a whole new text) and delete items, turn flasks and charms on or off, choose the character's runes; switch, create, copy, rename and delete item sets; show Weapon Set I or II; every change is checked before any is made |
 | `items_db_search` | Path of Building's uniques or rare templates with the Items tab's list filters, sorted by name or by a stat as the list's Sort by works it out (spread over frames so the window keeps responding); one item's text or variant dropdowns |
 | `items_craft` | The Items tab's crafting, returning the item's text with nothing in the build changed: *Craft item...*'s base types and bases, a new item of a base; a crafted item's prefix and suffix dropdowns by tier and roll; *Add modifier...* (Prefix, Suffix, Essence, Desecrated, Rune-Influenced, Emotion, a custom line); *Anoint...*; from item text or a slot's item, each option list in pages and sorted by a stat as the dialogs' Sort by does (spread over frames so the window keeps responding) |
-| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, the passives in each weapon set, the attribute nodes by the attribute chosen, the allocated jewel sockets with their jewel, the passives items grant (anoints and other "Allocates" lines, with the item and slot), and the tree list; every allocated passive in pages on request |
+| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, and 3 when the build has it, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, the passives in each weapon set, the attribute nodes by the attribute chosen, the allocated jewel sockets with their jewel, the passives items grant (anoints and other "Allocates" lines, with the item and slot), and the tree list; every allocated passive in pages on request |
 | `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
 | `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
 | `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
@@ -201,7 +201,8 @@ changes made by hand; the main skill, as in the side bar, has no undo.
   ambiguous or unknown name is refused with close names.
 - What the window does not allow is refused: deleting a group Path of Building adds itself (from an item, a passive or the
   default attack) or changing its first gem, the weapon sets of a group that follows its weapon. Where Path of Building puts
-  a group in other weapon sets than asked (a skill that reserves Spirit goes in both), the result says so.
+  a group in other weapon sets than asked (a skill that reserves Spirit goes in every set), the result says so. Weapon
+  set 3 is there only when the build has "Gain an additional Weapon Set", as the window shows its checkbox.
 - Limits Path of Building only warns about (more than 5 supports in a group, lineage supports, more skill groups than
   allowed) are allowed, as in the window, and listed in the result.
 - The set action and every group and gem change are checked before any is made. The main skill choices follow each other
@@ -251,7 +252,7 @@ Items tab, one at a time, as changes made by hand.
   says what; `copyAugments: false` keeps the item's own). Variants are chosen by the editor's dropdowns, which `items_get`
   and `items_db_search` list.
 - Only slots the window shows and lets the item into are used: Ring 3 without the extra ring slot, a jewel socket whose
-  passive or item is not there, the other weapon set, or a slot that does not take the item is refused, naming the slots it
+  passive or item is not there, another weapon set, or a slot that does not take the item is refused, naming the slots it
   goes in. Equipping without a slot takes the first empty one that fits, outside the passive tree. Requirements the build
   does not meet are allowed and listed, as in the window.
 - Edits go through the editor's own controls, only where the editor shows them for that item (the runes its sockets offer,
@@ -263,7 +264,8 @@ Items tab, one at a time, as changes made by hand.
 - The set action runs first, then the weapon set, then the item changes, in the set left active; all are checked before
   anything changes. Ring 3 and the character's rune slots show only as the calculation finds them, so a call that changes
   the active set, the weapon set or the items before them leaves them to a second call. Path of Building calculates with
-  the main skill's weapon set: switching Weapon Set I and II moves the stats when the main skill is in both.
+  the main skill's weapon set: switching Weapon Set I, II or III moves the stats when the main skill is in that set too.
+  Weapon Set III, its button and its slots are there only when the build has "Gain an additional Weapon Set".
 - An item's tooltip (`items_get` `tooltip`) is Path of Building's own, with the stat differences on even when the window has
   them off, and each comparison it makes (one full calculation per slot, at most about 0.1 s on real builds); the build is
   left as it was. The skill an item grants has no tooltip of its own there, as without Shift.
@@ -312,12 +314,14 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
 - Passives are given by id (`tree_get` and `tree_search` list them) or exact name; a name several passives share (the
   attribute nodes, many small passives) is refused with the ids of the candidates and the notable near each.
 - Allocating takes the shortest path, as a click; another route is taken by allocating its passives in order. A passive
-  goes in the main tree unless `weaponSet` is 1 or 2. As in the window, keystones and jewel sockets go only in the main
+  goes in the main tree unless `weaponSet` is 1 or 2, or 3 when the build has "Gain an additional Weapon Set". As in the window, keystones and jewel sockets go only in the main
   tree and not through weapon set passives, and ascendancy passives always go in the main tree. Removing a passive removes
   the ones that depend on it, and the result lists them; to move a passive to the other weapon set, remove it and
   allocate it again in the same call.
 - An attribute node allocated directly needs its attribute, as the window's dialog asks; the attribute nodes on a path
-  get the last attribute chosen, Strength before any, and the result says which each got. Giving an attribute for an
+  get the last attribute chosen, Strength before any, and the result says which each got. The attributes offered are
+  those the dialog lists: Strength, Dexterity and Intelligence, and others once a passive that unlocks them (such as
+  Traveller's Wisdom) is allocated. Giving an attribute for an
   allocated attribute node changes it, as the hotkeys do.
 - A passive of another ascendancy of the class switches to that ascendancy, as a click does; another class's ascendancy
   is refused (change the class with `build_edit`).

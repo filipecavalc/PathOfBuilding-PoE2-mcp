@@ -565,6 +565,14 @@ local function itemSlots(build, entry)
 	if ct:ShouldShowRing3(entry) then
 		t_insert(names, 12, "Ring 3")
 	end
+	-- Weapon Set 3's slots when either build has it
+	for _, side in ipairs({ build, entry }) do
+		if side.itemsTab and side.itemsTab:GetWeaponSetCount() == 3 then
+			t_insert(names, 5, "Weapon 1 Set 3")
+			t_insert(names, 6, "Weapon 2 Set 3")
+			break
+		end
+	end
 	local pEnv = build.calcsTab.mainEnv
 	local primaryHasRing3 = pEnv and pEnv.modDB:Flag(nil, "AdditionalRingSlot")
 	local function itemIn(tab, slotName)

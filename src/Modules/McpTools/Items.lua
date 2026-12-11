@@ -93,14 +93,14 @@ end
 
 -- The weapon set the window shows.
 local function shownWeaponSet(tab)
-	return tab.activeItemSet.useSecondWeaponSet and 2 or 1
+	return tab.activeItemSet.weaponSet or 1
 end
 
--- Whether a slot belongs to the other weapon set: its slots stay filled, and its weapons' jewel
--- sockets follow them.
+-- Whether a slot belongs to another weapon set the build has: its slots stay filled, and its weapons'
+-- jewel sockets follow them. Weapon Set 3's slots without 'Gain an additional Weapon Set' are hidden.
 local function inOtherWeaponSet(tab, slot)
 	local weaponSet = slot.weaponSet or (slot.parentSlot and slot.parentSlot.weaponSet)
-	return weaponSet ~= nil and weaponSet ~= shownWeaponSet(tab) and not slot.inactive
+	return weaponSet ~= nil and weaponSet ~= shownWeaponSet(tab) and weaponSet <= tab:GetWeaponSetCount() and not slot.inactive
 end
 
 -- How many charms the belt makes room for, as the Calcs tab's Charm Limit shows it. CalcPerform
@@ -304,8 +304,8 @@ T.Tool {
 		.. "as the item's tooltip shows them: a flask's or charm's effect, enchant, rune, implicit and explicit; a line the "
 		.. "calculation leaves out ends in '(disabled)' or '(not supported by Path of Building)'), with the slot's label where "
 		.. "the window shows another (jewel sockets, the passive tree's 'Socket #n'), its note, and whether each flask and "
-		.. "charm is on. Also the empty slots shown, the weapon set the window shows (1 or 2; the other set's items are listed "
-		.. "too, marked 'otherWeaponSet', and its empty slots apart), the belt's charm limit and the charms past it "
+		.. "charm is on. Also the empty slots shown, the weapon set the window shows (1, 2, or 3 with 'Gain an additional Weapon Set'; the "
+		.. "other sets' items are listed too, marked 'otherWeaponSet', and their empty slots apart), the belt's charm limit and the charms past it "
 		.. "('charmNotCounted'), the character's rune slots when the build can tattoo runes, and the item sets. An item in a "
 		.. "slot the window hides (a third ring without the extra ring slot, a jewel in a passive tree socket not allocated or "
 		.. "in a socket its item no longer has) is marked 'hidden': Path of Building leaves it out. The build's other items "
@@ -1383,9 +1383,9 @@ T.Tool {
 	description = "Item sets: 'set' switches the active set, creates one, copies one with its items (both make the new set "
 		.. "active), renames or deletes one (never the last), as the set selector and the Manage dialog do; name a set by id or "
 		.. "title, and give the id when two share a title. Titles are not blank and at most " .. T.SET_TITLE_LIMIT .. " bytes; "
-		.. "as in the window, the build's loadouts list follows the sets. 'weaponSet' shows Weapon Set I or II, as its buttons "
-		.. "do; Path of Building calculates with the main skill's weapon set, so the stats follow the switch when the main skill "
-		.. "is in both sets, and the side bar stats that moved say so. The set action runs first, then "
+		.. "as in the window, the build's loadouts list follows the sets. 'weaponSet' shows Weapon Set I, II or III, as its buttons "
+		.. "do (III only when the build has 'Gain an additional Weapon Set', as the window shows its button); Path of Building "
+		.. "calculates with the main skill's weapon set, so the stats follow the switch when the main skill is in that set too, and the side bar stats that moved say so. The set action runs first, then "
 		.. "the weapon set, then the changes, in the set left active; all are checked together before anything changes. "
 		.. "Changes the open build's items in that item set with the Items tab's own paths, one change after "
 		.. "another ('changes', at most 30): 'add' a new item from its text (as pasting it does, without equipping it); 'equip' a "
@@ -1416,7 +1416,7 @@ T.Tool {
 	usesDialog = true,
 	input = {
 		set = SET_INPUT,
-		weaponSet = { type = "integer", minimum = 1, maximum = 2, description = "The weapon set the window shows, as the Weapon Set I and II buttons; "
+		weaponSet = { type = "integer", minimum = 1, maximum = 3, description = "The weapon set the window shows, as the Weapon Set I, II and III buttons; "
 			.. "switched after the set action, before the changes." },
 		changes = { type = "array", minItems = 1, maxItems = 30, items = { type = "object", properties = CHANGE_PROPERTIES, required = { "action" }, additionalProperties = false },
 			description = "Changes to make in the set left active, one after another." },
@@ -1436,8 +1436,12 @@ T.Tool {
 		if setPlan then
 			itemSet = setPlan.set
 		end
-		local setsWeaponSet = itemSet and itemSet.useSecondWeaponSet and 2 or 1
+		local setsWeaponSet = itemSet and itemSet.weaponSet or 1
 		local weaponSet = args.weaponSet or setsWeaponSet
+		-- The window shows the Weapon Set III button only then (ItemsTab:GetWeaponSetCount)
+		if weaponSet == 3 and setsWeaponSet ~= 3 and tab:GetWeaponSetCount() < 3 then
+			T.Fail("The build has no Weapon Set III: Path of Building shows it only with 'Gain an additional Weapon Set'.")
+		end
 		local changedBy = setPlan and setPlan.changesActive and "the set action changes the active set"
 			or weaponSet ~= setsWeaponSet and "the call switches the weapon set" or nil
 		local plan = newPlan(tab, itemSet, weaponSet, changedBy)
@@ -1454,7 +1458,7 @@ T.Tool {
 			ctx:Changed()
 		end
 		if args.weaponSet and shownWeaponSet(tab) ~= args.weaponSet then
-			-- As clicking the Weapon Set I or II button
+			-- As clicking the Weapon Set I, II or III button
 			tab.controls["weaponSwap" .. args.weaponSet].onClick()
 			ctx:Changed()
 		end
