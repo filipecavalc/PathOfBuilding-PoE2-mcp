@@ -472,6 +472,10 @@ describe("MCP tree tools", function()
 			local nodes = byId(search({ types = { "attribute" } }))
 			assert.is_true(nodes[722].attribute)
 			assert.are.same({ "Strength", "Dexterity", "Intelligence" }, nodes[722].attributeChoices)
+			-- The tree has more options, which Traveller's Wisdom unlocks; the window's dialog lists only these
+			assert.is_true(#build.spec.tree.nodes[722].options > 3)
+			local message = fails("tree_set", { allocate = { { node = 722, attribute = build.spec.tree.nodes[722].options[4].dn } } })
+			assert.is_truthy(message:find("offers Strength, Dexterity, Intelligence;", 1, true), message)
 			assert.are.equals("Strength", nodes[722].name)
 			assert.is_true(nodes[722].allocated)
 			local unallocated
@@ -486,6 +490,27 @@ describe("MCP tree tools", function()
 			for _, node in pairs(nodes) do
 				assert.is_true(build.spec.tree.nodes[node.id].isAttribute)
 			end
+		end)
+
+		it("offers the attributes Traveller's Wisdom unlocks once it is allocated", function()
+			-- A 0.5 tree, where the option and the passive that unlocks it are
+			local old = new("PassiveSpec"):PassiveSpec(build, "0_5")
+			table.insert(build.treeTab.specList, old)
+			build.treeTab:SetActiveSpec(2)
+			local spec = build.spec
+			local option = spec.tree.nodes[722].options[4]
+			local unlock = option.unlockedBy[1]
+			for id, ascendClass in pairs(spec.curClass.classes) do
+				if ascendClass.name == spec.nodes[unlock].ascendancyName then
+					spec:SelectAscendClass(id)
+				end
+			end
+			frame()
+			local message = fails("tree_set", { allocate = { { node = 722, attribute = option.dn } } })
+			assert.is_truthy(message:find("is not one of them", 1, true), message)
+			ok("tree_set", { allocate = { { node = unlock } } })
+			ok("tree_set", { allocate = { { node = 722, attribute = option.dn } } })
+			assert.are.equals(option.dn, build.spec.nodes[722].dn)
 		end)
 
 		it("says when a node cannot be reached from the allocated tree", function()
@@ -616,6 +641,24 @@ describe("MCP tree tools", function()
 			result = ok("tree_set", { allocate = { { node = second.id, weaponSet = 2 } } })
 			assert.are.equals(2, build.spec.nodes[second.id].allocMode)
 			assert.is_true(result.points.weaponSet2.used > 0)
+		end)
+
+		it("allocates in Weapon Set 3 only when the build has it, and counts its points", function()
+			local notable = nearest(function(node)
+				return node.type == "Notable" and not isAttribute(node)
+			end, 3)
+			local points = #notable.path
+			local message = fails("tree_set", { allocate = { { node = notable.id, weaponSet = 3 } } })
+			assert.is_truthy(message:find("no Weapon Set 3", 1, true), message)
+			assert.is_nil(ok("tree_get").points.weaponSet3)
+			build.configTab.input.customMods = "Gain an additional Weapon Set"
+			build.configTab:BuildModList()
+			frame()
+			local result = ok("tree_set", { allocate = { { node = notable.id, weaponSet = 3 } } })
+			assert.are.equals(3, build.spec.nodes[notable.id].allocMode)
+			assert.are.equals(points, result.points.weaponSet3.used)
+			assert.are.equals(0, result.points.weaponSet1.used)
+			assert.is_true(contains(ids(ok("tree_get").weaponSet3), notable.id))
 		end)
 
 		it("refuses a keystone in a weapon set, or through weapon set passives, with the window's tip", function()
