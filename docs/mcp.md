@@ -38,7 +38,27 @@ official versions reach it once they are merged into this fork and released.
 1. Open **Options** (bottom left) and, under *Application options*, click **Configure...** next to *Local MCP server*.
 2. Tick **Enable MCP server**, keep the port (49291) or choose another (1024 to 65535), and click **Save**. The status
    line shows `Listening on http://127.0.0.1:49291/mcp`.
-3. Click **Copy client configuration** and add it to your MCP client. It looks like this:
+3. Connect your MCP client: the Claude desktop app with the extension below, or another client with **Copy client
+   configuration**.
+
+### Claude desktop app
+
+The Claude desktop app runs a local server through an extension, so there is nothing to copy or type:
+
+1. Download `PathOfBuilding-PoE2-MCP.mcpb` from this fork's
+   [latest release](https://github.com/filipecavalc/PathOfBuilding-PoE2-mcp/releases/latest).
+2. In the Claude desktop app, open **Settings** → **Desktop app**, and click **Manage** next to **Extensions**.
+3. Drag the file onto that page, then click **Install**. Leave its settings empty.
+
+The extension finds the server's port and token in the installed version's settings file by itself, and reads them again
+for every message: a new token, another port, or Path of Building started after Claude needs nothing more. For a portable
+copy, choose its `Settings.xml` in the extension's settings (**Configure**). Path of Building must be open with the server
+on when you use it; otherwise Claude is told how to turn it on. The web version (claude.ai) cannot reach a server on your
+computer, so use the desktop app.
+
+### Other clients
+
+**Copy client configuration** gives the setup for clients that connect over HTTP. It looks like this:
 
 ```json
 {
@@ -507,6 +527,7 @@ copies of your builds in the repository's own builds folder (`src/Builds`), neve
 | `src/Modules/McpSettingsDialog.lua` | The *Local MCP server* dialog. |
 | `src/Modules/McpTools.lua` | The tool framework: registration, calls, dialogs, deferred results, size limits, paging; the prompts. |
 | `src/Modules/McpTools/*.lua` | The tools, one file per area of the window. |
+| `mcpb/` | The Claude desktop app extension: `manifest.json` and `server/index.js`, a stdio-to-HTTP bridge without dependencies that reads the port and token from the settings file. Tests: `node --test mcpb/test/*.test.js`. |
 | `src/Modules/McpPricing.lua` | `trade_price`'s pricing: reads the item, picks what drives its price, builds the searches, reads the Currency Exchange rates and sums up the listings. No requests. |
 
 **Protocol.** One endpoint, `POST /mcp`, answered with `application/json` (no event stream; `GET` and `DELETE` get 405). It
@@ -544,7 +565,8 @@ official release it contains followed by `-mcp.N` (`0.23.1-mcp.1`, `0.23.1-mcp.2
 merged in). It runs the specs, and with `.github/mcp_release.py` adds the release to `changelog.txt` (the pull requests
 merged since the last release, so the update popup shows them), rewrites `manifest.xml` (new hashes, the version, download
 URLs pointing at this fork), builds and checks the portable zip, builds the installer from it (`mcp_release.py installer`,
-with NSIS and `.github/mcp_installer.nsi`), tags `v<version>`, publishes the release, and moves the
+with NSIS and `.github/mcp_installer.nsi`), packs the Claude desktop extension from `mcpb/` (`mcp_release.py extension`,
+after its bridge's tests pass), tags `v<version>`, publishes the release, and moves the
 fork's `master` and `beta` branches (and `mcp-release`, for installs of 0.23.1-mcp.1 and -mcp.2) to that commit. Installs
 read `manifest.xml` and download changed files from `master`: every Save in **Options** sets the install's branch to
 `master`, or `beta` with *Opt-in to weekly beta test builds* ticked, so both must hold our release. Only the workflow

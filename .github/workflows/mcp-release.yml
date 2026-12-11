@@ -19,6 +19,7 @@ env:
   ALSO_PUSH_TO: beta mcp-release
   ZIP_NAME: PathOfBuilding-PoE2-MCP-Portable.zip
   SETUP_NAME: PathOfBuilding-PoE2-MCP-Setup.exe
+  EXTENSION_NAME: PathOfBuilding-PoE2-MCP.mcpb
   VERSION: ${{ inputs.version }}
 jobs:
   check:
@@ -53,8 +54,19 @@ jobs:
             busted --lua=luajit "../$spec"
             echo "::endgroup::"
           done
+  extension:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Test the Claude Desktop extension's bridge
+        run: node --test mcpb/test/*.test.js
   release:
-    needs: test
+    needs: [test, extension]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -72,7 +84,8 @@ jobs:
           Path of Building (PoE2) with the local MCP server. Download **$SETUP_NAME** and run it: it installs
           **Path of Building PoE2 (MCP)** next to the official Path of Building, without changing it. To use it without
           installing, download **$ZIP_NAME**, extract it to a new folder and run \`Path of Building-PoE2.exe\`.
-          Both update themselves from this fork. To turn the MCP server on, see
+          Both update themselves from this fork. To use it from the Claude desktop app, download **$EXTENSION_NAME** and
+          open it: Claude installs it as an extension that finds Path of Building's server by itself. To turn the MCP server on, see
           [Installing this version](https://github.com/$GITHUB_REPOSITORY/blob/feature/mcp-server/docs/mcp.md#installing-this-version).
 
           EOF
@@ -88,6 +101,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q nsis
           python3 .github/mcp_release.py installer "$ZIP_NAME" --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out "$SETUP_NAME"
+      - name: Build the Claude Desktop extension
+        run: python3 .github/mcp_release.py extension --version "$VERSION" --out "$EXTENSION_NAME"
       - name: Commit and tag the release
         run: |
           git config user.name "github-actions[bot]"
@@ -99,7 +114,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v$VERSION" "$SETUP_NAME" "$ZIP_NAME" --verify-tag --latest \
+          gh release create "v$VERSION" "$SETUP_NAME" "$ZIP_NAME" "$EXTENSION_NAME" --verify-tag --latest \
             --title "Path of Building PoE2 + MCP $VERSION" --notes-file notes.md
       - name: Move the branches installs update from
         run: |
