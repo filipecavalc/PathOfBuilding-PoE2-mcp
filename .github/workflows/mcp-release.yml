@@ -46,14 +46,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-      - name: Run tests
-        run: |
-          set -eu
-          for spec in $(find spec/System -name '*_spec.lua' | sort); do
-            echo "::group::$spec"
-            busted --lua=luajit "../$spec"
-            echo "::endgroup::"
-          done
+      - name: Name the official release it is based on
+        id: official
+        run: echo "tag=v${VERSION%-mcp.*}" >> "$GITHUB_OUTPUT"
+      - name: Checkout the official release
+        uses: actions/checkout@v5
+        with:
+          repository: PathOfBuildingCommunity/PathOfBuilding-PoE2
+          ref: ${{ steps.official.outputs.tag }}
+          path: official-release
+      - name: Run tests (against the official release it is based on)
+        env:
+          OFFICIAL_DIR: official-release
+        run: sh .github/mcp_specs.sh
   extension:
     needs: check
     runs-on: ubuntu-latest
