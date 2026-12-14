@@ -83,13 +83,25 @@ local function loadTools()
 	end))
 end
 
+-- Equip a sceptre that grants this aura: the Purity auras are granted by sceptres, not gems.
+local function equipAuraSceptre(name)
+	local item = new("Item"):Item("Rarity: RARE\nAura Sceptre\nShrine Sceptre\nImplicits: 1\nGrants Skill: Level 20 " .. name)
+	build.itemsTab:AddItem(item, true)
+	build.itemsTab.slots["Weapon 1"]:SetSelItemId(item.id)
+end
+
 -- The XML of a support build with these skill groups, saved with Export Support on (exportSupport
--- true) or off, as the Import/Export tab's code carries it.
+-- true) or off, as the Import/Export tab's code carries it. A Purity aura comes from a sceptre.
 local function supportXML(groups, exportSupport)
 	newBuild()
 	loadTools()
 	for _, group in ipairs(groups) do
-		build.skillsTab:PasteSocketGroup(group)
+		local aura = group:match("^(Purity of %a+)")
+		if aura then
+			equipAuraSceptre(aura)
+		else
+			build.skillsTab:PasteSocketGroup(group)
+		end
 	end
 	frame()
 	if exportSupport ~= false then
@@ -155,7 +167,7 @@ describe("MCP Party tools", function()
 	end)
 
 	it("turns the open build's Export Support on and off, as the Import/Export tab's check box", function()
-		build.skillsTab:PasteSocketGroup("Purity of Fire 20/0  1")
+		equipAuraSceptre("Purity of Fire")
 		frame()
 		build.modFlag = false
 		local result = ok("party_set", { exportSupport = true })

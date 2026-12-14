@@ -168,7 +168,7 @@ describe("MCP skills tools", function()
 
 		it("reports the limits Path of Building only warns about", function()
 			assert.is_nil(ok("skills_get").warnings)
-			paste("Fireball 20/0  1\nAdhesive Grenades I 1/0  1\nAftershock I 1/0  1\nAlignment I 1/0  1\nAmmo Conservation I 1/0  1\nAncestral Call I 1/0  1\nArmour Break I 1/0  1")
+			paste("Fireball 20/0  1\nAdhesive Grenades I 1/0  1\nAftershock I 1/0  1\nAlignment I 1/0  1\nAmmo Conservation I 1/0  1\nAncestral Call I 1/0  1\nArmour Break II 1/0  1")
 			for _ = 1, 10 do
 				paste("Spark 1/0  1")
 			end
@@ -417,7 +417,7 @@ describe("MCP skills tools", function()
 		it("reports the limits Path of Building only warns about after the change", function()
 			local result = ok("skills_set", change({ action = "add", gems = {
 				{ name = "Fireball" }, { name = "Adhesive Grenades I" }, { name = "Aftershock I" }, { name = "Alignment I" },
-				{ name = "Ammo Conservation I" }, { name = "Ancestral Call I" }, { name = "Armour Break I" },
+				{ name = "Ammo Conservation I" }, { name = "Ancestral Call I" }, { name = "Armour Break II" },
 			} }))
 			assert.are.same({ "Fireball" }, result.warnings.tooManySupports)
 		end)
