@@ -287,12 +287,13 @@ describe("MCP build file tools", function()
 		end)
 
 		it("refuses gems Path of Building does not know, which its export fails on, and measures a real build", function()
-			loadBuildFromXML(loadFixture("McpTrade - Grim Pillars.xml"), "Grim Pillars")
+			-- A gem Path of Building does not know (as in builds saved before a gem was renamed) next to its skill in group 3.
+			local xml = loadFixture("McpTrade - Grim Pillars.xml"):gsub('nameSpec="Unleash"', 'nameSpec="Retired Support"')
+			loadBuildFromXML(xml, "Grim Pillars")
 			build.importTab.controls.poe2ExportPath:SetText(dir .. "Unnamed Build.build")
-			-- This build has 'Unleash', a gem since renamed, next to its skill in group 3.
 			local message = fails("build_export_planner", { name = "Grim Pillars" })
-			assert.is_truthy(message:find("'Unleash' in skill group 3", 1, true))
-			assert.is_truthy(fails("build_export_planner", { name = "Grim Pillars", all_loadouts = true }):find("Unleash", 1, true))
+			assert.is_truthy(message:find("'Retired Support' in skill group 3", 1, true))
+			assert.is_truthy(fails("build_export_planner", { name = "Grim Pillars", all_loadouts = true }):find("Retired Support", 1, true))
 			assert.is_nil(readFile(plannerFile("Grim Pillars")))
 			local gemList = build.skillsTab.skillSets[1].socketGroupList[3].gemList
 			for i = #gemList, 1, -1 do
