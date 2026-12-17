@@ -1,3 +1,34 @@
+# Path of Building PoE2 (MCP)
+
+This fork is upstream Path of Building PoE2 plus a local MCP server. Use the terms in `GLOSSARY.md` when you name things in code, tests, issues and pull requests.
+
+## Evidence
+
+- The game is the authority on how mechanics work; the code is the authority on what Path of Building does. Back every claim about either with evidence: a `path:line`, game data, or a spec you ran. When something could not be checked, say so plainly.
+- Read the ADRs in `docs/adr/` that touch an area before changing it.
+
+## Where changes go
+
+- MCP code lives in its own files: `src/Modules/Mcp*.lua`, `src/Modules/McpTools/`, `mcpb/` and `spec/System/TestMcp*`. Changes to upstream files stay small hooks, so upstream merges stay easy (ADR-0001).
+- Adding or changing a tool: follow `docs/mcp.md`, "For developers" (the tool framework, the hooks into upstream files, tests, releasing).
+
+## Specs
+
+- Run specs in the test image from the repo root, where `.busted` sets `src` as the working directory, one spec file per run as CI does:
+  `MSYS_NO_PATHCONV=1 docker run --rm -e HOME=/tmp -v "<checkout>:/workdir" -w /workdir ghcr.io/pathofbuildingcommunity/pathofbuilding-tests:latest busted --lua=luajit "../spec/System/<Name>_spec.lua"`
+- Fix bugs test-first: a spec that goes red on the bug and green with the fix. The full suite then adds no new failures (the official release baseline).
+- `spec/System/TestItemsTab_spec.lua` replaces `build.AddStatComparesToTooltip`; a spec that needs the real one restores it in `before_each`.
+
+## Running the app
+
+- Try changes in a Dev Mode copy started from your own checkout or worktree, with copies of builds in its `src/Builds`. Its settings live in `src/Settings.xml`, which is gitignored, so a fresh worktree starts with the server off and no token.
+- An installed copy on this computer belongs to the user: its port (49291 by default), its `Settings-MCP.xml` and its builds. If it holds the port, ask the user to close it.
+- Scripts read the server token from the settings file themselves; keep it out of output and files.
+
+## Publishing
+
+Pushing, opening pull requests or issues, and commenting all publish in the maintainer's name: get their OK for each one first.
+
 ## Agent skills
 
 ### Issue tracker
