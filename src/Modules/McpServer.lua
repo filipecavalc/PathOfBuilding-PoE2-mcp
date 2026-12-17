@@ -6,7 +6,8 @@
 -- on from Options.
 --
 -- It listens on 127.0.0.1 only, speaks Streamable HTTP (Modules/McpHttp,
--- Modules/McpProtocol) and requires a bearer token stored in Settings.xml.
+-- Modules/McpProtocol) and requires a bearer token stored in the settings
+-- file (main:SettingsPath: Settings-MCP.xml in an installed copy).
 -- Sockets are non-blocking and polled once per frame from main:OnFrame, so
 -- every request is handled on the main thread between frames, on the same
 -- objects the UI uses.

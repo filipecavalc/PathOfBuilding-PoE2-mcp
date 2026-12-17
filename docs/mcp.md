@@ -85,7 +85,8 @@ requests, so you can see what a client did.
 ## Safety
 
 - The server listens on `127.0.0.1` only, so other computers cannot reach it.
-- Every request must carry the token shown in the dialog (stored in `Settings.xml`). **New token** makes the old one stop
+- Every request must carry the token shown in the dialog (stored in the settings file: `Settings-MCP.xml` in the installed
+  version, `Settings.xml` otherwise). **New token** makes the old one stop
   working. Requests addressed to another host, or with a foreign `Origin` header, are refused, so web pages cannot use the
   server.
 - Nothing replaces the open build while it has unsaved changes, unless the client explicitly asks to discard them; clients
