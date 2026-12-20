@@ -363,8 +363,8 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   Traveller's Wisdom) is allocated. Giving an attribute for an
   allocated attribute node changes it, as the hotkeys do.
 - Quest rewards (Uhtred's Boon, the tattoos, Karui Lesson...) stand on their own in the tree: they are allocated without
-  a path and take no passive point. The top bar's counter leaves them out of the passives, but one allocated in a weapon
-  set counts in that set's points, as Path of Building counts it. `tree_search` finds them with the type `quest`.
+  a path. The top bar's counter leaves them out of the passives, but one allocated in a weapon set counts in that set's
+  points, as Path of Building counts it. `tree_search` finds them with `quest` in `types`; each keeps its own `type`.
 - A passive with choices (the quest rewards that offer two or three, and ascendancy passives such as Lessons in War)
   allocated directly needs its choice, as the window's dialog asks, one of the choices `tree_search` lists as the
   dialog does; those on a path get their first choice, as a click gives them. Giving a choice for an allocated one

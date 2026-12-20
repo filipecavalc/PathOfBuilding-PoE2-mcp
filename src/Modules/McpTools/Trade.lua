@@ -1111,8 +1111,9 @@ T.Tool {
 		.. "as listed and in divine and exalted orbs (Currency Exchange rates), when it was listed, the score per weighted stat as "
 		.. "the Trader's tooltip shows it, the seller with the whisper or a link to the seller's listings, and the item text to equip with items_set (for a "
 		.. "weighted search, as the Trader leaves it: the quality raised to the default as if the buyer adds it, but on uniques, "
-		.. "corrupted or mirrored items and charms, then the build's runes and anoint copied in or removed as the Query Options "
-		.. "chose). A search takes some seconds; the "
+		.. "corrupted or mirrored items and charms, then as the Query Options chose: 'Copy Current' for either copies in both the "
+		.. "build's runes and anoint; otherwise removing the runes, but socket-bound ones, goes before and instead of removing the "
+		.. "anoint). A search takes some seconds; the "
 		.. "window keeps responding. The Trader's own choices and results are left as they are.",
 	readOnly = true,
 	openWorld = true,
