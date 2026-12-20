@@ -116,6 +116,7 @@ requests, so you can see what a client did.
 | `build_save` | Save, or save under a new name |
 | `build_export` | The build's share code, or its XML in pages |
 | `build_export_planner` | Write the build as a `.build` file for the in-game build planner (one tree, skill set and item set, or one file per loadout), as Import/Export's export does |
+| `build_import_planner` | List the `.build` files of the in-game build planner, and add one's passive tree or skills to the build as a new tree or skill set, as Import/Export's *Import Tree* and *Import Skills* do |
 | `builds_manage` | The build list's New Folder, Copy, Rename, Move and Delete; delete only when you agreed |
 | `build_upload` | Upload the build to pobb.in, Maxroll, poe.ninja or poe2db.tw as Import/Export's Share does, and return the link; only when you agreed |
 | `build_notes` | A build's notes: the open build, a saved build, a code or a link, without opening it |
@@ -150,8 +151,9 @@ requests, so you can see what a client did.
 | `trade_search` | Runs that search, a trade search link or a ready query on the trade site and measures every listing on the build as the Trader does: prices as listed and in exalted and divine orbs, when listed, the score per weighted stat, the seller's whisper or a link, and the item text to equip |
 | `trade_price` | Prices an item pasted from the game (Ctrl+Alt+C) for selling it, no build needed: comparable listings of the last 3 days, searched looser or tighter (at most 3 searches), summed up as quick sale, fair and ceiling prices with a confidence; bulk items (currency, runes, gems) from the Currency Exchange |
 
-The build file tools work through Path of Building's own paths: `build_export_planner` through the Import/Export tab's
-*Export Selected Sets* in its *In-game build planner* section (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
+The build file tools work through Path of Building's own paths: `build_export_planner` and `build_import_planner` through
+the Import/Export tab's *Export Selected Sets*, *Refresh*, *Import Tree* and *Import Skills* in its *In-game build planner*
+section (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
 (New Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V: the same file operations; folders through
 Path of Building's own CopyFolder and MoveFolder), and `build_upload` through the tab's *Share*.
 
@@ -166,10 +168,23 @@ Path of Building's own CopyFolder and MoveFolder), and `build_upload` through th
   loadouts that would write the same file are refused. When only some loadouts' files can be written, the result lists
   the loadouts and files written and, in `failed`, each file not written with why. The format holds the passives (with weapon sets and passive
   notes), the ascendancy, each skill group's chosen active skill and supports, and a note per item slot; it leaves out
-  the configuration, the level, the main skill, jewels, the attribute chosen on attribute passives, and gem levels and
+  the configuration, the level, the main skill, jewels, the choice made on passives with choices, the attribute chosen
+  on attribute passives (but as the note `Allocate Strength` on one without a note of its own), and gem levels and
   quality (only as note text); the result says so. Path of Building's export stops with an error on a gem it does not
   know (old builds keep gems since renamed), so such a skill set is refused, naming the gems. Measured: about 600 bytes,
   6.4 KB for a build with 50 loadouts.
+- `build_import_planner` lists the `.build` files the tab's list shows after *Refresh*: those in the folder of its save
+  location. From one of them, `tree` adds its passive tree as a new tree titled with the file's build name and makes it
+  active, and `skills` adds its skills as a new skill set and makes it active, as the tab's buttons do; the file is read
+  first, so one Path of Building cannot read changes nothing. As in the window, the class comes from the file's
+  ascendancy, or is guessed from the passives (the active tree's class first); unknown passives and those that do not
+  connect to the class start are skipped; only what is still planned at the plan's highest level is taken; attribute
+  passives take the attribute their note recommends, or Strength; gems get the Skills tab's default level and quality,
+  and unknown gems are skipped. The file has no items, configuration or choices on passives with choices: quest rewards
+  with a choice come in without one (`tree_get` marks them `noChoice`; give it with `tree_set`). The result has Path of
+  Building's warnings about what it skipped. As in the window, the new skill set adds a step to the Skills tab's undo
+  (Ctrl+Z), and the new tree, as other tree list changes, has no undo. Measured: 200 files listed, 10.1 KB; a real
+  build's tree and skills, 1.1 KB.
 - `builds_manage` takes paths as `builds_list` returns them and keeps them inside the builds folder (no `..`, drive or
   wildcards); names lose the characters a file name cannot have, as the list's name boxes do. Nothing replaces an
   existing build or folder (where the list's paste would add "[2]" to the name, the tool refuses instead), and a folder

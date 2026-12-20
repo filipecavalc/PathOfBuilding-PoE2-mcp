@@ -87,7 +87,7 @@ local INSTRUCTIONS = t_concat({
 	"For the spectre and beast libraries (the monsters Spectre and Companion skills choose from), use skills_minions; then pick the main skill's minion with skills_set.",
 	"items_craft crafts items (bases, prefixes and suffixes, Add modifier sources, anoints) and only returns their text; try one with simulate and equip it with items_set.",
 	"For the Party tab (other party members' auras, curses and the rest, from builds exported with Export Support), read it with party_get and change it with party_set; party_set also turns the open build's own Export Support on or off.",
-	"builds_manage copies, renames, moves and deletes saved builds and folders, build_export_planner writes .build files for the in-game build planner, and build_upload publishes the build and returns its link; deleting and uploading need the user's agreement (user_agreed).",
+	"builds_manage copies, renames, moves and deletes saved builds and folders, build_export_planner writes .build files for the in-game build planner and build_import_planner adds a tree or skills from one, and build_upload publishes the build and returns its link; deleting and uploading need the user's agreement (user_agreed).",
 	"The prompts price_check, analyze_build, best_upgrade and party_setup walk through common jobs with these tools.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")
