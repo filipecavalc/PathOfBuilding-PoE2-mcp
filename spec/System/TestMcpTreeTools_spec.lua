@@ -186,6 +186,7 @@ describe("MCP tree tools", function()
 			assert.are.same({ used = 0, max = 24 }, result.points.weaponSet2)
 			assert.are.same({ used = 0, max = 8 }, result.points.ascendancy)
 			assert.are.equals(1, result.points.requiredLevel)
+			assert.are.equals("Act 1", result.points.progress)
 			assert.are.same({ { index = 1, title = "Default", class = "Ranger", points = 0, version = latestTreeVersion, active = true } }, result.trees)
 			assert.are.equals(0, #result.keystones)
 			assert.are.equals(0, #result.notables)
@@ -784,6 +785,23 @@ describe("MCP tree tools", function()
 			local result = ok("tree_set", { allocate = { { node = pathfinder.id, weaponSet = 1 } } })
 			assert.are.equals(0, build.spec.nodes[pathfinder.id].allocMode)
 			assert.is_nil(entryWithId(result.added, pathfinder.id).weaponSet)
+		end)
+
+		it("allocates a Master at Arms weapon mastery only in a weapon set, as the window does", function()
+			build.spec:SelectClass(build.spec.tree.classNameMap.Duelist)
+			build.spec:SelectAscendClass(build.spec.tree.ascendNameMap["Master at Arms"].ascendClassId)
+			for _, node in pairs(build.spec.nodes) do
+				if node.isOnlyWeaponSet then
+					local message = fails("tree_set", { allocate = { { node = node.id } } })
+					assert.is_truthy(message:find("can only be allocated to a weapon set", 1, true), message)
+					ok("tree_set", { allocate = { { node = node.id, weaponSet = 1 } } })
+					assert.are.equals(1, build.spec.nodes[node.id].allocMode)
+					-- Asked again in the same weapon set: already there, nothing to do
+					ok("tree_set", { allocate = { { node = node.id, weaponSet = 1 } } })
+					return
+				end
+			end
+			error("no weapon-set-only passive in the tree")
 		end)
 
 		it("plans with the jewel sockets an item allocates, and leaves them allocated", function()

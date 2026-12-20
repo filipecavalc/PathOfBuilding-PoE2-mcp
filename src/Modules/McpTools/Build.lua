@@ -878,7 +878,7 @@ T.Tool {
 	name = "build_export_planner",
 	title = "Export to the in-game build planner",
 	description = "Writes the open build as a .build file the in-game build planner of Path of Exile 2 loads, as Import/Export's "
-		.. "'Export to in-game build planner' does: one passive tree, one skill set and one item set, or with all_loadouts one file "
+		.. "'Export Selected Sets' in the 'In-game build planner' section does: one passive tree, one skill set and one item set, or with all_loadouts one file "
 		.. "per loadout (the Loadouts dropdown's). Without tree, skill_set and item_set it exports the active ones (what the side "
 		.. "bar calculates). Files go to the folder of the tab's save location (by default the game's "
 		.. "Documents/My Games/Path of Exile 2/BuildPlanner), named after the build name and the tree version. The name defaults to "

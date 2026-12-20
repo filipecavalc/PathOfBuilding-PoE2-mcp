@@ -96,7 +96,8 @@ local function pointCounter(build)
 	end
 	local req = clean(display.req or "")
 	points.requiredLevel = tonumber(req:match("Required Level: (%d+)"))
-	points.progress = build.Act
+	-- As the counter's tooltip shows it: "Act 3" or "Endgame"
+	points.progress = req:match("Act: ([^\n]+)")
 	points.extraPoints = tonumber(req:match("Extra Skillpoints: (%d+)"))
 	return points
 end
@@ -668,8 +669,12 @@ local function allocateNode(spec, viewer, request, prefix, record)
 		T.Fail("%sCannot allocate %s while weapon set %d is selected (%s). Tip, as the window gives it: switch to the main tree, here by leaving out 'weaponSet'.",
 			prefix, globalKind(node), weaponSet, name)
 	end
-	-- Ascendancy passives go in the main tree whatever weapon set is chosen (PassiveSpec:AllocNode)
-	local mode = node.ascendancyName and 0 or weaponSet
+	if node.isOnlyWeaponSet and weaponSet == 0 then
+		T.Fail("%sThis node can only be allocated to a weapon set, but you are not in weapon set allocation mode (%s). Give 'weaponSet'.", prefix, name)
+	end
+	-- Ascendancy passives go in the main tree whatever weapon set is chosen, but for those that go only in a weapon set
+	-- (PassiveSpec:AllocNode)
+	local mode = (node.ascendancyName and not node.isOnlyWeaponSet) and 0 or weaponSet
 	if node.alloc then
 		if (node.allocMode or 0) ~= mode then
 			T.Fail("%s%s (%d) is allocated in %s; to have it in %s, remove it in the same call (removals run first).",
@@ -1100,7 +1105,8 @@ T.Tool {
 	description = "Changes the active passive tree the way clicks in the Tree tab do. 'remove' takes allocated passives off, with "
 		.. "every passive that depends on them. 'allocate' takes passives with the shortest path to them, in the main tree or in "
 		.. "Weapon Set 1, 2 or 3 ('weaponSet', as Alt+scroll; 3 only with 'Gain an additional Weapon Set'); keystones and jewel sockets only in the main tree and not through "
-		.. "weapon set passives, and ascendancy passives always in the main tree, as the window. An attribute node allocated "
+		.. "weapon set passives, and ascendancy passives in the main tree but for the Master at Arms ones that go only in a "
+		.. "weapon set (they need 'weaponSet'), as the window. An attribute node allocated "
 		.. "directly needs 'attribute' (as the window's dialog); the attribute nodes on a path get the last attribute chosen, "
 		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive of another ascendancy "
 		.. "of the class switches to it, as a click does; class and ascendancy otherwise change with build_edit. To move a "

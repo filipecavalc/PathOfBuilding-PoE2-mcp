@@ -45,7 +45,7 @@ local function frame()
 end
 
 -- A character as pathofexile.com sends it: a belt, a helmet of a base Path of Building does not know, Fireball,
--- and the +30 Spirit quest reward.
+-- and a quest reward line (Path of Building reads only broken boss faces from those).
 local function character(name)
 	return {
 		name = name, class = "Witch", league = "Standard", level = 50,
@@ -209,7 +209,7 @@ describe("MCP import_character", function()
 		assert.are.equals("Odd Hat, Nonexistent Crown", result.itemsNotImported[1].name)
 		assert.are.equals("Something Path of Building does not know", result.unsupportedModLines[1].line)
 		assert.are.equals(1, result.skillGroups)
-		assert.is_truthy(result.questOptions[1])
+		assert.is_truthy(result.configChanges[1])
 		assert.is_truthy(build:HasUnsavedChanges())
 		assert.is_table(result.statChanges)
 		-- With the list already in the tab, only the character is downloaded
@@ -226,7 +226,7 @@ describe("MCP import_character", function()
 		assert.are.equals("items and skills", result.imported)
 		assert.is_false(build.importTab.controls.charImportItemsClearSkills.state)
 		assert.are.equals(2, #build.skillsTab.socketGroupList)
-		assert.are.equals(0, #result.questOptions)
+		assert.are.equals(0, #result.configChanges)
 		result = ok("import_character", { action = "import", name = "Ember", parts = "tree" })
 		assert.are.equals("tree and jewels", result.imported)
 	end)
