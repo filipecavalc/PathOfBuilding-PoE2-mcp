@@ -8,8 +8,6 @@ local T = ...
 
 local t_insert = table.insert
 local t_concat = table.concat
-local s_format = string.format
-
 
 local function clean(text)
 	return text and (StripEscapes(tostring(text)):gsub("^%s+", ""):gsub("%s+$", ""))

@@ -218,6 +218,40 @@ describe("MCP import_character", function()
 		assert.are.same({ "character Ember" }, main.api.asked)
 	end)
 
+	it("imports the quest rewards the character took with their choices, as tree_get then reads them", function()
+		assert.is_true(registry:Load("Tree", function(T)
+			LoadModule("Modules/McpTools/Tree", T)
+		end))
+		local tree = build.spec.tree
+		local plain, withChoices
+		for id, node in pairs(tree.nodes) do
+			if node.isQuestReward then
+				if node.isMultipleChoiceVariant then
+					withChoices = (not withChoices or id < withChoices.id) and node or withChoices
+				else
+					plain = (not plain or id < plain.id) and node or plain
+				end
+			end
+		end
+		local option = withChoices.options[2]
+		local fake = fakeApi()
+		function fake:DownloadCharacter(realm, name, callback)
+			local char = character(name)
+			char.passives.hashes = { plain.id, withChoices.id }
+			-- The choice, by its name, as the tab reads it
+			char.passives.skill_overrides = { [tostring(withChoices.id)] = { name = option.dn } }
+			callback(dkjson.encode({ character = char }))
+		end
+		main.api = fake
+		ok("import_character", { action = "import", name = "Ember", parts = "tree" })
+		local rewards = { }
+		for _, entry in ipairs(ok("tree_get").questRewards) do
+			rewards[entry.id] = entry
+		end
+		assert.are.same({ id = plain.id, name = plain.dn }, rewards[plain.id])
+		assert.are.same({ id = withChoices.id, name = option.dn, choice = option.dn }, rewards[withChoices.id])
+	end)
+
 	it("imports only the part asked for, with the tab's check boxes as given", function()
 		main.api = fakeApi()
 		build.skillsTab:PasteSocketGroup("Spark 20/0  1")

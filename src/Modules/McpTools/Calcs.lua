@@ -67,13 +67,13 @@ T.Tool {
 		.. "'equip' change: a build item, a new item's text, a unique or a rare template, in a slot or the first empty one that "
 		.. "takes it) or one slot emptied ('unequip') or one character rune ('characterRune'), since the calculator compares one "
 		.. "slot at a time; with it, flasks and charms turned on or off ('toggle'), and passives removed and allocated ('remove', "
-		.. "'allocate', as tree_set takes them: weapon sets, attributes, the shortest path, the passives that depend on a removed "
+		.. "'allocate', as tree_set takes them: weapon sets, attributes, choices, the shortest path, the passives that depend on a removed "
 		.. "one, another ascendancy of the class), worked out on a copy of the tree as the tree selector's tooltip works out "
 		.. "another tree; and Configuration options ('config', as config_set's 'options' takes them), set in the active "
 		.. "configuration set for the calculation only, as the Configuration tab's tooltips work an option out. Everything is "
 		.. "checked as items_set, tree_set and config_set check it before anything is worked out, and one change that cannot be "
 		.. "made, or a value the window would not take, refuses the call. The result: what was simulated (for passives, what was added, removed and "
-		.. "moved, the jewels left in sockets taken off, and the top bar's point counter afterwards), the side bar stats that change as Path of Building's "
+		.. "moved, the attributes and choices changed, the jewels left in sockets taken off, and the top bar's point counter afterwards), the side bar stats that change as Path of Building's "
 		.. "tooltips word them ('statChanges'), the side bar's warnings about attribute requirements afterwards, and the 'fields' "
 		.. "asked for before and after, unrounded. Nothing in the build or the window changes.",
 	readOnly = true,

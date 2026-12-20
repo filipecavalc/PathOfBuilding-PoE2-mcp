@@ -321,6 +321,171 @@ describe("MCP build file tools", function()
 		end)
 	end)
 
+	describe("build_import_planner", function()
+		local dir
+
+		before_each(function()
+			fakeFiles()
+			dir = tempFolder()
+			-- The path box of the tab, pointed at a test folder as the user can edit it.
+			build.importTab.controls.poe2ExportPath:SetText(dir .. "Unnamed Build.build")
+		end)
+
+		after_each(function()
+			restoreFiles()
+		end)
+
+		local function plannerFile(name, content)
+			writeFile(dir .. name .. ".build", type(content) == "table" and dkjson.encode(content) or content)
+		end
+
+		-- The quest reward with the lowest id that offers choices.
+		local function questRewardWithChoices()
+			local best
+			for id, node in pairs(build.spec.nodes) do
+				if node.isQuestReward and node.isMultipleChoiceVariant and (not best or id < best.id) then
+					best = node
+				end
+			end
+			return best
+		end
+
+		it("lists the .build files in the folder of the tab's save location, as the tab's list does", function()
+			plannerFile("b Second", { })
+			plannerFile("A First", { })
+			writeFile(dir .. "notes.txt", "not a build")
+			local result = ok("build_import_planner")
+			assert.are.equals(dir, result.folder)
+			assert.are.same({ "A First", "b Second" }, result.files)
+			-- What the tab's Refresh lists
+			local importTab = build.importTab
+			importTab:RefreshBuildPlannerFiles()
+			local labels = { }
+			for _, entry in ipairs(importTab.controls.poe2ImportFile.list) do
+				table.insert(labels, entry.label)
+			end
+			assert.are.same(labels, result.files)
+		end)
+
+		it("leaves the tab's file list as it is, as its Import buttons do", function()
+			plannerFile("A First", { name = "First", passives = { } })
+			local importTab = build.importTab
+			importTab:RefreshBuildPlannerFiles()
+			-- Files added since the user's last Refresh, and the user's choice in the list
+			plannerFile("B Second", { name = "Second", passives = { } })
+			local dropdown = importTab.controls.poe2ImportFile
+			local list, selIndex = dropdown.list, dropdown.selIndex
+			ok("build_import_planner")
+			ok("build_import_planner", { file = "B Second", tree = true })
+			assert.are.equals(list, dropdown.list)
+			assert.are.equals(1, #dropdown.list)
+			assert.are.equals(selIndex, dropdown.selIndex)
+			assert.are.equals("Second", build.spec.title)
+		end)
+
+		it("adds the file's passive tree as a new active tree, as Import Tree does, with Path of Building's warnings", function()
+			assert.is_true(registry:Load("Tree", function(T)
+				LoadModule("Modules/McpTools/Tree", T)
+			end))
+			local reward = questRewardWithChoices()
+			plannerFile("Planned", { name = "Planned", passives = { reward.stringId, "not_a_passive" } })
+			local result = ok("build_import_planner", { file = "planned", tree = true })
+			assert.are.same({ index = 2, title = "Planned", class = "Ranger", points = 0 }, result.tree)
+			assert.are.equals(2, build.treeTab.activeSpec)
+			assert.are.equals("Planned", build.spec.title)
+			assert.are.same({ "The file has no ascendancy, so the class was guessed from the tree as Ranger.",
+				"1 unknown passive(s) were skipped." }, result.warnings)
+			assert.is_nil(main.popups[1])
+			assert.is_truthy(build:HasUnsavedChanges())
+			-- The file holds no choice for a passive with choices, so it has none
+			local rewards = ok("tree_get").questRewards
+			assert.are.same({ { id = reward.id, name = reward.dn, noChoice = true } }, rewards)
+		end)
+
+		it("adds the file's skills as a new active skill set, as Import Skills does, naming the gems it skipped", function()
+			-- A build opened from its XML, which starts the Skills tab's undo
+			loadBuildFromXML(build:SaveDB("code"), "Saved")
+			build.importTab.controls.poe2ExportPath:SetText(dir .. "Unnamed Build.build")
+			plannerFile("Skills", { name = "Casting", skills = {
+				{ id = "Metadata/Items/Gems/SkillGemIceNova", support_skills = { "Metadata/Items/Gems/NotASupport" } },
+				{ id = "Metadata/Items/Gems/NotAGem" },
+			} })
+			local result = ok("build_import_planner", { file = "Skills.build", skills = true })
+			local skillsTab = build.skillsTab
+			assert.are.equals(skillsTab.activeSkillSetId, result.skillSet.id)
+			assert.are.same({ id = skillsTab.activeSkillSetId, title = "Casting", skillGroups = 1 }, result.skillSet)
+			assert.are.equals("Metadata/Items/Gems/SkillGemIceNova", skillsTab.socketGroupList[1].gemList[1].gemData.gameId)
+			assert.are.same({ "2 unknown gem(s) were skipped:", "Metadata/Items/Gems/NotASupport", "Metadata/Items/Gems/NotAGem" }, result.warnings)
+			assert.is_nil(result.tree)
+			assert.are.equals(1, #build.treeTab.specList)
+			-- A step to undo in the Skills tab, as the button adds
+			skillsTab:Undo()
+			assert.are.equals(1, #skillsTab.skillSetOrderList)
+		end)
+
+		it("adds both from one file", function()
+			plannerFile("Both", { name = "Both", passives = { }, skills = { { id = "Metadata/Items/Gems/SkillGemIceNova" } } })
+			local result = ok("build_import_planner", { file = "Both", tree = true, skills = true })
+			assert.are.equals(2, result.tree.index)
+			assert.are.equals("Both", result.skillSet.title)
+			assert.are.same({ "The file has no ascendancy, so the class was guessed from the tree as Ranger." }, result.warnings)
+		end)
+
+		it("says the tree it added stays when the skills import then fails", function()
+			plannerFile("Both", { name = "Both", passives = { }, skills = { } })
+			local importTab = build.importTab
+			-- A failure Path of Building could raise while it adds the skills
+			importTab.ImportBuildPlannerSkills = function()
+				error("no skills today")
+			end
+			finally(function()
+				importTab.ImportBuildPlannerSkills = nil
+			end)
+			local message = fails("build_import_planner", { file = "Both", tree = true, skills = true })
+			assert.is_truthy(message:find("no skills today", 1, true), message)
+			assert.is_truthy(message:find("Changes made before this error stay", 1, true), message)
+			assert.are.equals(2, #build.treeTab.specList)
+			assert.is_true(build.modFlag)
+		end)
+
+		it("refuses a file the folder does not have or Path of Building cannot read, changing nothing", function()
+			plannerFile("Broken", "not a build")
+			plannerFile("Good", { })
+			local message = fails("build_import_planner", { file = "Missing", tree = true })
+			assert.is_truthy(message:find("Broken, Good", 1, true), message)
+			message = fails("build_import_planner", { file = "Broken", tree = true, skills = true })
+			assert.is_truthy(message:find("Invalid .build file", 1, true), message)
+			message = fails("build_import_planner", { file = "Good" })
+			assert.is_truthy(message:find("'tree'", 1, true), message)
+			message = fails("build_import_planner", { tree = true })
+			assert.is_truthy(message:find("'file'", 1, true), message)
+			assert.are.equals(1, #build.treeTab.specList)
+			assert.are.equals(1, #build.skillsTab.skillSetOrderList)
+			assert.is_falsy(build:HasUnsavedChanges())
+			assert.is_nil(main.popups[1])
+		end)
+
+		it("stays within its limit: files with the longest names listed, and a real build's tree and skills imported", function()
+			local def = registry.tools.find("build_import_planner")
+			-- Names as long as a file name can be (255 bytes, ".build" included)
+			for i = 1, 200 do
+				plannerFile(string.format("%03d", i) .. string.rep("x", 246), { })
+			end
+			local first = ok("build_import_planner")
+			local list = ok("build_import_planner", { limit = 100 })
+			assert.are.equals(249, #list.files[1])
+			loadBuildFromXML(loadFixture("McpTrade - Grim Pillars.xml"), "Grim Pillars")
+			build.importTab.controls.poe2ExportPath:SetText(dir .. "Unnamed Build.build")
+			ok("build_export_planner", { name = "Grim Pillars" })
+			local imported = ok("build_import_planner", { file = "Grim Pillars [" .. build.spec.treeVersion:gsub("_", ".") .. "]", tree = true, skills = true })
+			print(string.format("build_import_planner sizes: a default page (%d files) %d bytes, the largest page (%d files) %d bytes, a real build's tree and skills %d bytes",
+				#first.files, #McpProtocol.Encode(first), #list.files, #McpProtocol.Encode(list), #McpProtocol.Encode(imported)))
+			assert.is_true(#McpProtocol.Encode(first) < def.maxBytes)
+			assert.is_true(#McpProtocol.Encode(list) < def.maxBytes)
+			assert.is_true(#McpProtocol.Encode(imported) < def.maxBytes)
+		end)
+	end)
+
 	describe("builds_manage", function()
 		local buildPath
 

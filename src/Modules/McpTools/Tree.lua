@@ -56,6 +56,41 @@ local function isAttributeNode(spec, node)
 	return base and base.isAttribute and true or false
 end
 
+-- The choices a passive with choices offers (quest rewards such as Tattoo of Ngamahu, ascendancy passives such as
+-- Lessons in War), as the window's dialog lists them (TreeTab:ModifyVariantPopup): by name, with the stats when
+-- names repeat.
+local function variantChoices(node)
+	local nameCounts = { }
+	for _, option in ipairs(node.options) do
+		nameCounts[option.name] = (nameCounts[option.name] or 0) + 1
+	end
+	local labels = { }
+	for _, option in ipairs(node.options) do
+		t_insert(labels, nameCounts[option.name] > 1 and (option.name .. ": " .. t_concat(option.stats, "; ")) or option.name)
+	end
+	return labels
+end
+
+-- The choice made on a passive with choices, as the dialog shows it chosen, or nil.
+local function chosenVariant(spec, node)
+	local override = spec.hashOverrides[node.id]
+	for index, option in ipairs(node.options) do
+		if override and option.effectId == override.variantEffectId then
+			return variantChoices(node)[index]
+		end
+	end
+end
+
+-- An allocated node's entry with the choice made on it, for a passive with choices: noChoice when it was
+-- allocated without one (as a build without the choice saved loads it).
+local function withChoice(spec, node, entry)
+	if node.isMultipleChoiceVariant and node.alloc then
+		entry.choice = chosenVariant(spec, node)
+		entry.noChoice = not entry.choice or nil
+	end
+	return entry
+end
+
 local function ascendancyName(spec)
 	return spec.curAscendClassId ~= 0 and spec.curAscendClassName or nil
 end
@@ -138,15 +173,16 @@ local function allocatedIds(spec)
 end
 
 local function describeNode(spec, node)
-	return {
+	return withChoice(spec, node, {
 		id = node.id,
 		name = clean(node.dn),
 		type = node.type,
 		weaponSet = weaponSetOf(node),
 		ascendancy = node.ascendancyName,
 		attribute = isAttributeNode(spec, node) or nil,
+		questReward = node.isQuestReward,
 		stats = statLines(node),
-	}
+	})
 end
 
 -- The multiple choice node an allocated option was chosen on (as PassiveSpec:AllocNode finds it).
@@ -226,8 +262,10 @@ T.Tool {
 	description = "Returns the active passive tree of the open build, as the Tree tab shows it: its title, class, ascendancy and tree "
 		.. "version ('outdated' names the current version when it is older), the top bar's point counter (passives, Weapon Set 1, "
 		.. "Weapon Set 2, Weapon Set 3 when the build has it, and ascendancy points, used and available, the required level and act), Path of Building's warnings about "
-		.. "points, the allocated keystones, notables and ascendancy nodes, the nodes allocated in each weapon set, the attribute "
-		.. "nodes by the attribute chosen, the ascendancy options chosen on a multiple choice node ('optionOf'), the allocated "
+		.. "points, the allocated keystones, notables, ascendancy nodes and quest rewards ('questRewards': the counter leaves "
+		.. "them out of the passives, but one in a weapon set counts in that set's points), the nodes allocated in each weapon "
+		.. "set, the attribute nodes by the attribute chosen, the choice made on a passive with choices ('choice'; 'noChoice' when "
+		.. "it has none, as a build planner file leaves it), the ascendancy options chosen on a multiple choice node ('optionOf'), the allocated "
 		.. "jewel sockets with the Items tab's label ('Socket #n') and the jewel in them, the passives items grant ('grantedByItems': "
 		.. "anoints and other 'Allocates' lines, as the calculation adds them, with the item and slot), and the tree list (index, "
 		.. "title, class, points). Nodes come with their ids for tree_set. Pass detail 'nodes' to page through every allocated node with its "
@@ -270,14 +308,16 @@ T.Tool {
 
 		-- What every frame does before drawing the Items tab: its tree sockets follow the allocated passives.
 		build.itemsTab:UpdateSockets()
-		local keystones, notables, ascendancyNodes, sockets = { }, { }, { }, { }
+		local keystones, notables, ascendancyNodes, sockets, questRewards = { }, { }, { }, { }, { }
 		local weaponSets = { { }, { }, { } }
 		local attributes = { }
 		for _, id in ipairs(ids) do
 			local node = spec.allocNodes[id]
 			local entry = { id = id, name = clean(node.dn) }
 			if node.ascendancyName then
-				t_insert(ascendancyNodes, { id = id, name = entry.name, optionOf = choiceOf(node) })
+				t_insert(ascendancyNodes, withChoice(spec, node, { id = id, name = entry.name, optionOf = choiceOf(node) }))
+			elseif node.isQuestReward then
+				t_insert(questRewards, withChoice(spec, node, { id = id, name = entry.name }))
 			elseif node.type == "Keystone" then
 				t_insert(keystones, entry)
 			elseif node.type == "Notable" then
@@ -298,6 +338,7 @@ T.Tool {
 		result.keystones = T.Array(keystones)
 		result.notables = T.Array(notables)
 		result.ascendancyNodes = T.Array(ascendancyNodes)
+		result.questRewards = T.Array(questRewards)
 		result.weaponSet1 = T.Array(weaponSets[1])
 		result.weaponSet2 = T.Array(weaponSets[2])
 		if weaponSets[3][1] or build.itemsTab:GetWeaponSetCount() == 3 then
@@ -314,12 +355,15 @@ T.Tool {
 -- Searching the tree
 ------------------------------------------------------------------------------
 
--- Node types a search can filter by. Ascendancy nodes are only 'ascendancy'; attribute nodes only 'attribute'.
-local NODE_CATEGORIES = { "normal", "notable", "keystone", "socket", "attribute", "ascendancy" }
+-- Node types a search can filter by. Ascendancy nodes are only 'ascendancy'; attribute nodes only 'attribute';
+-- quest rewards only 'quest'.
+local NODE_CATEGORIES = { "normal", "notable", "keystone", "socket", "attribute", "ascendancy", "quest" }
 
 local function nodeCategory(spec, node)
 	if node.ascendancyName then
 		return "ascendancy"
+	elseif node.isQuestReward then
+		return "quest"
 	elseif isAttributeNode(spec, node) then
 		return "attribute"
 	end
@@ -360,16 +404,17 @@ local function isUnlocked(spec, node)
 	return lockedBehind(spec, node)[1] == nil
 end
 
--- Whether the tree shows a node as a passive to pick: not a start, an image or a proxy, and not
--- locked behind an unallocated node.
+-- Whether the tree shows a node as a passive to pick: not a start, an image or a proxy, not hidden by the
+-- choice made on a passive with choices (PassiveTreeView:Draw), and not locked behind an unallocated node.
 local function isPickable(spec, node)
 	if isStart(node) or node.type == "OnlyImage" or node.isProxy or (node.group and node.group.isProxy) then
+		return false
+	elseif node.variantRequirement and not spec:IsNodeVariantVisible(node) then
 		return false
 	end
 	return isUnlocked(spec, node)
 end
 
--- The attributes an attribute node offers, in the window's order.
 -- The attributes an attribute node offers, as the window's dialog lists them: some only once a passive that
 -- unlocks them is allocated (PassiveSpec:GetUnlockedAttributeListForNodeId).
 local function attributeChoices(spec, node)
@@ -392,8 +437,11 @@ local function searchEntry(build, node)
 		-- Allocated by an item, as the window draws it; not something to spend points on
 		grantedByItem = granted and true or nil,
 		weaponSet = node.alloc and weaponSetOf(node) or nil,
+		questReward = node.isQuestReward,
+		choices = node.isMultipleChoiceVariant and T.Array(variantChoices(node)) or nil,
 		stats = statLines(node),
 	}
+	withChoice(spec, node, entry)
 	if not node.alloc and not granted then
 		if node.path then
 			entry.pointsNeeded = #node.path
@@ -434,7 +482,11 @@ T.Tool {
 		.. "nodes that take an attribute of your choice) and weapon set (0 the main tree, 1 to 3 the nodes allocated in that weapon "
 		.. "set). Each node comes with its id, name, type, stats, whether it is allocated and in which weapon set, the points needed "
 		.. "to reach it on the shortest path (reachable false when it cannot be reached; grantedByItem for nodes an item allocates), "
-		.. "its ascendancy, and for attribute nodes the attributes it offers. Allocated nodes come first, then the nearest. Without a query it lists every node passing the "
+		.. "its ascendancy, for attribute nodes the attributes it offers, and for passives with choices the choices as the window's "
+		.. "dialog lists them and the one made. Quest rewards ('questReward'; 'quest' in 'types' filters them, their own type stays "
+		.. "as the tree's) stand on their own: 1 point away, as the window says; the counter leaves them out of the passives, but "
+		.. "one in a weapon set counts in that set's points. Passives a choice hides, as the Master at Arms' Warband passives, are left "
+		.. "out, as the window hides them. Allocated nodes come first, then the nearest. Without a query it lists every node passing the "
 		.. "filters. Pass the ids to tree_set.",
 	readOnly = true,
 	idempotent = true,
@@ -551,6 +603,12 @@ local function describeCandidate(node)
 	return s_format("%d (%s%s)", node.id, where, near and (", near " .. near) or "")
 end
 
+-- Whether a node is called name (lowercase): as the window shows it, or a passive with choices by its own name
+-- whatever was chosen.
+local function isCalled(spec, node, name)
+	return clean(node.dn):lower() == name or (node.isMultipleChoiceVariant and clean(spec.tree.nodes[node.id].dn):lower() == name)
+end
+
 -- The node a client names, by id or by its exact name (ignoring case); fails saying which to give.
 local function findNode(spec, ref, prefix)
 	if type(ref) == "number" then
@@ -563,7 +621,7 @@ local function findNode(spec, ref, prefix)
 	local wanted = clean(ref):lower()
 	local found = { }
 	for _, node in pairs(spec.nodes) do
-		if node.dn and node.type ~= "OnlyImage" and clean(node.dn):lower() == wanted then
+		if node.dn and node.type ~= "OnlyImage" and isCalled(spec, node, wanted) then
 			t_insert(found, node)
 		end
 	end
@@ -620,6 +678,17 @@ local function attributeIndex(spec, node, attribute, prefix)
 	T.Fail("%s%s offers %s; '%s' is not one of them.", prefix, clean(node.dn), t_concat(choices, ", "), attribute)
 end
 
+-- The option a passive with choices offers, by its label in the window's dialog, and the label; or fail listing them.
+local function variantOption(spec, node, choice, prefix)
+	local choices = variantChoices(node)
+	for index, label in ipairs(choices) do
+		if label:lower() == choice:lower() then
+			return node.options[index], label
+		end
+	end
+	T.Fail("%s%s offers %s; '%s' is not one of them.", prefix, clean(spec.tree.nodes[node.id].dn), t_concat(choices, ", "), choice)
+end
+
 -- Remove a node with every node that depends on it, as a click on an allocated node does. takenOff holds
 -- the nodes earlier removals of the call took off; naming one again changes nothing. Returns whether it changed.
 local function removeNode(spec, ref, prefix, takenOff)
@@ -644,9 +713,10 @@ local function removeNode(spec, ref, prefix, takenOff)
 	return true
 end
 
--- Allocate a node, or change an allocated attribute node's attribute, as the Tree tab does: the
--- weapon set chosen with Alt+scroll, then a click (or the attribute dialog's Allocate, or an
--- attribute hotkey on an allocated node). record notes what it did. Returns whether it changed.
+-- Allocate a node, or change an allocated attribute node's attribute or a passive's choice, as the Tree tab
+-- does: the weapon set chosen with Alt+scroll, then a click (or the attribute or choice dialog's Allocate, an
+-- attribute hotkey on an allocated node, or the choice dialog a right click on an allocated passive opens).
+-- record notes what it did. Returns whether it changed.
 local function allocateNode(spec, viewer, request, prefix, record)
 	local node = findNode(spec, request.node, prefix)
 	local name = clean(node.dn)
@@ -657,8 +727,26 @@ local function allocateNode(spec, viewer, request, prefix, record)
 		end
 		index, attribute = attributeIndex(spec, node, request.attribute, prefix)
 	end
+	local option, choice
+	if request.choice then
+		if not node.isMultipleChoiceVariant then
+			T.Fail("%s%s has no choices; give 'choice' only for passives that offer them (tree_search lists their choices).", prefix, name)
+		end
+		option, choice = variantOption(spec, node, request.choice, prefix)
+	end
 	if isStart(node) then
 		T.Fail("%s%s is where a class or ascendancy starts; change the class or ascendancy with build_edit.", prefix, name)
+	end
+	if option and node.alloc then
+		-- As the choice dialog a right click on an allocated passive opens, whatever weapon set it is in
+		local chosen = chosenVariant(spec, node)
+		if chosen == choice then
+			return false
+		end
+		spec:SwitchVariantNode(node.id, option.effectId)
+		spec:BuildAllDependsAndPaths()
+		t_insert(record.choicesChanged, { id = node.id, from = chosen, to = choice })
+		return true
 	end
 	local weaponSet = request.weaponSet or 0
 	-- Alt+scroll reaches Weapon Set 3 only when the build has it
@@ -713,6 +801,9 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if isAttributeNode(spec, node) and not index then
 		T.Fail("%s%s is an attribute node: give 'attribute' (%s), as the window's dialog asks.", prefix, name, t_concat(attributeChoices(spec, node), ", "))
 	end
+	if node.isMultipleChoiceVariant and not option then
+		T.Fail("%s%s offers choices: give 'choice' (%s), as the window's dialog asks.", prefix, name, t_concat(variantChoices(node), ", "))
+	end
 	local savedMode = spec.allocMode
 	spec.allocMode = weaponSet
 	local ok, err = pcall(function()
@@ -723,6 +814,9 @@ local function allocateNode(spec, viewer, request, prefix, record)
 			-- As the attribute dialog's Allocate
 			spec:SwitchAttributeNode(node.id, index)
 			spec.attributeIndex = index
+		elseif option then
+			-- As the choice dialog's Allocate
+			spec:SwitchVariantNode(node.id, option.effectId)
 		end
 		spec:AllocNode(node)
 	end)
@@ -757,7 +851,7 @@ end
 
 -- What planning on a copy records: nothing reaches the build or the window.
 local function planningRecord()
-	local record = { attributesChanged = { } }
+	local record = { attributesChanged = { }, choicesChanged = { } }
 	function record:Changed() end
 	function record:AscendancySwitched(_, ascendancy)
 		self.ascendancySwitched = ascendancy
@@ -767,7 +861,7 @@ end
 
 -- What the changes record on the build's tree: each one is a step to undo, as a click.
 local function buildRecord(build, ctx)
-	local record = { attributesChanged = { } }
+	local record = { attributesChanged = { }, choicesChanged = { } }
 	function record:Changed(spec)
 		spec:AddUndoState()
 		build.buildFlag = true
@@ -837,6 +931,7 @@ local function allocationChanges(spec, before, after)
 				name = now.name,
 				weaponSet = now.mode ~= 0 and now.mode or nil,
 				attribute = isAttributeNode(spec, spec.nodes[id]) and now.name or nil,
+				choice = spec.nodes[id].isMultipleChoiceVariant and chosenVariant(spec, spec.nodes[id]) or nil,
 			})
 		elseif was.mode ~= now.mode then
 			t_insert(moved, { id = id, name = now.name, from = was.mode, to = now.mode })
@@ -904,6 +999,7 @@ local function passiveChanges(build, spec, before, record)
 		removed = T.Array(removed),
 		moved = moved[1] and moved or nil,
 		attributesChanged = record.attributesChanged[1] and record.attributesChanged or nil,
+		choicesChanged = record.choicesChanged[1] and record.choicesChanged or nil,
 		ascendancySwitched = record.ascendancySwitched,
 		jewelsLeft = jewelsLeft(build, removed),
 	}
@@ -1090,12 +1186,13 @@ local ALLOCATE_INPUT = {
 		node = { type = { "integer", "string" }, description = "The passive, by id (tree_get, tree_search) or exact name." },
 		weaponSet = { type = "integer", minimum = 1, maximum = 3, description = "Allocate in Weapon Set 1, 2 or 3 (3 only with 'Gain an additional Weapon Set'), as Alt+scroll in the Tree tab chooses; without it, the main tree." },
 		attribute = { type = "string", maxLength = 50, description = "For an attribute node: the attribute it gives, one of the node's attributeChoices (Strength, Dexterity, Intelligence, and others a passive such as Traveller's Wisdom unlocks). Required to allocate one directly; on an allocated one, changes it." },
+		choice = { type = "string", maxLength = 300, description = "For a passive with choices (quest rewards such as Tattoo of Ngamahu, ascendancy passives such as Lessons in War): one of the node's choices as tree_search lists them, as the window's dialog offers them. Required to allocate one directly; on an allocated one, changes it, whatever weapon set it is in ('weaponSet' is then not used)." },
 	},
 	required = { "node" },
 	additionalProperties = false,
 }
 
-local ALLOCATE_LIST_INPUT = { type = "array", items = ALLOCATE_INPUT, maxItems = MAX_NODES, description = "Passives to allocate, in order: [{node, weaponSet, attribute}]." }
+local ALLOCATE_LIST_INPUT = { type = "array", items = ALLOCATE_INPUT, maxItems = MAX_NODES, description = "Passives to allocate, in order: [{node, weaponSet, attribute, choice}]." }
 
 -- Measured on real builds: 30 passives allocated in one call on a level 93 Blood Mage, 2.1 KB and 0.4 s; a level 94
 -- Acolyte of Chayula's tree converted from 0_1, 33 passives not kept, 2.4 KB and 0.2 s.
@@ -1106,14 +1203,19 @@ T.Tool {
 		.. "every passive that depends on them. 'allocate' takes passives with the shortest path to them, in the main tree or in "
 		.. "Weapon Set 1, 2 or 3 ('weaponSet', as Alt+scroll; 3 only with 'Gain an additional Weapon Set'); keystones and jewel sockets only in the main tree and not through "
 		.. "weapon set passives, and ascendancy passives in the main tree but for the Master at Arms ones that go only in a "
-		.. "weapon set (they need 'weaponSet'), as the window. An attribute node allocated "
+		.. "weapon set (they need 'weaponSet'; a second one linked to the same passive in the same weapon set takes the first off), as the "
+		.. "window. Quest rewards are allocated on their own, without a path; the counter leaves them out of "
+		.. "the passives, but one in a weapon set counts in that set's points. An attribute node allocated "
 		.. "directly needs 'attribute' (as the window's dialog); the attribute nodes on a path get the last attribute chosen, "
-		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive of another ascendancy "
+		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive with choices allocated "
+		.. "directly needs 'choice' (as the window's dialog; those on a path get their first choice); giving 'choice' for an "
+		.. "allocated one changes it, whatever weapon set it is in, as the dialog a right click opens. A passive of another ascendancy "
 		.. "of the class switches to it, as a click does; class and ascendancy otherwise change with build_edit. To move a "
 		.. "passive to another weapon set, remove it and allocate it again in one call. Removals run first, then allocations, "
 		.. "in order; every change is checked before any is made, and one that cannot be made refuses the whole call. Passives "
-		.. "by id or exact name (tree_get, tree_search). The result lists what was added (with weapon set and attribute), "
-		.. "removed and moved, the top bar's point counter and Path of Building's point warnings, and the side bar's changes. "
+		.. "by id or exact name (tree_get, tree_search; a passive with choices also by its own name). The result lists what was "
+		.. "added (with weapon set, attribute and choice), removed and moved, the attributes and choices changed, the top bar's "
+		.. "point counter and Path of Building's point warnings, and the side bar's changes. "
 		.. "Each change can be undone with Ctrl+Z in the Tree tab. 'tree' runs first and manages the tree list as the window "
 		.. "does: switch the active tree, create a new one or copy one (the active tree stays as it was, as in the window), "
 		.. "rename, delete (the window's confirmation is answered, so only when the user asked), or convert the active tree "

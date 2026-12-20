@@ -116,6 +116,7 @@ requests, so you can see what a client did.
 | `build_save` | Save, or save under a new name |
 | `build_export` | The build's share code, or its XML in pages |
 | `build_export_planner` | Write the build as a `.build` file for the in-game build planner (one tree, skill set and item set, or one file per loadout), as Import/Export's export does |
+| `build_import_planner` | List the `.build` files of the in-game build planner, and add one's passive tree or skills to the build as a new tree or skill set, as Import/Export's *Import Tree* and *Import Skills* do |
 | `builds_manage` | The build list's New Folder, Copy, Rename, Move and Delete; delete only when you agreed |
 | `build_upload` | Upload the build to pobb.in, Maxroll, poe.ninja or poe2db.tw as Import/Export's Share does, and return the link; only when you agreed |
 | `build_notes` | A build's notes: the open build, a saved build, a code or a link, without opening it |
@@ -133,9 +134,9 @@ requests, so you can see what a client did.
 | `items_set` | Add, equip, unequip, edit (runes, sockets, quality, variants, catalyst, or a whole new text) and delete items, turn flasks and charms on or off, choose the character's runes; switch, create, copy, rename and delete item sets; show Weapon Set I or II; every change is checked before any is made |
 | `items_db_search` | Path of Building's uniques or rare templates with the Items tab's list filters, sorted by name or by a stat as the list's Sort by works it out (spread over frames so the window keeps responding); one item's text or variant dropdowns |
 | `items_craft` | The Items tab's crafting, returning the item's text with nothing in the build changed: *Craft item...*'s base types and bases, a new item of a base; a crafted item's prefix and suffix dropdowns by tier and roll; *Add modifier...* (Prefix, Suffix, Essence, Desecrated, Rune-Influenced, Emotion, a custom line); *Anoint...*; from item text or a slot's item, each option list in pages and sorted by a stat as the dialogs' Sort by does (spread over frames so the window keeps responding) |
-| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, and 3 when the build has it, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, the passives in each weapon set, the attribute nodes by the attribute chosen, the allocated jewel sockets with their jewel, the passives items grant (anoints and other "Allocates" lines, with the item and slot), and the tree list; every allocated passive in pages on request |
-| `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
-| `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
+| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, and 3 when the build has it, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, quest rewards, the passives in each weapon set, the attribute nodes by the attribute chosen, the choice made on passives with choices, the allocated jewel sockets with their jewel, the passives items grant (anoints and other "Allocates" lines, with the item and slot), and the tree list; every allocated passive in pages on request |
+| `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers, the choices a passive with choices offers and the one made |
+| `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes and the choice of passives with choices; change an allocated attribute node's attribute or a passive's choice; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
 | `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
 | `compare_get` | The Compare tab: the builds compared with the open one, their sets and main skill, and the Summary's stats; on request the tree, items (one slot's mod lines marked as the expanded view marks them), skills, calcs and configuration as the tab compares them |
 | `compare_set` | Add a build to compare (a code, a link, a saved build or a copy of the open build), remove one, pick the one shown and its tree, item, skill and configuration sets and main skill |
@@ -150,8 +151,9 @@ requests, so you can see what a client did.
 | `trade_search` | Runs that search, a trade search link or a ready query on the trade site and measures every listing on the build as the Trader does: prices as listed and in exalted and divine orbs, when listed, the score per weighted stat, the seller's whisper or a link, and the item text to equip |
 | `trade_price` | Prices an item pasted from the game (Ctrl+Alt+C) for selling it, no build needed: comparable listings of the last 3 days, searched looser or tighter (at most 3 searches), summed up as quick sale, fair and ceiling prices with a confidence; bulk items (currency, runes, gems) from the Currency Exchange |
 
-The build file tools work through Path of Building's own paths: `build_export_planner` through the Import/Export tab's
-*Export Selected Sets* in its *In-game build planner* section (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
+The build file tools work through Path of Building's own paths: `build_export_planner` and `build_import_planner` through
+the Import/Export tab's *Export Selected Sets*, *Import Tree* and *Import Skills* (and the listing its *Refresh* uses) in its
+*In-game build planner* section (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
 (New Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V: the same file operations; folders through
 Path of Building's own CopyFolder and MoveFolder), and `build_upload` through the tab's *Share*.
 
@@ -166,10 +168,24 @@ Path of Building's own CopyFolder and MoveFolder), and `build_upload` through th
   loadouts that would write the same file are refused. When only some loadouts' files can be written, the result lists
   the loadouts and files written and, in `failed`, each file not written with why. The format holds the passives (with weapon sets and passive
   notes), the ascendancy, each skill group's chosen active skill and supports, and a note per item slot; it leaves out
-  the configuration, the level, the main skill, jewels, the attribute chosen on attribute passives, and gem levels and
+  the configuration, the level, the main skill, jewels, the choice made on passives with choices, the attribute chosen
+  on attribute passives (but as the note `Allocate Strength` on one without a note of its own), and gem levels and
   quality (only as note text); the result says so. Path of Building's export stops with an error on a gem it does not
   know (old builds keep gems since renamed), so such a skill set is refused, naming the gems. Measured: about 600 bytes,
   6.4 KB for a build with 50 loadouts.
+- `build_import_planner` lists the `.build` files the tab's list shows after *Refresh*: those in the folder of its save
+  location; the tab's own list is left as it is, as its Import buttons leave it. From one of them, `tree` adds its passive tree as a new tree titled with the file's build name and makes it
+  active, and `skills` adds its skills as a new skill set and makes it active, as the tab's buttons do; the file is read
+  first, so one Path of Building cannot read changes nothing. As in the window, the class comes from the file's
+  ascendancy, or is guessed from the passives (the active tree's class first); unknown passives and those that do not
+  connect to the class start are skipped; only what is still planned at the plan's highest level is taken; attribute
+  passives take the attribute their note recommends, or Strength; gems get the Skills tab's default level and quality,
+  and unknown gems are skipped. The file has no items, configuration or choices on passives with choices: quest rewards
+  with a choice come in without one (`tree_get` marks them `noChoice`; give it with `tree_set`). The result has Path of
+  Building's warnings about what it skipped. As in the window, the new skill set adds a step to the Skills tab's undo
+  (Ctrl+Z), and the new tree, as other tree list changes, has no undo. The files come 50 at a time (up to 100).
+  Measured: with names as long as a file name can be, 12.7 KB for 50 files and 25.3 KB for 100; a real build's tree and
+  skills, 1.1 KB.
 - `builds_manage` takes paths as `builds_list` returns them and keeps them inside the builds folder (no `..`, drive or
   wildcards); names lose the characters a file name cannot have, as the list's name boxes do. Nothing replaces an
   existing build or folder (where the list's paste would add "[2]" to the name, the tool refuses instead), and a folder
@@ -328,16 +344,18 @@ nothing in the build or the Items tab changes. Try the item with `simulate` and 
 - Corrupting is not offered: Path of Building's own *Corrupt...* is still PoE1's.
 
 The Tree tools work on the active passive tree, through the Tree tab's own paths (a click on a passive, the weapon set
-chosen with Alt+scroll, the attribute dialog and hotkeys, the tree selector and the Manage trees dialog, the convert
+chosen with Alt+scroll, the attribute and choice dialogs and the attribute hotkeys, the tree selector and the Manage trees dialog, the convert
 buttons), so every change shows in the window and marks the build unsaved. Passive changes can be undone with Ctrl+Z in the
 Tree tab, one at a time, as clicks; as in the window, tree list changes have no undo.
 
 - Passives are given by id (`tree_get` and `tree_search` list them) or exact name; a name several passives share (the
-  attribute nodes, many small passives) is refused with the ids of the candidates and the notable near each.
+  attribute nodes, many small passives) is refused with the ids of the candidates and the notable near each. A passive
+  with choices is also found by its own name, whatever was chosen.
 - Allocating takes the shortest path, as a click; another route is taken by allocating its passives in order. A passive
   goes in the main tree unless `weaponSet` is 1 or 2, or 3 when the build has "Gain an additional Weapon Set". As in the window, keystones and jewel sockets go only in the main
   tree and not through weapon set passives, and ascendancy passives go in the main tree, but for the Master at Arms ones
-  that go only in a weapon set, which need `weaponSet`. Removing a passive removes
+  that go only in a weapon set, which need `weaponSet`; allocating a second of those linked to the same passive in the same
+  weapon set takes the first off. Removing a passive removes
   the ones that depend on it, and the result lists them; to move a passive to the other weapon set, remove it and
   allocate it again in the same call.
 - An attribute node allocated directly needs its attribute, as the window's dialog asks; the attribute nodes on a path
@@ -345,6 +363,16 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   those the dialog lists: Strength, Dexterity and Intelligence, and others once a passive that unlocks them (such as
   Traveller's Wisdom) is allocated. Giving an attribute for an
   allocated attribute node changes it, as the hotkeys do.
+- Quest rewards (Uhtred's Boon, the tattoos, Karui Lesson...) stand on their own in the tree: they are allocated without
+  a path. The top bar's counter leaves them out of the passives, but one allocated in a weapon set counts in that set's
+  points, as Path of Building counts it. `tree_search` finds them with `quest` in `types`; each keeps its own `type`.
+- A passive with choices (the quest rewards that offer two or three, and ascendancy passives such as Lessons in War)
+  allocated directly needs its choice, as the window's dialog asks, one of the choices `tree_search` lists as the
+  dialog does; those on a path get their first choice, as a click gives them. Giving a choice for an allocated one
+  changes it, whatever weapon set it is in, as the dialog a right click opens. Passives a choice hides (each Warband's passives behind Lessons in War)
+  are left out of `tree_search`, as the window hides them. `tree_get` gives the choice made; `noChoice` marks one
+  allocated without a choice, as a build without it saved or a build planner file leaves it. Saved builds keep the
+  choices, and `import_character` brings the character's in, as the Import tab reads them.
 - A passive of another ascendancy of the class switches to that ascendancy, as a click does; another class's ascendancy
   is refused (change the class with `build_edit`).
 - The tree list action runs first, then the removals, then the allocations, on the tree it leaves active; all are checked
@@ -480,7 +508,7 @@ characters at a time, `config_get` lists every option 50 at a time (up to 200), 
 `items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100), `items_craft` its options and bases 25 at a time (up to 100; 875 anointable notables),
 `tree_get` the allocated passives 100 at a time (up to 200), `tree_search` and `tree_node_power` their passives 25 at a
 time (up to 100), `compare_get` the Calcs rows 50 at a time (up to 200) and the differing passives 100 at a time (up to
-200), `compare_power` its rows 25 at a time (up to 100), `import_character` the characters 50 at a time (up to 200), and
+200), `compare_power` its rows 25 at a time (up to 100), `import_character` the characters 50 at a time (up to 200), `build_import_planner` the .build files 50 at a time (up to 100), and
 `calcs_breakdown` the Calcs tab's cells 50 at a time (up to 200; real builds have 240 to 330), and `trade_search` its
 listings 20 at a time (up to 50).
 

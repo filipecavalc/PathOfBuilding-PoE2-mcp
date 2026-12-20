@@ -151,6 +151,33 @@ local function sorted(list)
 	return copy
 end
 
+-- The quest reward passive with the lowest id, with choices or without.
+local function questReward(withChoices)
+	local best
+	for _, node in pairs(build.spec.nodes) do
+		if node.isQuestReward and (node.isMultipleChoiceVariant or false) == withChoices and (not best or node.id < best.id) then
+			best = node
+		end
+	end
+	assert.is_truthy(best, "no such quest reward")
+	return best
+end
+
+-- The choices of a passive with choices, as the window's dialog lists them.
+local function dialogChoices(node)
+	build.treeTab:ModifyVariantPopup(node)
+	local list = copyTable(main.popups[1].controls.variantSelect.list)
+	main:ClosePopup()
+	return list
+end
+
+-- A Duelist with the Master at Arms ascendancy.
+local function masterAtArms()
+	build.spec:SelectClass(build.spec.tree.classNameMap.Duelist)
+	build.spec:SelectAscendClass(build.spec.tree.ascendNameMap["Master at Arms"].ascendClassId)
+	frame()
+end
+
 describe("MCP tree tools", function()
 	before_each(function()
 		if build then
@@ -360,6 +387,44 @@ describe("MCP tree tools", function()
 			assert.is_nil(byId[535].weaponSet)
 		end)
 
+		it("lists the quest rewards allocated, with the choice made, which the counter leaves out of the passives", function()
+			local plain, withChoices = questReward(false), questReward(true)
+			build.spec:AllocNode(plain)
+			-- As the window's dialog chooses
+			build.spec:SwitchVariantNode(withChoices.id, withChoices.options[2].effectId)
+			build.spec:AllocNode(withChoices)
+			frame()
+			local result = ok("tree_get")
+			local byId = { }
+			for _, entry in ipairs(result.questRewards) do
+				byId[entry.id] = entry
+			end
+			assert.are.equals(2, #result.questRewards)
+			assert.are.same({ id = plain.id, name = plain.dn }, byId[plain.id])
+			assert.are.same({ id = withChoices.id, name = withChoices.options[2].dn, choice = dialogChoices(withChoices)[2] }, byId[withChoices.id])
+			assert.are.same({ used = 0, max = 123 }, result.points.passives)
+			local nodes = ok("tree_get", { detail = "nodes" }).nodes
+			for _, node in ipairs(nodes) do
+				assert.is_true(node.questReward)
+			end
+			assert.are.equals(2, #nodes)
+		end)
+
+		it("reads the choice a saved build made, and says when a passive with choices has none", function()
+			local reward = questReward(true)
+			build.spec:SwitchVariantNode(reward.id, reward.options[2].effectId)
+			build.spec:AllocNode(reward)
+			local xml = build:SaveDB("code")
+			loadBuildFromXML(xml, "Saved")
+			assert.are.equals(dialogChoices(build.spec.nodes[reward.id])[2], ok("tree_get").questRewards[1].choice)
+			-- Saved without the choice, as a build planner file leaves it
+			loadBuildFromXML((xml:gsub("<VariantOverride[^>]*/>", "")), "Without")
+			local entry = ok("tree_get").questRewards[1]
+			assert.are.equals(reward.id, entry.id)
+			assert.is_nil(entry.choice)
+			assert.is_true(entry.noChoice)
+		end)
+
 		it("keeps the summary of a real build small", function()
 			loadGrimPillars()
 			local def = registry.tools.find("tree_get")
@@ -539,6 +604,85 @@ describe("MCP tree tools", function()
 			assert.is_false(found.allocated)
 			assert.is_nil(found.pointsNeeded)
 			assert.is_nil(found.reachable)
+		end)
+
+		it("finds the quest rewards with the 'quest' type: on their own, one point away as the window says", function()
+			local expected = 0
+			for _, node in pairs(build.spec.nodes) do
+				if node.isQuestReward then
+					expected = expected + 1
+				end
+			end
+			local nodes = search({ types = { "quest" } })
+			assert.are.equals(expected, #nodes)
+			for _, entry in ipairs(nodes) do
+				assert.is_true(entry.questReward)
+				assert.are.equals(1, entry.pointsNeeded)
+			end
+		end)
+
+		it("lists the choices of every passive with choices as the window's dialog does, and the one chosen", function()
+			local seen = 0
+			for _, entry in ipairs(search({ types = { "quest", "ascendancy" } })) do
+				local node = build.spec.nodes[entry.id]
+				if node.isMultipleChoiceVariant then
+					seen = seen + 1
+					assert.are.same(dialogChoices(node), entry.choices)
+					assert.is_nil(entry.choice)
+				else
+					assert.is_nil(entry.choices)
+				end
+			end
+			assert.is_true(seen > 7, seen)
+			local reward = questReward(true)
+			local choice = dialogChoices(reward)[2]
+			ok("tree_set", { allocate = { { node = reward.id, choice = choice } } })
+			local entry = byId(search({ types = { "quest" }, allocated = "allocated" }))[reward.id]
+			assert.are.equals(choice, entry.choice)
+			assert.are.same(dialogChoices(reward), entry.choices)
+		end)
+
+		it("leaves out the passives a choice hides, as the window does", function()
+			masterAtArms()
+			local spec = build.spec
+			local function hidden()
+				local list = { }
+				for _, node in pairs(spec.nodes) do
+					if node.variantRequirement and not spec:IsNodeVariantVisible(node) then
+						list[node.id] = true
+					end
+				end
+				return list
+			end
+			local function listed()
+				return byId(search({ types = { "ascendancy" } }))
+			end
+			local hiddenNow = hidden()
+			assert.is_truthy(next(hiddenNow))
+			for id in pairs(listed()) do
+				assert.is_nil(hiddenNow[id], spec.nodes[id].dn)
+			end
+			-- A passive one choice shows, and the choice that shows it
+			local shown
+			for _, node in pairs(spec.nodes) do
+				if node.variantRequirement and node.variantRequirement.effectId and (not shown or node.id < shown.id) then
+					shown = node
+				end
+			end
+			local parent = spec.nodes[shown.variantRequirement.nodeId]
+			local choice
+			for index, option in ipairs(parent.options) do
+				if option.effectId == shown.variantRequirement.effectId then
+					choice = dialogChoices(parent)[index]
+				end
+			end
+			assert.is_nil(listed()[shown.id])
+			ok("tree_set", { allocate = { { node = parent.id, choice = choice } } })
+			assert.is_truthy(listed()[shown.id])
+			hiddenNow = hidden()
+			for id in pairs(listed()) do
+				assert.is_nil(hiddenNow[id], spec.nodes[id].dn)
+			end
 		end)
 
 		it("lists every node passing the filters without a query, in pages", function()
@@ -802,6 +946,113 @@ describe("MCP tree tools", function()
 				end
 			end
 			error("no weapon-set-only passive in the tree")
+		end)
+
+		it("takes off the other Master at Arms weapon mastery of the same passive in that weapon set, as the window does", function()
+			masterAtArms()
+			-- Two weapon-set-only passives linked to the same passive
+			local first, second
+			for _, node in pairs(build.spec.nodes) do
+				for _, parent in ipairs(node.isOnlyWeaponSet and node.linked or { }) do
+					for _, other in ipairs(parent.isOnlyWeaponSet and { } or parent.linked) do
+						if other.isOnlyWeaponSet and other ~= node and (not first or node.id < first.id) then
+							first, second = node, other
+						end
+					end
+				end
+			end
+			ok("tree_set", { allocate = { { node = first.id, weaponSet = 1 } } })
+			local result = ok("tree_set", { allocate = { { node = second.id, weaponSet = 1 } } })
+			assert.is_truthy(entryWithId(result.removed, first.id))
+			assert.is_false(build.spec.nodes[first.id].alloc)
+			-- In the other weapon set it stays
+			ok("tree_set", { allocate = { { node = first.id, weaponSet = 2 } } })
+			assert.are.equals(1, build.spec.nodes[second.id].allocMode)
+			assert.are.equals(2, build.spec.nodes[first.id].allocMode)
+		end)
+
+		it("allocates a quest reward on its own, without a path or a passive point, and removes it", function()
+			local reward = questReward(false)
+			local result = ok("tree_set", { allocate = { { node = reward.id } } })
+			assert.are.same({ { id = reward.id, name = reward.dn } }, result.added)
+			assert.are.equals(0, result.points.passives.used)
+			result = ok("tree_set", { remove = { reward.id } })
+			assert.are.same({ reward.id }, ids(result.removed))
+			assert.is_false(build.spec.nodes[reward.id].alloc)
+		end)
+
+		it("allocates a quest reward in a weapon set as a click does, counted in that set's points", function()
+			local reward = questReward(false)
+			local result = ok("tree_set", { allocate = { { node = reward.id, weaponSet = 1 } } })
+			assert.are.equals(1, build.spec.nodes[reward.id].allocMode)
+			assert.are.equals(1, result.points.weaponSet1.used)
+			assert.are.equals(0, result.points.passives.used)
+		end)
+
+		it("asks for the choice of a passive with choices allocated directly, and makes it as the window's dialog does", function()
+			local reward = questReward(true)
+			local choices = dialogChoices(reward)
+			local message = fails("tree_set", { allocate = { { node = reward.id } } })
+			assert.is_truthy(message:find("'choice'", 1, true), message)
+			assert.is_truthy(message:find(choices[2], 1, true), message)
+			message = fails("tree_set", { allocate = { { node = reward.id, choice = "Nothing of the sort" } } })
+			assert.is_truthy(message:find("is not one of them", 1, true), message)
+			message = fails("tree_set", { allocate = { { node = questReward(false).id, choice = choices[1] } } })
+			assert.is_truthy(message:find("has no choices", 1, true), message)
+			build.spec:ResetUndo()
+			local result = ok("tree_set", { allocate = { { node = reward.id, choice = choices[2]:upper() } } })
+			assert.are.same({ { id = reward.id, name = reward.options[2].dn, choice = choices[2] } }, result.added)
+			assert.are.equals(reward.options[2].effectId, build.spec.hashOverrides[reward.id].variantEffectId)
+			-- The same as the dialog's Allocate
+			local byTool = allocated()
+			build.spec:Undo()
+			assert.is_false(build.spec.nodes[reward.id].alloc)
+			build.treeTab:ModifyVariantPopup(build.spec.nodes[reward.id])
+			main.popups[1].controls.variantSelect:SetSel(2)
+			main.popups[1].controls.save.onClick()
+			assert.are.equals(byTool, allocated())
+		end)
+
+		it("changes an allocated passive's choice as the dialog a right click opens does, one step to undo", function()
+			local reward = questReward(true)
+			local choices = dialogChoices(reward)
+			ok("tree_set", { allocate = { { node = reward.id, choice = choices[1] } } })
+			build.spec:ResetUndo()
+			markSaved()
+			local result = ok("tree_set", { allocate = { { node = reward.id, choice = choices[2] } } })
+			assert.are.same({ { id = reward.id, from = choices[1], to = choices[2] } }, result.choicesChanged)
+			assert.are.equals(0, #result.added)
+			assert.are.equals(reward.options[2].effectId, build.spec.hashOverrides[reward.id].variantEffectId)
+			assert.is_true(build.modFlag)
+			markSaved()
+			result = ok("tree_set", { allocate = { { node = reward.id, choice = choices[2] } } })
+			assert.is_nil(result.choicesChanged)
+			assert.is_false(build.modFlag)
+			build.spec:Undo()
+			assert.are.equals(reward.options[1].effectId, build.spec.hashOverrides[reward.id].variantEffectId)
+		end)
+
+		it("changes the choice of a passive in a weapon set whatever weapon set is given, as the right click's dialog does", function()
+			local reward = questReward(true)
+			local choices = dialogChoices(reward)
+			ok("tree_set", { allocate = { { node = reward.id, choice = choices[1], weaponSet = 1 } } })
+			local result = ok("tree_set", { allocate = { { node = reward.id, choice = choices[2] } } })
+			assert.are.same({ { id = reward.id, from = choices[1], to = choices[2] } }, result.choicesChanged)
+			assert.are.equals(1, build.spec.nodes[reward.id].allocMode)
+			result = ok("tree_set", { allocate = { { node = reward.id, choice = choices[1], weaponSet = 2 } } })
+			assert.are.same({ { id = reward.id, from = choices[2], to = choices[1] } }, result.choicesChanged)
+			assert.are.equals(1, build.spec.nodes[reward.id].allocMode)
+		end)
+
+		it("finds a passive with choices by its own name, whatever was chosen", function()
+			local reward = questReward(true)
+			local name = build.spec.tree.nodes[reward.id].dn
+			ok("tree_set", { allocate = { { node = name, choice = dialogChoices(reward)[2] } } })
+			assert.are_not.equal(name, build.spec.nodes[reward.id].dn)
+			local result = ok("tree_set", { remove = { name } })
+			assert.are.same({ reward.id }, ids(result.removed))
+			-- As a click takes it off, the choice goes with it
+			assert.is_nil(build.spec.hashOverrides[reward.id])
 		end)
 
 		it("plans with the jewel sockets an item allocates, and leaves them allocated", function()

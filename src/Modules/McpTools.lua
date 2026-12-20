@@ -78,7 +78,7 @@ local INSTRUCTIONS = t_concat({
 	"For the Configuration tab (enemy, buffs, conditions, configuration sets, custom modifiers), read it with config_get first and give config_set the var names it lists.",
 	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
 	"For items, item sets and weapon sets, read the Items tab with items_get first; items_db_search finds uniques and rare templates, and sorting it by a stat answers after a few seconds, while the window keeps working.",
-	"For the passive tree (weapon set passives, attribute nodes, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
+	"For the passive tree (weapon set passives, attribute nodes, quest rewards and other passives with choices, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
 	"To compare the open build with another (a guide, a saved build, a copy of itself), add it with compare_set and read the differences with compare_get.",
 	"import_character imports the user's own characters once they signed in on the Import/Export tab; only the user can sign in.",
 	"To see what an item, a rune, flasks or charms, passives or Configuration options would change before changing anything, use simulate; to see how a number is made, read the Calcs tab with calcs_breakdown and break a cell down with its 'stat'.",
@@ -87,7 +87,7 @@ local INSTRUCTIONS = t_concat({
 	"For the spectre and beast libraries (the monsters Spectre and Companion skills choose from), use skills_minions; then pick the main skill's minion with skills_set.",
 	"items_craft crafts items (bases, prefixes and suffixes, Add modifier sources, anoints) and only returns their text; try one with simulate and equip it with items_set.",
 	"For the Party tab (other party members' auras, curses and the rest, from builds exported with Export Support), read it with party_get and change it with party_set; party_set also turns the open build's own Export Support on or off.",
-	"builds_manage copies, renames, moves and deletes saved builds and folders, build_export_planner writes .build files for the in-game build planner, and build_upload publishes the build and returns its link; deleting and uploading need the user's agreement (user_agreed).",
+	"builds_manage copies, renames, moves and deletes saved builds and folders, build_export_planner writes .build files for the in-game build planner and build_import_planner adds a tree or skills from one, and build_upload publishes the build and returns its link; deleting and uploading need the user's agreement (user_agreed).",
 	"The prompts price_check, analyze_build, best_upgrade and party_setup walk through common jobs with these tools.",
 	"Tools that change the build or use one of Path of Building's dialogs refuse while the user has a dialog open.",
 }, " ")

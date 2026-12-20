@@ -814,6 +814,32 @@ T.Tool {
 	end,
 }
 
+-- The first entries of a list, and how many more there are.
+local function listed(entries, most)
+	local shown = { }
+	for i = 1, math.min(#entries, most) do
+		t_insert(shown, entries[i])
+	end
+	return t_concat(shown, ", ") .. (#entries > most and s_format(" and %d more", #entries - most) or "")
+end
+
+-- Run fn(...), a Path of Building function that reports in a message dialog (main:CopyFolder and main:MoveFolder a
+-- failure, the Import/Export tab's planner imports what they skipped); returns the dialog's lines, if it opened one.
+local function dialogLines(fn, ...)
+	local top = main.popups[1]
+	fn(...)
+	local popup = main.popups[1]
+	if popup and popup ~= top then
+		local lines = { }
+		for _, control in ipairs(popup.controls) do
+			if type(control.label) == "string" then
+				t_insert(lines, clean(control.label))
+			end
+		end
+		return lines
+	end
+end
+
 ------------------------------------------------------------------------------
 -- The Import/Export tab's export to the in-game build planner (Modules/BuildExportPoE2).
 
@@ -825,7 +851,8 @@ local PLANNER_LEFT_OUT = {
 	"the items themselves: each slot gets only a note (its own note, or the item's name and mods as text with generated_item_text); jewels are left out",
 	"gem levels and quality, except as a gem's note text ('Level 20, 20% Quality')",
 	"disabled skill groups and gems, and every active skill of a group but the one chosen",
-	"the attribute chosen on attribute passives",
+	"the attribute chosen on attribute passives, but as the note of one without a note of its own ('Allocate Strength'), which build_import_planner reads back",
+	"the choice made on passives with choices (quest rewards, ascendancy passives such as Lessons in War)",
 }
 
 -- Text for the planner file as the tab's boxes take it: one line, or lines for the description.
@@ -1008,6 +1035,112 @@ T.Tool {
 	end,
 }
 
+-- The .build files the tab's list shows come in pages of this many (at most PLANNER_FILES_MAX).
+local PLANNER_FILES_PAGE = 50
+local PLANNER_FILES_MAX = 100
+
+-- The folder of the tab's save location, whose .build files its Refresh lists (ImportTab:RefreshBuildPlannerFiles).
+local function plannerFolder(importTab)
+	return importTab.controls.poe2ExportPath.buf:match("^(.*[/\\])") or BuildExportPoE2.DefaultDir()
+end
+
+-- The entry of the .build files a client names: by its name as the tab's list shows it, with or without ".build".
+local function findPlannerFile(files, ref)
+	local wanted = ref:lower():gsub("%.build$", "")
+	local names = { }
+	for _, entry in ipairs(files) do
+		if entry.label:lower() == wanted then
+			return entry
+		end
+		t_insert(names, entry.label)
+	end
+	T.Fail("The build planner folder has no file '%s'. Its .build files: %s.", ref, names[1] and listed(names, 20) or "none")
+end
+
+-- Measured: with names as long as a file name can be (249 characters and ".build"), a page of 50 files 12.7 KB and of
+-- 100 files 25.3 KB (200 files of 45 characters were 10.1 KB); a real build's tree and skills (a level 93 Blood Mage's,
+-- written by build_export_planner), 1.1 KB.
+T.Tool {
+	name = "build_import_planner",
+	title = "Import from the in-game build planner",
+	description = "Adds a passive tree or skills from a .build file of the in-game build planner to the open build, as Import/Export's "
+		.. "'Import Tree' and 'Import Skills' in the 'In-game build planner' section do. Without 'file' it lists the .build files in the "
+		.. "folder of the tab's save location (by default the game's Documents/My Games/Path of Exile 2/BuildPlanner), as the tab's "
+		.. "list does after Refresh, leaving that list as it is. With 'file', one of them: 'tree' adds the file's passive tree as a new tree, titled with the file's "
+		.. "name for the build, and makes it active; 'skills' adds its skills as a new skill set and makes it active; give one or both. "
+		.. "As the window does: the class comes from the file's ascendancy, or is guessed from the passives (the active tree's class "
+		.. "first); passives Path of Building does not know, or that do not connect to the class start, are skipped; only the "
+		.. "passives and skills still planned at the plan's highest level are taken; attribute passives take the attribute their "
+		.. "note recommends, or Strength; gems get the Skills tab's default level and quality, and unknown gems are "
+		.. "skipped. The file holds no items, configuration or choices on passives with choices (quest rewards with a choice come "
+		.. "in without one; tree_set gives it). The result lists the new tree and skill set and Path of Building's warnings about "
+		.. "what it skipped. The build's other trees and skill sets are left as they are. As in the window, the new skill set adds a "
+		.. "step to the Skills tab's undo (Ctrl+Z); the new tree, as other tree list changes, has no undo.",
+	modifies = true,
+	usesDialog = true,
+	maxBytes = 32 * 1024,
+	input = {
+		file = { type = "string", maxLength = 300, description = "A .build file in the build planner folder, by its name as the list shows it (with or without .build)." },
+		tree = { type = "boolean", description = "Add the file's passive tree as a new tree, as 'Import Tree'." },
+		skills = { type = "boolean", description = "Add the file's skills as a new skill set, as 'Import Skills'." },
+		limit = T.PageArgs(PLANNER_FILES_PAGE, PLANNER_FILES_MAX).limit,
+		offset = T.PageArgs(PLANNER_FILES_PAGE, PLANNER_FILES_MAX).offset,
+	},
+	run = function(args, ctx)
+		local build = T.Build()
+		local importTab = build.importTab
+		if not args.file then
+			if args.tree or args.skills then
+				T.Fail("Give the .build file to import from ('file'); without it the files are listed.")
+			end
+			-- As the tab's Refresh lists them, leaving its list as it is
+			local dir = plannerFolder(importTab)
+			local names = { }
+			for _, entry in ipairs(BuildExportPoE2.ListBuildFiles(dir)) do
+				t_insert(names, entry.label)
+			end
+			local files, page = T.Page(names, args, PLANNER_FILES_PAGE, PLANNER_FILES_MAX)
+			return { folder = dir, files = files, page = page }
+		end
+		if not (args.tree or args.skills) then
+			T.Fail("Say what to import from '%s': 'tree', 'skills' or both.", args.file)
+		end
+		local entry = findPlannerFile(BuildExportPoE2.ListBuildFiles(plannerFolder(importTab)), args.file)
+		-- The file read as the tab's imports read it, so that one it cannot read changes nothing
+		local _, err = BuildExportPoE2.ReadFile(entry.path)
+		if err then
+			T.Fail("Path of Building could not read '%s': %s", entry.label, err)
+		end
+		local result = { file = entry.label, warnings = { } }
+		local function addWarnings(lines)
+			for _, line in ipairs(lines or { }) do
+				t_insert(result.warnings, line)
+			end
+		end
+		if args.tree then
+			addWarnings(dialogLines(importTab.ImportBuildPlannerTree, importTab, entry.path))
+			ctx:Changed()
+			local spec = build.spec
+			result.tree = {
+				index = build.treeTab.activeSpec,
+				title = T.Title(spec),
+				class = spec.curClassName,
+				ascendancy = spec.curAscendClassId ~= 0 and spec.curAscendClassName or nil,
+				points = (spec:CountAllocNodes()),
+			}
+		end
+		if args.skills then
+			addWarnings(dialogLines(importTab.ImportBuildPlannerSkills, importTab, entry.path))
+			ctx:Changed()
+			local skillsTab = build.skillsTab
+			local skillSet = skillsTab.skillSets[skillsTab.activeSkillSetId]
+			result.skillSet = { id = skillsTab.activeSkillSetId, title = T.Title(skillSet), skillGroups = #skillSet.socketGroupList }
+		end
+		result.warnings = T.Array(result.warnings)
+		return result
+	end,
+}
+
 ------------------------------------------------------------------------------
 -- The build list's New Folder, Copy, Rename, Move and Delete (Modules/BuildList, Classes/BuildListControl).
 
@@ -1128,30 +1261,6 @@ local function folderContents(relative, list)
 	return list
 end
 
-local function listed(entries, most)
-	local shown = { }
-	for i = 1, math.min(#entries, most) do
-		t_insert(shown, entries[i])
-	end
-	return t_concat(shown, ", ") .. (#entries > most and s_format(" and %d more", #entries - most) or "")
-end
-
--- Run main:MoveFolder or main:CopyFolder, which report a failure in a message dialog; returns its text, if any.
-local function dialogMessage(fn, ...)
-	local top = main.popups[1]
-	fn(main, ...)
-	local popup = main.popups[1]
-	if popup and popup ~= top then
-		local lines = { }
-		for _, control in ipairs(popup.controls) do
-			if type(control.label) == "string" then
-				t_insert(lines, clean(control.label))
-			end
-		end
-		return t_concat(lines, " ")
-	end
-end
-
 -- Fail unless nothing has this path yet.
 local function checkFree(relative)
 	if fileExists(relative) or folderExists(relative) then
@@ -1246,9 +1355,9 @@ T.Tool {
 			local target = main.buildPath .. relative
 			if action == "copy" then
 				if entry.isFolder then
-					local failure = dialogMessage(main.CopyFolder, source, target)
+					local failure = dialogLines(main.CopyFolder, main, source, target)
 					if failure then
-						fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", failure, relative)
+						fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", t_concat(failure, " "), relative)
 					end
 				else
 					local done, msg = copyFile(source, target)
@@ -1261,9 +1370,9 @@ T.Tool {
 					end
 				end
 			elseif action == "move" and entry.isFolder then
-				local failure = dialogMessage(main.MoveFolder, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
+				local failure = dialogLines(main.MoveFolder, main, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
 				if failure then
-					fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", failure, relative)
+					fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", t_concat(failure, " "), relative)
 				end
 			else
 				local done, msg = os.rename(source, target)
