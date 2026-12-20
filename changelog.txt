@@ -1,3 +1,14 @@
+VERSION[0.27.0-mcp.2][2026/12/20]
+
+--- MCP server ---
+* Quest rewards and passives with choices in the tree tools, and build_import_planner
+
+VERSION[0.27.0-mcp.1][2026/12/20]
+
+--- MCP server ---
+* Add a glossary and working rules for the fork
+* Merge official release v0.27.0
+
 VERSION[0.27.0][2026/12/20]
 
 --- New to Path of Building ---
@@ -72,6 +83,12 @@ VERSION[0.27.0][2026/12/20]
 * Fix nil in Calcs load and Party import error messages (filipecavalc)
 * Fix incorrect number of augment sockets in certain cases (JoeMarsh)
 
+VERSION[0.26.0-mcp.1][2026/12/14]
+
+--- MCP server ---
+* Merge official release v0.26.0
+* Release: block only on spec failures the official release does not have
+
 VERSION[0.26.0][2026/12/14]
 
 --- New to Path of Building ---
@@ -129,6 +146,17 @@ VERSION[0.26.0][2026/12/14]
 * Fix hyphenated gem names being dropped when pasting (YayFeminism)
 * Keep mod rolls on items with runes when loading a build (Jetttyy777)
 * Fix equipment and character import issues following the 1.0 data export (AdamZ-8113)
+
+VERSION[0.25.0-mcp.2][2026/12/11]
+
+--- MCP server ---
+* Claude desktop app extension (.mcpb) for the MCP server
+
+VERSION[0.25.0-mcp.1][2026/12/11]
+
+--- MCP server ---
+* Merge official release v0.25.0
+* Keep tree_node_power and the MCP specs working with the 1.0 passive tree
 
 VERSION[0.25.0][2026/12/11]
 
@@ -198,6 +226,19 @@ VERSION[0.25.0][2026/12/11]
 --- Other changes ---
 * Improve speed of Node Power calculation (AdamZ-8113)
 * Improve tree report performance (vaisest)
+
+VERSION[0.24.0-mcp.2][2026/12/08]
+
+--- MCP server ---
+* Add an installer that sits next to the official Path of Building
+
+VERSION[0.24.0-mcp.1][2026/12/08]
+
+--- MCP server ---
+* ADR 0002: the PoE1 fork is now filipecavalc/PathOfBuilding-mcp
+* MCP server: name the main skill's own companion or spectre
+* MCP server: fail a trade search whose listings PoB cannot read
+* Merge official release v0.24.0
 
 VERSION[0.24.0][2026/12/08]
 
@@ -285,6 +326,21 @@ VERSION[0.24.0][2026/12/08]
 
 --- Fixed Bugs ---
 * Fix crash and stuck rate limit when the PoE login can't be refreshed (zediir)
+
+VERSION[0.23.1-mcp.3][2026/12/01]
+
+--- MCP server ---
+* MCP release: publish to master and beta, the branches installs use
+
+VERSION[0.23.1-mcp.2][2026/12/01]
+
+--- MCP server ---
+* MCP release: list this fork's releases in the update popup
+
+VERSION[0.23.1-mcp.1][2026/12/01]
+
+--- MCP server ---
+* Path of Building (PoE2) with the local MCP server.
 
 VERSION[0.23.1][2026/07/28]
 
