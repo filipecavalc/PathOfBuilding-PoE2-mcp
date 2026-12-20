@@ -1199,7 +1199,7 @@ T.Tool {
 		.. "every passive that depends on them. 'allocate' takes passives with the shortest path to them, in the main tree or in "
 		.. "Weapon Set 1, 2 or 3 ('weaponSet', as Alt+scroll; 3 only with 'Gain an additional Weapon Set'); keystones and jewel sockets only in the main tree and not through "
 		.. "weapon set passives, and ascendancy passives in the main tree but for the Master at Arms ones that go only in a "
-		.. "weapon set (they need 'weaponSet'), as the "
+		.. "weapon set (they need 'weaponSet'; a second one linked to the same passive in the same weapon set takes the first off), as the "
 		.. "window. Quest rewards are allocated on their own, without a path or a passive point. An attribute node allocated "
 		.. "directly needs 'attribute' (as the window's dialog); the attribute nodes on a path get the last attribute chosen, "
 		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive with choices allocated "

@@ -948,6 +948,29 @@ describe("MCP tree tools", function()
 			error("no weapon-set-only passive in the tree")
 		end)
 
+		it("takes off the other Master at Arms weapon mastery of the same passive in that weapon set, as the window does", function()
+			masterAtArms()
+			-- Two weapon-set-only passives linked to the same passive
+			local first, second
+			for _, node in pairs(build.spec.nodes) do
+				for _, parent in ipairs(node.isOnlyWeaponSet and node.linked or { }) do
+					for _, other in ipairs(parent.isOnlyWeaponSet and { } or parent.linked) do
+						if other.isOnlyWeaponSet and other ~= node and (not first or node.id < first.id) then
+							first, second = node, other
+						end
+					end
+				end
+			end
+			ok("tree_set", { allocate = { { node = first.id, weaponSet = 1 } } })
+			local result = ok("tree_set", { allocate = { { node = second.id, weaponSet = 1 } } })
+			assert.is_truthy(entryWithId(result.removed, first.id))
+			assert.is_false(build.spec.nodes[first.id].alloc)
+			-- In the other weapon set it stays
+			ok("tree_set", { allocate = { { node = first.id, weaponSet = 2 } } })
+			assert.are.equals(1, build.spec.nodes[second.id].allocMode)
+			assert.are.equals(2, build.spec.nodes[first.id].allocMode)
+		end)
+
 		it("allocates a quest reward on its own, without a path or a passive point, and removes it", function()
 			local reward = questReward(false)
 			local result = ok("tree_set", { allocate = { { node = reward.id } } })

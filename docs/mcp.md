@@ -338,7 +338,8 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
 - Allocating takes the shortest path, as a click; another route is taken by allocating its passives in order. A passive
   goes in the main tree unless `weaponSet` is 1 or 2, or 3 when the build has "Gain an additional Weapon Set". As in the window, keystones and jewel sockets go only in the main
   tree and not through weapon set passives, and ascendancy passives go in the main tree, but for the Master at Arms ones
-  that go only in a weapon set, which need `weaponSet`. Removing a passive removes
+  that go only in a weapon set, which need `weaponSet`; allocating a second of those linked to the same passive in the same
+  weapon set takes the first off. Removing a passive removes
   the ones that depend on it, and the result lists them; to move a passive to the other weapon set, remove it and
   allocate it again in the same call.
 - An attribute node allocated directly needs its attribute, as the window's dialog asks; the attribute nodes on a path
