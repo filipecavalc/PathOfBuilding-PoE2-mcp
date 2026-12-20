@@ -1032,6 +1032,18 @@ describe("MCP tree tools", function()
 			assert.are.equals(reward.options[1].effectId, build.spec.hashOverrides[reward.id].variantEffectId)
 		end)
 
+		it("changes the choice of a passive in a weapon set whatever weapon set is given, as the right click's dialog does", function()
+			local reward = questReward(true)
+			local choices = dialogChoices(reward)
+			ok("tree_set", { allocate = { { node = reward.id, choice = choices[1], weaponSet = 1 } } })
+			local result = ok("tree_set", { allocate = { { node = reward.id, choice = choices[2] } } })
+			assert.are.same({ { id = reward.id, from = choices[1], to = choices[2] } }, result.choicesChanged)
+			assert.are.equals(1, build.spec.nodes[reward.id].allocMode)
+			result = ok("tree_set", { allocate = { { node = reward.id, choice = choices[1], weaponSet = 2 } } })
+			assert.are.same({ { id = reward.id, from = choices[2], to = choices[1] } }, result.choicesChanged)
+			assert.are.equals(1, build.spec.nodes[reward.id].allocMode)
+		end)
+
 		it("finds a passive with choices by its own name, whatever was chosen", function()
 			local reward = questReward(true)
 			local name = build.spec.tree.nodes[reward.id].dn

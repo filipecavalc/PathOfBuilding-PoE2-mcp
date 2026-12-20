@@ -368,7 +368,7 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
 - A passive with choices (the quest rewards that offer two or three, and ascendancy passives such as Lessons in War)
   allocated directly needs its choice, as the window's dialog asks, one of the choices `tree_search` lists as the
   dialog does; those on a path get their first choice, as a click gives them. Giving a choice for an allocated one
-  changes it, as the dialog a right click opens. Passives a choice hides (each Warband's passives behind Lessons in War)
+  changes it, whatever weapon set it is in, as the dialog a right click opens. Passives a choice hides (each Warband's passives behind Lessons in War)
   are left out of `tree_search`, as the window hides them. `tree_get` gives the choice made; `noChoice` marks one
   allocated without a choice, as a build without it saved or a build planner file leaves it. Saved builds keep the
   choices, and `import_character` brings the character's in, as the Import tab reads them.

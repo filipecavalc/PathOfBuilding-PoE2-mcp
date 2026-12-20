@@ -736,6 +736,17 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if isStart(node) then
 		T.Fail("%s%s is where a class or ascendancy starts; change the class or ascendancy with build_edit.", prefix, name)
 	end
+	if option and node.alloc then
+		-- As the choice dialog a right click on an allocated passive opens, whatever weapon set it is in
+		local chosen = chosenVariant(spec, node)
+		if chosen == choice then
+			return false
+		end
+		spec:SwitchVariantNode(node.id, option.effectId)
+		spec:BuildAllDependsAndPaths()
+		t_insert(record.choicesChanged, { id = node.id, from = chosen, to = choice })
+		return true
+	end
 	local weaponSet = request.weaponSet or 0
 	-- Alt+scroll reaches Weapon Set 3 only when the build has it
 	if weaponSet == 3 and spec.build.itemsTab:GetWeaponSetCount() < 3 then
@@ -762,14 +773,6 @@ local function allocateNode(spec, viewer, request, prefix, record)
 			spec.attributeIndex = index
 			spec:BuildAllDependsAndPaths()
 			t_insert(record.attributesChanged, { id = node.id, from = name, to = attribute })
-			return true
-		end
-		local chosen = option and chosenVariant(spec, node)
-		if option and chosen ~= choice then
-			-- As the choice dialog's Allocate on an allocated passive
-			spec:SwitchVariantNode(node.id, option.effectId)
-			spec:BuildAllDependsAndPaths()
-			t_insert(record.choicesChanged, { id = node.id, from = chosen, to = choice })
 			return true
 		end
 		return false
@@ -1182,7 +1185,7 @@ local ALLOCATE_INPUT = {
 		node = { type = { "integer", "string" }, description = "The passive, by id (tree_get, tree_search) or exact name." },
 		weaponSet = { type = "integer", minimum = 1, maximum = 3, description = "Allocate in Weapon Set 1, 2 or 3 (3 only with 'Gain an additional Weapon Set'), as Alt+scroll in the Tree tab chooses; without it, the main tree." },
 		attribute = { type = "string", maxLength = 50, description = "For an attribute node: the attribute it gives, one of the node's attributeChoices (Strength, Dexterity, Intelligence, and others a passive such as Traveller's Wisdom unlocks). Required to allocate one directly; on an allocated one, changes it." },
-		choice = { type = "string", maxLength = 300, description = "For a passive with choices (quest rewards such as Tattoo of Ngamahu, ascendancy passives such as Lessons in War): one of the node's choices as tree_search lists them, as the window's dialog offers them. Required to allocate one directly; on an allocated one, changes it." },
+		choice = { type = "string", maxLength = 300, description = "For a passive with choices (quest rewards such as Tattoo of Ngamahu, ascendancy passives such as Lessons in War): one of the node's choices as tree_search lists them, as the window's dialog offers them. Required to allocate one directly; on an allocated one, changes it, whatever weapon set it is in ('weaponSet' is then not used)." },
 	},
 	required = { "node" },
 	additionalProperties = false,
@@ -1204,7 +1207,7 @@ T.Tool {
 		.. "directly needs 'attribute' (as the window's dialog); the attribute nodes on a path get the last attribute chosen, "
 		.. "Strength before any; giving 'attribute' for an allocated attribute node changes it. A passive with choices allocated "
 		.. "directly needs 'choice' (as the window's dialog; those on a path get their first choice); giving 'choice' for an "
-		.. "allocated one changes it, as the dialog a right click opens. A passive of another ascendancy "
+		.. "allocated one changes it, whatever weapon set it is in, as the dialog a right click opens. A passive of another ascendancy "
 		.. "of the class switches to it, as a click does; class and ascendancy otherwise change with build_edit. To move a "
 		.. "passive to another weapon set, remove it and allocate it again in one call. Removals run first, then allocations, "
 		.. "in order; every change is checked before any is made, and one that cannot be made refuses the whole call. Passives "
