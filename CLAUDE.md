@@ -1,6 +1,6 @@
 # Path of Building PoE2 (MCP)
 
-This fork is upstream Path of Building PoE2 plus a local MCP server. Use the terms in `GLOSSARY.md` when you name things in code, tests, issues and pull requests.
+This fork is upstream Path of Building PoE2 plus a local MCP server. Use the terms in `GLOSSARY-MAP.md`'s two glossaries when you name things in code, tests, issues and pull requests.
 
 ## Evidence
 
@@ -11,6 +11,7 @@ This fork is upstream Path of Building PoE2 plus a local MCP server. Use the ter
 
 - MCP code lives in its own files: `src/Modules/Mcp*.lua`, `src/Modules/McpTools/`, `mcpb/` and `spec/System/TestMcp*`. Changes to upstream files stay small hooks, so upstream merges stay easy (ADR-0001).
 - Adding or changing a tool: follow `docs/mcp.md`, "For developers" (the tool framework, the hooks into upstream files, tests, releasing).
+- Changing Path of Building's own code: follow upstream's `AGENTS.md`. Its pull request section is about upstream PRs; this fork's PRs follow Publishing below.
 
 ## Specs
 
@@ -41,6 +42,6 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Multi-context: `GLOSSARY-MAP.md` points at Path of Building's `GLOSSARY.md` (upstream's) and the fork's `docs/agents/GLOSSARY.md`; ADRs are in `docs/adr/`. See `docs/agents/domain.md`.
 
-The code is the source of truth. If `GLOSSARY.md`, an ADR or these docs disagree with the code, follow the code and point out the conflict instead of acting on the stale text.
+The code is the source of truth. If a glossary, an ADR or these docs disagree with the code, follow the code and point out the conflict instead of acting on the stale text.

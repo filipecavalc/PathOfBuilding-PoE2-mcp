@@ -843,6 +843,8 @@ describe("MCP calcs tools", function()
 		end
 
 		it("breaks a cell down as hovering it does: the lines, and the modifiers with their source", function()
+			-- Increased Life, so the Life total has a formula to show
+			ok("config_set", { modifiers = { { action = "add", text = "10% increased maximum Life" } } })
 			local tab = build.calcsTab
 			local before = calcsSnapshot()
 			local pinned = #(tab.controls.breakdown.sectionList or { })

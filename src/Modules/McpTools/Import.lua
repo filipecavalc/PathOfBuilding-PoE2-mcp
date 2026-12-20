@@ -10,7 +10,6 @@ local t_insert = table.insert
 local t_concat = table.concat
 local s_format = string.format
 
-local configOptions = LoadModule("Modules/ConfigOptions")
 
 local function clean(text)
 	return text and (StripEscapes(tostring(text)):gsub("^%s+", ""):gsub("%s+$", ""))
@@ -140,36 +139,6 @@ local function setCheckBoxes(importTab, args, withTree, withItems)
 	return states
 end
 
--- The quest options as the Configuration tab's controls show them, to tell which an import set.
-local QUEST_OPTIONS = { }
-for _, varData in ipairs(configOptions) do
-	if varData.var and varData.var:match("^quest") then
-		t_insert(QUEST_OPTIONS, varData)
-	end
-end
-
-local function questValues(configTab)
-	local values = { }
-	for _, varData in ipairs(QUEST_OPTIONS) do
-		local value = configTab.input[varData.var]
-		if varData.type == "check" then
-			if value == nil then
-				value = varData.defaultState
-			end
-			values[varData.var] = value and "Yes" or "No"
-		else
-			value = value == nil and varData.list[1].val or value
-			for _, entry in ipairs(varData.list) do
-				if entry.val == value then
-					value = clean(entry.label)
-				end
-			end
-			values[varData.var] = tostring(value)
-		end
-	end
-	return values
-end
-
 -- The inventories ImportTab:ImportItem puts into a slot.
 local IMPORTED_INVENTORIES = { Weapon = true, Offhand = true, Weapon2 = true, Offhand2 = true, Helm = true, BodyArmour = true,
 	Gloves = true, Boots = true, Amulet = true, Ring = true, Ring2 = true, Ring3 = true, Belt = true, Flask = true, PassiveJewels = true,
@@ -220,7 +189,6 @@ end
 local function importInto(build, importTab, char, args, withTree, withItems)
 	-- The boxes are read while importing, so they are ticked as asked just before
 	local boxes = setCheckBoxes(importTab, args, withTree, withItems)
-	local questsBefore = questValues(build.configTab)
 	local configTab = build.configTab
 	local otherBefore = { configTab.input.resistancePenalty, configTab.placeholder.configBossFaceBroken }
 	if withTree then
@@ -232,20 +200,14 @@ local function importInto(build, importTab, char, args, withTree, withItems)
 	if withItems then
 		importTab:ImportItemsAndSkills(char)
 	end
-	local questOptions = { }
+	local configChanges = { }
 	if withTree then
-		local after = questValues(build.configTab)
-		for _, varData in ipairs(QUEST_OPTIONS) do
-			if questsBefore[varData.var] ~= after[varData.var] then
-				t_insert(questOptions, { var = varData.var, label = clean(varData.label), before = questsBefore[varData.var], after = after[varData.var] })
-			end
-		end
-		-- The tree import also sets the resistance penalty from the acts the level reaches, and the broken boss faces
+		-- The tree import sets the resistance penalty from the acts the level reaches, and the broken boss faces
 		if otherBefore[1] ~= configTab.input.resistancePenalty then
-			t_insert(questOptions, { var = "resistancePenalty", label = "Elemental Resistance penalty", before = otherBefore[1], after = configTab.input.resistancePenalty })
+			t_insert(configChanges, { var = "resistancePenalty", label = "Elemental Resistance penalty", before = otherBefore[1], after = configTab.input.resistancePenalty })
 		end
 		if otherBefore[2] ~= configTab.placeholder.configBossFaceBroken then
-			t_insert(questOptions, { var = "configBossFaceBroken", label = "Broken boss faces", before = otherBefore[2], after = configTab.placeholder.configBossFaceBroken })
+			t_insert(configChanges, { var = "configBossFaceBroken", label = "Broken boss faces", before = otherBefore[2], after = configTab.placeholder.configBossFaceBroken })
 		end
 	end
 	local missing, unsupported = audit(build, char, withTree, withItems, args.ignoreWeaponSwap == true)
@@ -261,7 +223,7 @@ local function importInto(build, importTab, char, args, withTree, withItems)
 		checkBoxes = boxes,
 		equippedItems = equipped,
 		skillGroups = #build.skillsTab.socketGroupList,
-		questOptions = T.Array(questOptions),
+		configChanges = T.Array(configChanges),
 		itemsNotImported = missing,
 		unsupportedModLines = unsupported,
 	}
@@ -278,8 +240,8 @@ T.Tool {
 		.. "Skills\") or 'both' (default, one download). The tab's check boxes apply, ticked as given or left as the user "
 		.. "left them (ticked by default): deleteJewels, deleteSkills and deleteEquipment delete the open build's jewels, "
 		.. "skills and equipment first, ignoreWeaponSwap skips the weapon swap's items and skills; the result says how they "
-		.. "were. As in the window, importing the tree also sets the level, the resistance penalty and the Configuration's "
-		.. "quest rewards from the character; the result lists those that changed, the items Path of Building could not "
+		.. "were. As in the window, importing the tree also sets the level, the resistance penalty and the broken boss "
+		.. "faces from the character (quest rewards are passives on the tree); the result lists the Configuration changes, the items Path of Building could not "
 		.. "import, the mod lines of the imported items it does not understand, and the side bar's changes. The tree, items "
 		.. "and skills can be undone with Ctrl+Z in their tabs; the level and the Configuration changes cannot. To import into "
 		.. "a new build, open one with build_open first. One import runs at a time. Path of Building must be signed in: only "

@@ -151,7 +151,7 @@ requests, so you can see what a client did.
 | `trade_price` | Prices an item pasted from the game (Ctrl+Alt+C) for selling it, no build needed: comparable listings of the last 3 days, searched looser or tighter (at most 3 searches), summed up as quick sale, fair and ceiling prices with a confidence; bulk items (currency, runes, gems) from the Currency Exchange |
 
 The build file tools work through Path of Building's own paths: `build_export_planner` through the Import/Export tab's
-*Export to in-game build planner* (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
+*Export Selected Sets* in its *In-game build planner* section (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
 (New Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V: the same file operations; folders through
 Path of Building's own CopyFolder and MoveFolder), and `build_upload` through the tab's *Share*.
 
@@ -336,7 +336,8 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   attribute nodes, many small passives) is refused with the ids of the candidates and the notable near each.
 - Allocating takes the shortest path, as a click; another route is taken by allocating its passives in order. A passive
   goes in the main tree unless `weaponSet` is 1 or 2, or 3 when the build has "Gain an additional Weapon Set". As in the window, keystones and jewel sockets go only in the main
-  tree and not through weapon set passives, and ascendancy passives always go in the main tree. Removing a passive removes
+  tree and not through weapon set passives, and ascendancy passives go in the main tree, but for the Master at Arms ones
+  that go only in a weapon set, which need `weaponSet`. Removing a passive removes
   the ones that depend on it, and the result lists them; to move a passive to the other weapon set, remove it and
   allocate it again in the same call.
 - An attribute node allocated directly needs its attribute, as the window's dialog asks; the attribute nodes on a path
@@ -388,7 +389,7 @@ them does not mark the build unsaved, so `compare_set` works with a dialog open.
 character lists, the tab's check boxes apply, and the tree, items and skills are imported as its buttons do (both from
 one download). Only the user can sign in, with **Authorize with Path of Exile** on that tab; the tool never shows the
 login and refuses when Path of Building is not signed in. As in the window, importing the tree also sets the level, the
-resistance penalty and the quest rewards in the Configuration; the result lists them, with the items Path of Building
+resistance penalty and the broken boss faces in the Configuration (quest rewards are passives on the tree); the result lists them, with the items Path of Building
 could not import and the mod lines it does not understand. Characters of other accounts are imported as build links.
 
 The Party tools work through the Party tab's own controls (the Import button with the destination list and Append box,

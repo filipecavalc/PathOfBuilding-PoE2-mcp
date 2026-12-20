@@ -7,6 +7,7 @@ local T = ...
 
 local t_insert = table.insert
 local s_format = string.format
+local m_max = math.max
 
 local tradeHelpers = LoadModule("Classes/TradeHelpers")
 local calcsHelpers = LoadModule("Classes/CompareCalcsHelpers")
@@ -562,8 +563,20 @@ local function itemSlots(build, entry)
 	local ct = build.compareTab
 	local slots = { }
 	local names = copyTable(BASE_SLOTS)
+	-- Charm 4 and up to the larger charm limit of the two builds
+	local primaryLimit = build.calcsTab.mainOutput.CharmLimit or 0
+	local compareLimit = entry.calcsTab and entry.calcsTab.mainOutput and entry.calcsTab.mainOutput.CharmLimit or 0
+	for index = 4, m_max(primaryLimit, compareLimit) do
+		t_insert(names, "Charm " .. index)
+	end
+	local itemIdx = 12
 	if ct:ShouldShowRing3(entry) then
-		t_insert(names, 12, "Ring 3")
+		t_insert(names, itemIdx, "Ring 3")
+		itemIdx = itemIdx + 1
+	end
+	if ct:ShouldShowProsperosCoins(entry) then
+		t_insert(names, itemIdx, "Prospero's Coin 1")
+		t_insert(names, itemIdx + 1, "Prospero's Coin 2")
 	end
 	-- Weapon Set 3's slots when either build has it
 	for _, side in ipairs({ build, entry }) do
@@ -584,8 +597,11 @@ local function itemSlots(build, entry)
 			slot = name,
 			pItem = itemIn(build.itemsTab, name),
 			cItem = itemIn(entry.itemsTab, name),
-			-- The tab shows "Missing slot" for Ring 3 when the open build has no third ring slot.
-			notes = name == "Ring 3" and not primaryHasRing3 and { "The open build has no Ring 3 slot." } or nil,
+			-- The tab shows "Missing slot" for Ring 3 when the open build has no third ring slot, and for a charm slot
+			-- the open build does not show.
+			notes = name == "Ring 3" and not primaryHasRing3 and { "The open build has no Ring 3 slot." }
+				or name:match("^Charm") and not (build.itemsTab.slots[name] and build.itemsTab.slots[name]:IsShown()) and { "The open build has no " .. name .. " slot." }
+				or nil,
 		})
 	end
 	for _, jewel in ipairs(ct:GetJewelComparisonSlots(entry)) do

@@ -29,11 +29,12 @@ end
 local CURRENCIES = { "exalted_equivalent", "exalted", "chaos", "divine", "aug", "transmute", "regal", "vaal", "annul", "alch", "mirror" }
 
 -- The Trader's slot rows (TradeQuery's baseSlots), then its "Other trades" rows.
-local BASE_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Ring 3", "Belt", "Charm 1", "Charm 2", "Charm 3", "Flask 1", "Flask 2" }
+local BASE_SLOTS = { "Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap", "Weapon 1 Set 3", "Weapon 2 Set 3", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Ring 3", "Belt", "Charm 1", "Charm 2", "Charm 3", "Charm 4", "Charm 5", "Charm 6", "Flask 1", "Flask 2" }
 local UNIQUE_ROWS = {
 	{ name = "Megalomaniac", alreadyCorrupted = true },
 	{ name = "Heart of the Well" },
 	{ name = "Against the Darkness" },
+	{ name = "Pale Sovereign's Demand", alreadyCorrupted = true },
 }
 
 -- The Trader's default stat weights (TradeQuery's initStatSortSelectionList).
@@ -328,7 +329,7 @@ local function queryOptions(build, row, slot, args, weights, gen)
 		refuse("jewelType", "for jewel sockets")
 	end
 	if args.jewelSocket and not row.unique then
-		refuse("jewelSocket", "for Megalomaniac, Heart of the Well and Against the Darkness")
+		refuse("jewelSocket", "for Megalomaniac, Heart of the Well, Against the Darkness and Pale Sovereign's Demand")
 	end
 	if (args.required or args.blocked) and row.unique then
 		refuse("required and blocked", "for slots, not for the unique rows")
@@ -383,7 +384,7 @@ local function queryOptions(build, row, slot, args, weights, gen)
 end
 
 local queryInput = {
-	slot = { type = "string", maxLength = 100, description = "The Trader's row: a slot ('Helmet', 'Ring 1', 'Weapon 1 Swap', 'Flask 1'), the jewel socket of an item by its full name ('Ring 1 Jewel Socket 1', which the Trader labels 'Jewel #1'), a passive tree jewel socket by the Items tab's label ('Socket #1'), or one of its unique rows: 'Megalomaniac', 'Heart of the Well', 'Against the Darkness'." },
+	slot = { type = "string", maxLength = 100, description = "The Trader's row: a slot ('Helmet', 'Ring 1', 'Weapon 1 Swap', 'Flask 1'), the jewel socket of an item by its full name ('Ring 1 Jewel Socket 1', which the Trader labels 'Jewel #1'), a passive tree jewel socket by the Items tab's label ('Socket #1'), or one of its unique rows: 'Megalomaniac', 'Heart of the Well', 'Against the Darkness', 'Pale Sovereign\'s Demand'." },
 	league = { type = "string", maxLength = 100, description = "Trade league (default: the league chosen in the Trader, else the first seasonal league on the trade site)." },
 	listingType = { type = "string", enum = LISTING_TYPES, description = "Listings to search, as the Trader's dropdown (default: its choice, else instant_buyout)." },
 	weights = {
@@ -393,7 +394,7 @@ local queryInput = {
 			weight = { type = "number", minimum = 0.01, maximum = 1, description = "Its weight, 0.01 to 1 (the dialog's slider)." },
 		} },
 	},
-	includeCorrupted = { type = "boolean", description = "Weight corruption mods (default: the Trader's last choice, else true; never for Megalomaniac, which is already corrupted)." },
+	includeCorrupted = { type = "boolean", description = "Weight corruption mods (default: the Trader's last choice, else true; never for Megalomaniac and Pale Sovereign's Demand, which are already corrupted)." },
 	includeMirrored = { type = "boolean", description = "Allow mirrored items (default: the Trader's last choice, else true)." },
 	runeBehaviour = { type = "string", enum = AUGMENT_BEHAVIOURS, description = "Weapons, helmet, body armour, gloves, boots: the dialog's Rune Behaviour; Keep also weights runes (default: the Trader's last choice, else Copy Current)." },
 	jewelType = { type = "string", enum = JEWEL_TYPES, description = "Jewel sockets: which jewels to search (default: the Trader's last choice, else Base)." },
@@ -785,9 +786,17 @@ local function traderStandIn(tradeQuery, itemsTab, search, gen)
 	}, { __index = tradeQuery })
 end
 
--- The Trader's handling of a generated search's listings (TradeQuery's Find best callback): their runes and anoint, as
--- the Query Options chose. It sits inside a callback there, so it is followed here.
+-- The Trader's handling of a generated search's listings (TradeQuery's Find best callback): their quality, as if the
+-- buyer adds it, then their runes and anoint, as the Query Options chose. It sits inside a callback there, so it is
+-- followed here.
 local function applyAugmentBehaviour(itemsTab, slotName, listings, runeBehaviour, anointBehaviour)
+	for _, listing in ipairs(listings) do
+		local item = new("Item"):Item(listing.item_string)
+		if item.base then
+			item:NormaliseQuality()
+			listing.item_string = item:BuildRaw()
+		end
+	end
 	if runeBehaviour == "Copy Current" or anointBehaviour == "Copy Current" then
 		for _, listing in ipairs(listings) do
 			local item = new("Item"):Item(listing.item_string)
