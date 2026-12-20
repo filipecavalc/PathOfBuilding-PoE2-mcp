@@ -183,8 +183,9 @@ Path of Building's own CopyFolder and MoveFolder), and `build_upload` through th
   and unknown gems are skipped. The file has no items, configuration or choices on passives with choices: quest rewards
   with a choice come in without one (`tree_get` marks them `noChoice`; give it with `tree_set`). The result has Path of
   Building's warnings about what it skipped. As in the window, the new skill set adds a step to the Skills tab's undo
-  (Ctrl+Z), and the new tree, as other tree list changes, has no undo. Measured: 200 files listed, 10.1 KB; a real
-  build's tree and skills, 1.1 KB.
+  (Ctrl+Z), and the new tree, as other tree list changes, has no undo. The files come 50 at a time (up to 100).
+  Measured: with names as long as a file name can be, 12.7 KB for 50 files and 25.3 KB for 100; a real build's tree and
+  skills, 1.1 KB.
 - `builds_manage` takes paths as `builds_list` returns them and keeps them inside the builds folder (no `..`, drive or
   wildcards); names lose the characters a file name cannot have, as the list's name boxes do. Nothing replaces an
   existing build or folder (where the list's paste would add "[2]" to the name, the tool refuses instead), and a folder
@@ -507,7 +508,7 @@ characters at a time, `config_get` lists every option 50 at a time (up to 200), 
 `items_get` the build's items not equipped 10 at a time (up to 25), `items_db_search` its results 25 at a time (up to 100), `items_craft` its options and bases 25 at a time (up to 100; 875 anointable notables),
 `tree_get` the allocated passives 100 at a time (up to 200), `tree_search` and `tree_node_power` their passives 25 at a
 time (up to 100), `compare_get` the Calcs rows 50 at a time (up to 200) and the differing passives 100 at a time (up to
-200), `compare_power` its rows 25 at a time (up to 100), `import_character` the characters 50 at a time (up to 200), and
+200), `compare_power` its rows 25 at a time (up to 100), `import_character` the characters 50 at a time (up to 200), `build_import_planner` the .build files 50 at a time (up to 100), and
 `calcs_breakdown` the Calcs tab's cells 50 at a time (up to 200; real builds have 240 to 330), and `trade_search` its
 listings 20 at a time (up to 50).
 

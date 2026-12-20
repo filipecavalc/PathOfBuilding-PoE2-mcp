@@ -1036,8 +1036,8 @@ T.Tool {
 }
 
 -- The .build files the tab's list shows come in pages of this many (at most PLANNER_FILES_MAX).
-local PLANNER_FILES_PAGE = 100
-local PLANNER_FILES_MAX = 200
+local PLANNER_FILES_PAGE = 50
+local PLANNER_FILES_MAX = 100
 
 -- The folder of the tab's save location, whose .build files its Refresh lists (ImportTab:RefreshBuildPlannerFiles).
 local function plannerFolder(importTab)
@@ -1057,8 +1057,9 @@ local function findPlannerFile(files, ref)
 	T.Fail("The build planner folder has no file '%s'. Its .build files: %s.", ref, names[1] and listed(names, 20) or "none")
 end
 
--- Measured: 200 files listed, 10.1 KB; a real build's tree and skills (a level 93 Blood Mage's, written by
--- build_export_planner), 1.1 KB.
+-- Measured: with names as long as a file name can be (249 characters and ".build"), a page of 50 files 12.7 KB and of
+-- 100 files 25.3 KB (200 files of 45 characters were 10.1 KB); a real build's tree and skills (a level 93 Blood Mage's,
+-- written by build_export_planner), 1.1 KB.
 T.Tool {
 	name = "build_import_planner",
 	title = "Import from the in-game build planner",
@@ -1077,7 +1078,7 @@ T.Tool {
 		.. "step to the Skills tab's undo (Ctrl+Z); the new tree, as other tree list changes, has no undo.",
 	modifies = true,
 	usesDialog = true,
-	maxBytes = 16 * 1024,
+	maxBytes = 32 * 1024,
 	input = {
 		file = { type = "string", maxLength = 300, description = "A .build file in the build planner folder, by its name as the list shows it (with or without .build)." },
 		tree = { type = "boolean", description = "Add the file's passive tree as a new tree, as 'Import Tree'." },

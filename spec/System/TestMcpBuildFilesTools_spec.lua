@@ -465,19 +465,22 @@ describe("MCP build file tools", function()
 			assert.is_nil(main.popups[1])
 		end)
 
-		it("stays within its limit: 200 files listed, and a real build's tree and skills imported", function()
+		it("stays within its limit: files with the longest names listed, and a real build's tree and skills imported", function()
 			local def = registry.tools.find("build_import_planner")
+			-- Names as long as a file name can be (255 bytes, ".build" included)
 			for i = 1, 200 do
-				plannerFile(string.format("A planned build of some length number %03d [1.0]", i), { })
+				plannerFile(string.format("%03d", i) .. string.rep("x", 246), { })
 			end
-			local list = ok("build_import_planner", { limit = 200 })
-			assert.are.equals(200, #list.files)
+			local first = ok("build_import_planner")
+			local list = ok("build_import_planner", { limit = 100 })
+			assert.are.equals(249, #list.files[1])
 			loadBuildFromXML(loadFixture("McpTrade - Grim Pillars.xml"), "Grim Pillars")
 			build.importTab.controls.poe2ExportPath:SetText(dir .. "Unnamed Build.build")
 			ok("build_export_planner", { name = "Grim Pillars" })
 			local imported = ok("build_import_planner", { file = "Grim Pillars [" .. build.spec.treeVersion:gsub("_", ".") .. "]", tree = true, skills = true })
-			print(string.format("build_import_planner sizes: 200 files %d bytes, a real build's tree and skills %d bytes",
-				#McpProtocol.Encode(list), #McpProtocol.Encode(imported)))
+			print(string.format("build_import_planner sizes: a default page (%d files) %d bytes, the largest page (%d files) %d bytes, a real build's tree and skills %d bytes",
+				#first.files, #McpProtocol.Encode(first), #list.files, #McpProtocol.Encode(list), #McpProtocol.Encode(imported)))
+			assert.is_true(#McpProtocol.Encode(first) < def.maxBytes)
 			assert.is_true(#McpProtocol.Encode(list) < def.maxBytes)
 			assert.is_true(#McpProtocol.Encode(imported) < def.maxBytes)
 		end)
