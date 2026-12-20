@@ -259,12 +259,12 @@ end
 -- largest item and its text, it is 17.8 to 31.9 KB. A page of 50 such items went past the default
 -- size limit (53 KB), hence the page of 25. A build whose every slot held an item that large would
 -- come near the limit; the client then pages with a smaller limit. An item's text can be much longer
--- than the rest: Path of Building writes every variant of a unique, 62.5 KB for Megalomaniac, the
+-- than the rest: Path of Building writes every variant of a unique, 68.4 KB for Megalomaniac (0.27.0), the
 -- longest in its database; the limit leaves room for that text with the rest. Its variant dropdowns,
 -- with every choice, are the largest too: 45.3 KB (then Grip of Kulemak, 15.6 KB). Asking for both at
 -- once for that item goes past the limit, and the client asks for them one at a time. items_set takes item
 -- texts up to this long; an advanced copy of a unique from the game (Ctrl+Alt+C) measured 663 bytes.
-local ITEM_TEXT_LONGEST = 64 * 1024
+local ITEM_TEXT_LONGEST = 80 * 1024
 
 -- An item's variant dropdowns as the editor shows them; set below, with the editor's helpers.
 local describeVariants
@@ -1488,7 +1488,7 @@ T.Tool {
 -- items_db_search: the Items tab's unique and rare template lists.
 
 -- The results come in pages of this many (at most DB_PAGE_MAX). Measured: a page of 100 uniques is
--- about 12 KB; with Megalomaniac's text 76 KB, with its variant dropdowns 49 KB (a page of 25), so the
+-- about 12 KB; with Megalomaniac's text 76 KB (0.26.0, when its text was 62.5 KB), with its variant dropdowns 49 KB (a page of 25), so the
 -- size limit items_get has holds here too.
 local DB_PAGE = 25
 local DB_PAGE_MAX = 100
