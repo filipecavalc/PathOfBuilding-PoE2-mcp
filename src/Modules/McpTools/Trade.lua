@@ -1109,8 +1109,10 @@ T.Tool {
 		.. "(waiting up to 2 minutes when the site asks to), and it only reads listings: nothing is bought or sent to sellers. "
 		.. "Returns the listings sorted as the Trader's 'Sort By' (default: highest stat value), 20 at a time, each with its price "
 		.. "as listed and in divine and exalted orbs (Currency Exchange rates), when it was listed, the score per weighted stat as "
-		.. "the Trader's tooltip shows it, the seller with the whisper or a link to the seller's listings, and the item text (with "
-		.. "the build's runes and anoint copied in as the Trader does) to equip with items_set. A search takes some seconds; the "
+		.. "the Trader's tooltip shows it, the seller with the whisper or a link to the seller's listings, and the item text to equip with items_set (for a "
+		.. "weighted search, as the Trader leaves it: the quality raised to the default as if the buyer adds it, but on uniques, "
+		.. "corrupted or mirrored items and charms, then the build's runes and anoint copied in or removed as the Query Options "
+		.. "chose). A search takes some seconds; the "
 		.. "window keeps responding. The Trader's own choices and results are left as they are.",
 	readOnly = true,
 	openWorld = true,
