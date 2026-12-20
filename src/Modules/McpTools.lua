@@ -78,7 +78,7 @@ local INSTRUCTIONS = t_concat({
 	"For the Configuration tab (enemy, buffs, conditions, configuration sets, custom modifiers), read it with config_get first and give config_set the var names it lists.",
 	"For skills and gems, read the Skills tab with skills_get first; skills_rank_supports answers after a few seconds, while the window keeps working.",
 	"For items, item sets and weapon sets, read the Items tab with items_get first; items_db_search finds uniques and rare templates, and sorting it by a stat answers after a few seconds, while the window keeps working.",
-	"For the passive tree (weapon set passives, attribute nodes, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
+	"For the passive tree (weapon set passives, attribute nodes, quest rewards and other passives with choices, the tree list), read it with tree_get first and find passives with tree_search; tree_node_power answers after some seconds, while the window keeps working.",
 	"To compare the open build with another (a guide, a saved build, a copy of itself), add it with compare_set and read the differences with compare_get.",
 	"import_character imports the user's own characters once they signed in on the Import/Export tab; only the user can sign in.",
 	"To see what an item, a rune, flasks or charms, passives or Configuration options would change before changing anything, use simulate; to see how a number is made, read the Calcs tab with calcs_breakdown and break a cell down with its 'stat'.",

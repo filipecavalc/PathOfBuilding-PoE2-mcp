@@ -473,6 +473,31 @@ describe("MCP calcs tools", function()
 			sameAsTreeSet(result, ok("tree_set", { allocate = request }))
 		end)
 
+		it("works out a quest reward with its choice, and a choice changed, as tree_set would make them", function()
+			local reward
+			for _, node in pairs(build.spec.nodes) do
+				if node.isQuestReward and node.isMultipleChoiceVariant and (not reward or node.id < reward.id) then
+					reward = node
+				end
+			end
+			build.treeTab:ModifyVariantPopup(reward)
+			local choices = copyTable(main.popups[1].controls.variantSelect.list)
+			main:ClosePopup()
+			local request = { { node = reward.id, choice = choices[2] } }
+			local before = treeSnapshot()
+			local result = ok("simulate", { allocate = request, fields = TREE_FIELDS })
+			assert.are.same(before, treeSnapshot())
+			assert.are.equals(choices[2], result.simulated.passives.added[1].choice)
+			sameAsTreeSet(result, ok("tree_set", { allocate = request }))
+			frame()
+			request = { { node = reward.id, choice = choices[1] } }
+			result = ok("simulate", { allocate = request, fields = TREE_FIELDS })
+			local done = ok("tree_set", { allocate = request })
+			assert.are.same({ { id = reward.id, from = choices[2], to = choices[1] } }, result.simulated.passives.choicesChanged)
+			assert.are.same(done.choicesChanged, result.simulated.passives.choicesChanged)
+			sameAsTreeSet(result, done)
+		end)
+
 		it("works out a removal with the passives that depend on it", function()
 			local notable = nearest(ofType("Notable"), 3)
 			ok("tree_set", { allocate = { { node = notable.id } } })

@@ -133,9 +133,9 @@ requests, so you can see what a client did.
 | `items_set` | Add, equip, unequip, edit (runes, sockets, quality, variants, catalyst, or a whole new text) and delete items, turn flasks and charms on or off, choose the character's runes; switch, create, copy, rename and delete item sets; show Weapon Set I or II; every change is checked before any is made |
 | `items_db_search` | Path of Building's uniques or rare templates with the Items tab's list filters, sorted by name or by a stat as the list's Sort by works it out (spread over frames so the window keeps responding); one item's text or variant dropdowns |
 | `items_craft` | The Items tab's crafting, returning the item's text with nothing in the build changed: *Craft item...*'s base types and bases, a new item of a base; a crafted item's prefix and suffix dropdowns by tier and roll; *Add modifier...* (Prefix, Suffix, Essence, Desecrated, Rune-Influenced, Emotion, a custom line); *Anoint...*; from item text or a slot's item, each option list in pages and sorted by a stat as the dialogs' Sort by does (spread over frames so the window keeps responding) |
-| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, and 3 when the build has it, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, the passives in each weapon set, the attribute nodes by the attribute chosen, the allocated jewel sockets with their jewel, the passives items grant (anoints and other "Allocates" lines, with the item and slot), and the tree list; every allocated passive in pages on request |
-| `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers |
-| `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes; change an allocated attribute node's attribute; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
+| `tree_get` | The active passive tree as the Tree tab shows it: class, ascendancy and version, the top bar's point counter (passives, Weapon Set 1 and 2, and 3 when the build has it, ascendancy) with Path of Building's point warnings, keystones, notables, ascendancy passives, quest rewards, the passives in each weapon set, the attribute nodes by the attribute chosen, the choice made on passives with choices, the allocated jewel sockets with their jewel, the passives items grant (anoints and other "Allocates" lines, with the item and slot), and the tree list; every allocated passive in pages on request |
+| `tree_search` | The Tree tab's search, without touching its search box: each passive's stats, whether it is allocated and in which weapon set, the points needed to reach it, the attributes an attribute node offers, the choices a passive with choices offers and the one made |
+| `tree_set` | Allocate and remove passives as clicks do, in the main tree or a weapon set, with the attribute of attribute nodes and the choice of passives with choices; change an allocated attribute node's attribute or a passive's choice; switch, create, copy, rename, delete and convert trees; every change is checked before any is made |
 | `tree_node_power` | The Tree tab's Power Report for a stat: what each passive would give, or what removing it would cost, per point and with the points needed (spread over frames so the window keeps responding) |
 | `compare_get` | The Compare tab: the builds compared with the open one, their sets and main skill, and the Summary's stats; on request the tree, items (one slot's mod lines marked as the expanded view marks them), skills, calcs and configuration as the tab compares them |
 | `compare_set` | Add a build to compare (a code, a link, a saved build or a copy of the open build), remove one, pick the one shown and its tree, item, skill and configuration sets and main skill |
@@ -328,12 +328,13 @@ nothing in the build or the Items tab changes. Try the item with `simulate` and 
 - Corrupting is not offered: Path of Building's own *Corrupt...* is still PoE1's.
 
 The Tree tools work on the active passive tree, through the Tree tab's own paths (a click on a passive, the weapon set
-chosen with Alt+scroll, the attribute dialog and hotkeys, the tree selector and the Manage trees dialog, the convert
+chosen with Alt+scroll, the attribute and choice dialogs and the attribute hotkeys, the tree selector and the Manage trees dialog, the convert
 buttons), so every change shows in the window and marks the build unsaved. Passive changes can be undone with Ctrl+Z in the
 Tree tab, one at a time, as clicks; as in the window, tree list changes have no undo.
 
 - Passives are given by id (`tree_get` and `tree_search` list them) or exact name; a name several passives share (the
-  attribute nodes, many small passives) is refused with the ids of the candidates and the notable near each.
+  attribute nodes, many small passives) is refused with the ids of the candidates and the notable near each. A passive
+  with choices is also found by its own name, whatever was chosen.
 - Allocating takes the shortest path, as a click; another route is taken by allocating its passives in order. A passive
   goes in the main tree unless `weaponSet` is 1 or 2, or 3 when the build has "Gain an additional Weapon Set". As in the window, keystones and jewel sockets go only in the main
   tree and not through weapon set passives, and ascendancy passives go in the main tree, but for the Master at Arms ones
@@ -345,6 +346,16 @@ Tree tab, one at a time, as clicks; as in the window, tree list changes have no 
   those the dialog lists: Strength, Dexterity and Intelligence, and others once a passive that unlocks them (such as
   Traveller's Wisdom) is allocated. Giving an attribute for an
   allocated attribute node changes it, as the hotkeys do.
+- Quest rewards (Uhtred's Boon, the tattoos, Karui Lesson...) stand on their own in the tree: they are allocated without
+  a path and take no passive point. The top bar's counter leaves them out of the passives, but one allocated in a weapon
+  set counts in that set's points, as Path of Building counts it. `tree_search` finds them with the type `quest`.
+- A passive with choices (the quest rewards that offer two or three, and ascendancy passives such as Lessons in War)
+  allocated directly needs its choice, as the window's dialog asks, one of the choices `tree_search` lists as the
+  dialog does; those on a path get their first choice, as a click gives them. Giving a choice for an allocated one
+  changes it, as the dialog a right click opens. Passives a choice hides (each Warband's passives behind Lessons in War)
+  are left out of `tree_search`, as the window hides them. `tree_get` gives the choice made; `noChoice` marks one
+  allocated without a choice, as a build without it saved or a build planner file leaves it. Saved builds keep the
+  choices, and `import_character` brings the character's in, as the Import tab reads them.
 - A passive of another ascendancy of the class switches to that ascendancy, as a click does; another class's ascendancy
   is refused (change the class with `build_edit`).
 - The tree list action runs first, then the removals, then the allocations, on the tree it leaves active; all are checked
