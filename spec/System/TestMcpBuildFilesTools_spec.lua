@@ -357,11 +357,30 @@ describe("MCP build file tools", function()
 			local result = ok("build_import_planner")
 			assert.are.equals(dir, result.folder)
 			assert.are.same({ "A First", "b Second" }, result.files)
+			-- What the tab's Refresh lists
+			local importTab = build.importTab
+			importTab:RefreshBuildPlannerFiles()
 			local labels = { }
-			for _, entry in ipairs(build.importTab.controls.poe2ImportFile.list) do
+			for _, entry in ipairs(importTab.controls.poe2ImportFile.list) do
 				table.insert(labels, entry.label)
 			end
 			assert.are.same(labels, result.files)
+		end)
+
+		it("leaves the tab's file list as it is, as its Import buttons do", function()
+			plannerFile("A First", { name = "First", passives = { } })
+			local importTab = build.importTab
+			importTab:RefreshBuildPlannerFiles()
+			-- Files added since the user's last Refresh, and the user's choice in the list
+			plannerFile("B Second", { name = "Second", passives = { } })
+			local dropdown = importTab.controls.poe2ImportFile
+			local list, selIndex = dropdown.list, dropdown.selIndex
+			ok("build_import_planner")
+			ok("build_import_planner", { file = "B Second", tree = true })
+			assert.are.equals(list, dropdown.list)
+			assert.are.equals(1, #dropdown.list)
+			assert.are.equals(selIndex, dropdown.selIndex)
+			assert.are.equals("Second", build.spec.title)
 		end)
 
 		it("adds the file's passive tree as a new active tree, as Import Tree does, with Path of Building's warnings", function()
@@ -410,6 +429,23 @@ describe("MCP build file tools", function()
 			assert.are.equals(2, result.tree.index)
 			assert.are.equals("Both", result.skillSet.title)
 			assert.are.same({ "The file has no ascendancy, so the class was guessed from the tree as Ranger." }, result.warnings)
+		end)
+
+		it("says the tree it added stays when the skills import then fails", function()
+			plannerFile("Both", { name = "Both", passives = { }, skills = { } })
+			local importTab = build.importTab
+			-- A failure Path of Building could raise while it adds the skills
+			importTab.ImportBuildPlannerSkills = function()
+				error("no skills today")
+			end
+			finally(function()
+				importTab.ImportBuildPlannerSkills = nil
+			end)
+			local message = fails("build_import_planner", { file = "Both", tree = true, skills = true })
+			assert.is_truthy(message:find("no skills today", 1, true), message)
+			assert.is_truthy(message:find("Changes made before this error stay", 1, true), message)
+			assert.are.equals(2, #build.treeTab.specList)
+			assert.is_true(build.modFlag)
 		end)
 
 		it("refuses a file the folder does not have or Path of Building cannot read, changing nothing", function()

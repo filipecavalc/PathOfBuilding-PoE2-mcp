@@ -1039,13 +1039,12 @@ T.Tool {
 local PLANNER_FILES_PAGE = 100
 local PLANNER_FILES_MAX = 200
 
--- The tab's list of .build files after its Refresh: the files in the folder of its save location.
-local function plannerFiles(importTab)
-	importTab:RefreshBuildPlannerFiles()
-	return importTab.controls.poe2ImportFile.list
+-- The folder of the tab's save location, whose .build files its Refresh lists (ImportTab:RefreshBuildPlannerFiles).
+local function plannerFolder(importTab)
+	return importTab.controls.poe2ExportPath.buf:match("^(.*[/\\])") or BuildExportPoE2.DefaultDir()
 end
 
--- The entry of the tab's list a client names: by its name as the list shows it, with or without ".build".
+-- The entry of the .build files a client names: by its name as the tab's list shows it, with or without ".build".
 local function findPlannerFile(files, ref)
 	local wanted = ref:lower():gsub("%.build$", "")
 	local names = { }
@@ -1066,7 +1065,7 @@ T.Tool {
 	description = "Adds a passive tree or skills from a .build file of the in-game build planner to the open build, as Import/Export's "
 		.. "'Import Tree' and 'Import Skills' in the 'In-game build planner' section do. Without 'file' it lists the .build files in the "
 		.. "folder of the tab's save location (by default the game's Documents/My Games/Path of Exile 2/BuildPlanner), as the tab's "
-		.. "list does after Refresh. With 'file', one of them: 'tree' adds the file's passive tree as a new tree, titled with the file's "
+		.. "list does after Refresh, leaving that list as it is. With 'file', one of them: 'tree' adds the file's passive tree as a new tree, titled with the file's "
 		.. "name for the build, and makes it active; 'skills' adds its skills as a new skill set and makes it active; give one or both. "
 		.. "As the window does: the class comes from the file's ascendancy, or is guessed from the passives (the active tree's class "
 		.. "first); passives Path of Building does not know, or that do not connect to the class start, are skipped; only the "
@@ -1093,19 +1092,19 @@ T.Tool {
 			if args.tree or args.skills then
 				T.Fail("Give the .build file to import from ('file'); without it the files are listed.")
 			end
+			-- As the tab's Refresh lists them, leaving its list as it is
+			local dir = plannerFolder(importTab)
 			local names = { }
-			for _, entry in ipairs(plannerFiles(importTab)) do
+			for _, entry in ipairs(BuildExportPoE2.ListBuildFiles(dir)) do
 				t_insert(names, entry.label)
 			end
-			-- The folder the tab's Refresh lists (ImportTab:RefreshBuildPlannerFiles)
-			local dir = importTab.controls.poe2ExportPath.buf:match("^(.*[/\\])") or BuildExportPoE2.DefaultDir()
 			local files, page = T.Page(names, args, PLANNER_FILES_PAGE, PLANNER_FILES_MAX)
 			return { folder = dir, files = files, page = page }
 		end
 		if not (args.tree or args.skills) then
 			T.Fail("Say what to import from '%s': 'tree', 'skills' or both.", args.file)
 		end
-		local entry = findPlannerFile(plannerFiles(importTab), args.file)
+		local entry = findPlannerFile(BuildExportPoE2.ListBuildFiles(plannerFolder(importTab)), args.file)
 		-- The file read as the tab's imports read it, so that one it cannot read changes nothing
 		local _, err = BuildExportPoE2.ReadFile(entry.path)
 		if err then
@@ -1119,6 +1118,7 @@ T.Tool {
 		end
 		if args.tree then
 			addWarnings(dialogLines(importTab.ImportBuildPlannerTree, importTab, entry.path))
+			ctx:Changed()
 			local spec = build.spec
 			result.tree = {
 				index = build.treeTab.activeSpec,
@@ -1130,12 +1130,12 @@ T.Tool {
 		end
 		if args.skills then
 			addWarnings(dialogLines(importTab.ImportBuildPlannerSkills, importTab, entry.path))
+			ctx:Changed()
 			local skillsTab = build.skillsTab
 			local skillSet = skillsTab.skillSets[skillsTab.activeSkillSetId]
 			result.skillSet = { id = skillsTab.activeSkillSetId, title = T.Title(skillSet), skillGroups = #skillSet.socketGroupList }
 		end
 		result.warnings = T.Array(result.warnings)
-		ctx:Changed()
 		return result
 	end,
 }

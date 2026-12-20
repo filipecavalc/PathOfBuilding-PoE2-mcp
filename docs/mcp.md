@@ -152,8 +152,8 @@ requests, so you can see what a client did.
 | `trade_price` | Prices an item pasted from the game (Ctrl+Alt+C) for selling it, no build needed: comparable listings of the last 3 days, searched looser or tighter (at most 3 searches), summed up as quick sale, fair and ceiling prices with a confidence; bulk items (currency, runes, gems) from the Currency Exchange |
 
 The build file tools work through Path of Building's own paths: `build_export_planner` and `build_import_planner` through
-the Import/Export tab's *Export Selected Sets*, *Refresh*, *Import Tree* and *Import Skills* in its *In-game build planner*
-section (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
+the Import/Export tab's *Export Selected Sets*, *Import Tree* and *Import Skills* (and the listing its *Refresh* uses) in its
+*In-game build planner* section (`Modules/BuildExportPoE2`), `builds_manage` does what the build list's buttons do
 (New Folder, Copy, Rename, Delete, and moving by drag or Ctrl+X / Ctrl+V: the same file operations; folders through
 Path of Building's own CopyFolder and MoveFolder), and `build_upload` through the tab's *Share*.
 
@@ -174,7 +174,7 @@ Path of Building's own CopyFolder and MoveFolder), and `build_upload` through th
   know (old builds keep gems since renamed), so such a skill set is refused, naming the gems. Measured: about 600 bytes,
   6.4 KB for a build with 50 loadouts.
 - `build_import_planner` lists the `.build` files the tab's list shows after *Refresh*: those in the folder of its save
-  location. From one of them, `tree` adds its passive tree as a new tree titled with the file's build name and makes it
+  location; the tab's own list is left as it is, as its Import buttons leave it. From one of them, `tree` adds its passive tree as a new tree titled with the file's build name and makes it
   active, and `skills` adds its skills as a new skill set and makes it active, as the tab's buttons do; the file is read
   first, so one Path of Building cannot read changes nothing. As in the window, the class comes from the file's
   ascendancy, or is guessed from the passives (the active tree's class first); unknown passives and those that do not
