@@ -1257,6 +1257,50 @@ describe("MCP tree tools", function()
 			assert.is_truthy(result.tree:find("replacing it", 1, true), result.tree)
 		end)
 
+		it("leaves the build saved when the tree to switch to is the active one", function()
+			loadGrimPillars()
+			addTree("Second")
+			markSaved()
+			local result = ok("tree_set", { tree = { action = "switch", target = 1 } })
+			assert.is_nil(result.tree)
+			assert.are.same({ index = 1, title = "Default" }, result.activeTree)
+			assert.is_false(build.modFlag)
+		end)
+
+		it("plans the passives of a call that deletes the active tree on the tree that is left", function()
+			loadGrimPillars()
+			addTree("Second")
+			build.treeTab:SetActiveSpec(2)
+			frame()
+			-- Allocated in the tree to delete only
+			local notable = nearest(ofType("Notable"))
+			ok("tree_set", { allocate = { { node = notable.id } } })
+			local result = ok("tree_set", { tree = { action = "delete", target = "Second" }, allocate = { { node = notable.id } } })
+			assert.is_true(contains(ids(result.added), notable.id))
+			assert.is_true(build.spec.nodes[notable.id].alloc)
+		end)
+
+		it("lists the passives a conversion did not keep, by id with their old name", function()
+			loadBuildFromXML((GRIM_PILLARS:gsub('treeVersion="0_5"', 'treeVersion="0_4"')), "Grim Pillars 0.4")
+			frame()
+			-- A passive of the old tree that is another one in the current tree
+			local gone
+			for _, node in pairs(build.spec.allocNodes) do
+				if node.type == "Notable" and (not gone or node.id < gone.id) then
+					gone = node
+				end
+			end
+			gone.dn = "Gone Since"
+			local result = ok("tree_set", { tree = { action = "convert" } })
+			local names = { }
+			for i, entry in ipairs(result.lost) do
+				names[entry.id] = entry.name
+				assert.is_true(i == 1 or entry.id > result.lost[i - 1].id)
+			end
+			assert.are.equals("Gone Since", names[gone.id])
+			assert.is_truthy(result.tree:find(#result.lost .. " passives were not kept (listed in 'lost').", 1, true), result.tree)
+		end)
+
 		it("plans the passive changes on the tree as the conversion makes it", function()
 			loadBuildFromXML((GRIM_PILLARS:gsub('treeVersion="0_5"', 'treeVersion="0_4"')), "Grim Pillars 0.4")
 			frame()

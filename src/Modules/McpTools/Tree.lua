@@ -1009,16 +1009,6 @@ end
 -- The tree list
 ------------------------------------------------------------------------------
 
--- What each tree list action takes besides 'action'.
-local TREE_ACTION_FIELDS = {
-	switch = { target = true },
-	new = { name = true },
-	copy = { target = true, name = true },
-	rename = { target = true, name = true },
-	delete = { target = true },
-	convert = { replaceOld = true },
-}
-
 -- The index of the tree a client names, by its index or title; the active one by default when allowed.
 local function findTree(treeTab, ref, verb, activeByDefault)
 	if ref == nil then
@@ -1064,105 +1054,133 @@ local function lostInConversion(before, spec)
 	return lost
 end
 
--- Check a tree list request before anything changes. Returns its plan: the tree left active (spec), the
--- tree version it will have (version, when converted), and run(), which acts as the tree selector, the
--- Manage trees dialog and the convert buttons do and returns what was done, or nil when nothing changed;
--- a conversion then also leaves the passives it did not keep in plan.lost.
+local function titleAt(treeTab, index)
+	return specTitle(treeTab.specList[index])
+end
+
+-- The tree list's actions: what each takes besides 'action' (fields), and plan(build, treeTab, request), which checks the
+-- request before anything changes. It returns the tree left active (spec), the tree version it will have (version, when
+-- converted), and run(), which acts as the tree selector, the Manage trees dialog and the convert buttons do and returns
+-- what was done, or nil when nothing changed; a conversion then also leaves the passives it did not keep in plan.lost.
+local TREE_ACTIONS = {
+	switch = {
+		fields = { target = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "switch to")
+			return { spec = treeTab.specList[index], run = function()
+				if index == treeTab.activeSpec then
+					return nil
+				end
+				-- As choosing it in the tree selector
+				treeTab.controls.specSelect.selFunc(index, treeTab.specList[index])
+				return s_format("'%s' (index %d) is now the active tree.", titleAt(treeTab, index), index)
+			end }
+		end,
+	},
+	new = {
+		fields = { name = true },
+		plan = function(build, treeTab, request)
+			local name = T.CheckSetTitle(request.name)
+			return { spec = build.spec, run = function()
+				specListControl(treeTab).controls.new.onClick()
+				saveTreeName(name)
+				return s_format("Created the tree '%s' (index %d), with the class and ascendancy of the active tree. As in the window, "
+					.. "the active tree stays '%s'; switch to the new one with tree action 'switch'.", name, #treeTab.specList, titleAt(treeTab, treeTab.activeSpec))
+			end }
+		end,
+	},
+	copy = {
+		fields = { target = true, name = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "copy", true)
+			local source = titleAt(treeTab, index)
+			local name = T.CopyTitle(source, request.name)
+			return { spec = build.spec, run = function()
+				specListControl(treeTab, index).controls.copy.onClick()
+				saveTreeName(name)
+				return s_format("Copied the tree '%s' to '%s' (index %d). As in the window, the active tree stays '%s'.",
+					source, name, #treeTab.specList, titleAt(treeTab, treeTab.activeSpec))
+			end }
+		end,
+	},
+	rename = {
+		fields = { target = true, name = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "rename", true)
+			local old = titleAt(treeTab, index)
+			local name = T.CheckSetTitle(request.name)
+			return { spec = build.spec, run = function()
+				if old == name then
+					return nil
+				end
+				specListControl(treeTab, index).controls.rename.onClick()
+				saveTreeName(name)
+				return s_format("Renamed the tree '%s' to '%s'.", old, name)
+			end }
+		end,
+	},
+	delete = {
+		fields = { target = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "delete")
+			local deleted = titleAt(treeTab, index)
+			if #treeTab.specList == 1 then
+				T.Fail("tree: '%s' is the only tree and a build always keeps one; create or copy another tree first.", deleted)
+			end
+			local order = { }
+			for i = 1, #treeTab.specList do
+				order[i] = i
+			end
+			-- The window makes the tree before a deleted active one active, as the set services do
+			local _, nextActive = T.AfterDelete(order, index, treeTab.activeSpec)
+			return { spec = treeTab.specList[nextActive], run = function()
+				specListControl(treeTab, index).controls.delete.onClick()
+				-- Its confirmation's Delete
+				main.popups[1].controls.confirm.onClick()
+				return s_format("Deleted the tree '%s'; '%s' is the active tree.", deleted, titleAt(treeTab, treeTab.activeSpec))
+			end }
+		end,
+	},
+	convert = {
+		fields = { replaceOld = true },
+		plan = function(build, treeTab, request)
+			local spec = build.spec
+			if not treeTab.showConvert then
+				T.Fail("tree: the active tree '%s' is already of the current version (%s); only older trees can be converted.",
+					specTitle(spec), spec.treeVersion)
+			end
+			local replaceOld = request.replaceOld == true
+			local plan = { spec = spec, version = latestTreeVersion }
+			function plan.run()
+				local before = allocatedState(spec)
+				local old = specTitle(spec)
+				if replaceOld then
+					-- The version list's Convert, which replaces the old tree
+					treeTab:OpenVersionConvertPopup(latestTreeVersion)
+					main.popups[1].controls.convert.onClick()
+				else
+					-- The Convert button above the tree, which keeps the old tree
+					treeTab.controls.specConvert.onClick()
+				end
+				plan.lost = lostInConversion(before, build.spec)
+				return s_format("Converted the tree '%s' from version %s to %s%s; %s", old, spec.treeVersion, latestTreeVersion,
+					replaceOld and ", replacing it" or ", keeping the old one before it in the list",
+					plan.lost[1] and s_format("%d passives were not kept (listed in 'lost').", #plan.lost) or "every passive was kept.")
+			end
+			return plan
+		end,
+	},
+}
+
+-- Check a tree list request before anything changes. Returns its plan (TREE_ACTIONS).
 local function planTreeAction(build, request)
-	local treeTab = build.treeTab
-	local action = request.action
+	local action = TREE_ACTIONS[request.action]
 	for key in pairs(request) do
-		if key ~= "action" and not TREE_ACTION_FIELDS[action][key] then
-			T.Fail("tree (%s): '%s' is not used by this action.", action, key)
+		if key ~= "action" and not action.fields[key] then
+			T.Fail("tree (%s): '%s' is not used by this action.", request.action, key)
 		end
 	end
-	local function title(index)
-		return specTitle(treeTab.specList[index])
-	end
-	if action == "switch" then
-		local index = findTree(treeTab, request.target, "switch to")
-		return { spec = treeTab.specList[index], run = function()
-			if index == treeTab.activeSpec then
-				return nil
-			end
-			-- As choosing it in the tree selector
-			treeTab.controls.specSelect.selFunc(index, treeTab.specList[index])
-			return s_format("'%s' (index %d) is now the active tree.", title(index), index)
-		end }
-	elseif action == "new" then
-		local name = T.CheckSetTitle(request.name)
-		return { spec = build.spec, run = function()
-			specListControl(treeTab).controls.new.onClick()
-			saveTreeName(name)
-			return s_format("Created the tree '%s' (index %d), with the class and ascendancy of the active tree. As in the window, "
-				.. "the active tree stays '%s'; switch to the new one with tree action 'switch'.", name, #treeTab.specList, title(treeTab.activeSpec))
-		end }
-	elseif action == "copy" then
-		local index = findTree(treeTab, request.target, "copy", true)
-		local source = title(index)
-		local name = T.CopyTitle(source, request.name)
-		return { spec = build.spec, run = function()
-			specListControl(treeTab, index).controls.copy.onClick()
-			saveTreeName(name)
-			return s_format("Copied the tree '%s' to '%s' (index %d). As in the window, the active tree stays '%s'.",
-				source, name, #treeTab.specList, title(treeTab.activeSpec))
-		end }
-	elseif action == "rename" then
-		local index = findTree(treeTab, request.target, "rename", true)
-		local old = title(index)
-		local name = T.CheckSetTitle(request.name)
-		return { spec = build.spec, run = function()
-			if old == name then
-				return nil
-			end
-			specListControl(treeTab, index).controls.rename.onClick()
-			saveTreeName(name)
-			return s_format("Renamed the tree '%s' to '%s'.", old, name)
-		end }
-	elseif action == "delete" then
-		local index = findTree(treeTab, request.target, "delete")
-		local deleted = title(index)
-		if #treeTab.specList == 1 then
-			T.Fail("tree: '%s' is the only tree and a build always keeps one; create or copy another tree first.", deleted)
-		end
-		local order = { }
-		for i = 1, #treeTab.specList do
-			order[i] = i
-		end
-		-- The window makes the tree before a deleted active one active, as the set services do
-		local _, nextActive = T.AfterDelete(order, index, treeTab.activeSpec)
-		return { spec = treeTab.specList[nextActive], run = function()
-			specListControl(treeTab, index).controls.delete.onClick()
-			-- Its confirmation's Delete
-			main.popups[1].controls.confirm.onClick()
-			return s_format("Deleted the tree '%s'; '%s' is the active tree.", deleted, title(treeTab.activeSpec))
-		end }
-	elseif action == "convert" then
-		local spec = build.spec
-		if not treeTab.showConvert then
-			T.Fail("tree: the active tree '%s' is already of the current version (%s); only older trees can be converted.",
-				specTitle(spec), spec.treeVersion)
-		end
-		local replaceOld = request.replaceOld == true
-		local plan = { spec = spec, version = latestTreeVersion }
-		function plan.run()
-			local before = allocatedState(spec)
-			local old = specTitle(spec)
-			if replaceOld then
-				-- The version list's Convert, which replaces the old tree
-				treeTab:OpenVersionConvertPopup(latestTreeVersion)
-				main.popups[1].controls.convert.onClick()
-			else
-				-- The Convert button above the tree, which keeps the old tree
-				treeTab.controls.specConvert.onClick()
-			end
-			plan.lost = lostInConversion(before, build.spec)
-			return s_format("Converted the tree '%s' from version %s to %s%s; %s", old, spec.treeVersion, latestTreeVersion,
-				replaceOld and ", replacing it" or ", keeping the old one before it in the list",
-				plan.lost[1] and s_format("%d passives were not kept (listed in 'lost').", #plan.lost) or "every passive was kept.")
-		end
-		return plan
-	end
+	return action.plan(build, build.treeTab, request)
 end
 
 local TREE_INPUT = {
