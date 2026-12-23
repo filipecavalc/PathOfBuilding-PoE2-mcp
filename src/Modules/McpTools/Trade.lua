@@ -307,36 +307,54 @@ end
 local AUGMENT_BEHAVIOURS = { "Copy Current", "Keep", "Remove" }
 local JEWEL_TYPES = { "Base", "Radius" }
 
--- The Query Options for a row, as the dialog's Execute button collects them; fails on choices it does not offer.
--- What is not given is what the dialog would show: the Trader's remembered choices (read, never changed), else its
--- defaults. Returns the generator's options and the choices made, for the result.
-local function queryOptions(build, row, slot, args, weights, gen)
-	local remembered = build.itemsTab.tradeQuery.tradeQueryGenerator or { }
-	local slotName = slot and slot.slotName or ""
-	local isJewelSlot = slotName:find("Jewel") ~= nil
-	local augmentable = not row.unique and (slotName:find("Weapon 1") or slotName:find("Weapon 2") or slotName:find("Helmet") or slotName:find("Body Armour") or slotName:find("Gloves") or slotName:find("Boots"))
-	local offersSockets = not row.unique and not isJewelSlot and not slotName:find("Flask") and not slotName:find("Belt") and not slotName:find("Ring") and not slotName:find("Amulet") and not slotName:find("Charm")
-	local function refuse(arg, where)
-		T.Fail("The Query Options dialog offers '%s' only %s; leave it out for %s.", arg, where, row.name)
+-- Whether a slot's name has one of these words in it.
+local function namedAny(slotName, words)
+	for _, word in ipairs(words) do
+		if slotName:find(word, 1, true) then
+			return true
+		end
 	end
-	if args.runeBehaviour and not augmentable then
-		refuse("runeBehaviour", "for weapons, helmets, body armours, gloves and boots")
-	end
-	if args.sockets and not offersSockets then
-		refuse("sockets", "for weapons and armour")
-	end
-	if args.jewelType and (row.unique or not isJewelSlot) then
-		refuse("jewelType", "for jewel sockets")
-	end
-	if args.jewelSocket and not row.unique then
-		refuse("jewelSocket", "for Megalomaniac, Heart of the Well, Against the Darkness and Pale Sovereign's Demand")
-	end
-	if (args.required or args.blocked) and row.unique then
-		refuse("required and blocked", "for slots, not for the unique rows")
+	return false
+end
+
+local RUNE_BEHAVIOUR_SLOTS = { "Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots" }
+local NO_SOCKET_SLOTS = { "Jewel", "Flask", "Belt", "Ring", "Amulet", "Charm" }
+
+-- Which of the Query Options that only some rows have the dialog shows for this one, by argument; stats stands for required
+-- and blocked.
+local function offeredOptions(row, slotName)
+	local forSlot = not row.unique
+	return {
+		runeBehaviour = forSlot and namedAny(slotName, RUNE_BEHAVIOUR_SLOTS),
+		sockets = forSlot and not namedAny(slotName, NO_SOCKET_SLOTS),
+		jewelType = forSlot and namedAny(slotName, { "Jewel" }),
+		jewelSocket = not forSlot,
+		stats = forSlot,
+	}
+end
+
+-- Fail on the first option given that the dialog does not offer for the row.
+local function checkOffered(row, offers, args)
+	for _, option in ipairs({
+		{ args.runeBehaviour, offers.runeBehaviour, "runeBehaviour", "for weapons, helmets, body armours, gloves and boots" },
+		{ args.sockets, offers.sockets, "sockets", "for weapons and armour" },
+		{ args.jewelType, offers.jewelType, "jewelType", "for jewel sockets" },
+		{ args.jewelSocket, offers.jewelSocket, "jewelSocket", "for Megalomaniac, Heart of the Well, Against the Darkness and Pale Sovereign's Demand" },
+		{ args.required or args.blocked, offers.stats, "required and blocked", "for slots, not for the unique rows" },
+	}) do
+		local given, offered, name, where = unpack(option, 1, 4)
+		if given and not offered then
+			T.Fail("The Query Options dialog offers '%s' only %s; leave it out for %s.", name, where, row.name)
+		end
 	end
 	if row.alreadyCorrupted and args.includeCorrupted then
 		T.Fail("%s is already corrupted; the dialog does not weight corruption mods for it.", row.name)
 	end
+end
+
+-- The choices the dialog's Execute button would find, for the result: the ones given, else the Trader's remembered ones
+-- (read, never changed), else its defaults.
+local function chosenOptions(row, offers, args, remembered)
 	local function given(name, rememberedValue, default)
 		if args[name] ~= nil then
 			return args[name]
@@ -345,16 +363,26 @@ local function queryOptions(build, row, slot, args, weights, gen)
 		end
 		return default
 	end
-	local chosen = {
+	return {
 		includeCorrupted = not row.alreadyCorrupted and given("includeCorrupted", remembered.lastIncludeCorrupted, true),
 		includeMirrored = given("includeMirrored", remembered.lastIncludeMirrored, true),
-		runeBehaviour = augmentable and given("runeBehaviour", AUGMENT_BEHAVIOURS[remembered.lastAugmentBehaviourIdx], "Copy Current") or nil,
-		jewelType = isJewelSlot and not row.unique and given("jewelType", JEWEL_TYPES[remembered.lastJewelType], "Base") or nil,
+		runeBehaviour = offers.runeBehaviour and given("runeBehaviour", AUGMENT_BEHAVIOURS[remembered.lastAugmentBehaviourIdx], "Copy Current") or nil,
+		jewelType = offers.jewelType and given("jewelType", JEWEL_TYPES[remembered.lastJewelType], "Base") or nil,
 		maxPrice = given("maxPrice", remembered.lastMaxPrice, 0),
 		maxPriceCurrency = given("maxPriceCurrency", CURRENCIES[remembered.lastMaxPriceTypeIndex], "exalted_equivalent"),
 		maxLevel = given("maxLevel", remembered.lastMaxLevel, 0),
-		sockets = offersSockets and given("sockets", remembered.lastSockets, 0) or nil,
+		sockets = offers.sockets and given("sockets", remembered.lastSockets, 0) or nil,
 	}
+end
+
+-- The Query Options for a row, as the dialog's Execute button collects them; fails on choices it does not offer.
+-- What is not given is what the dialog would show: the Trader's remembered choices (read, never changed), else its
+-- defaults. Returns the generator's options and the choices made, for the result.
+local function queryOptions(build, row, slot, args, weights, gen)
+	local slotName = slot and slot.slotName or ""
+	local offers = offeredOptions(row, slotName)
+	checkOffered(row, offers, args)
+	local chosen = chosenOptions(row, offers, args, build.itemsTab.tradeQuery.tradeQueryGenerator or { })
 	local options = {
 		includeCorrupted = chosen.includeCorrupted,
 		includeMirrored = chosen.includeMirrored,
@@ -961,18 +989,19 @@ searchInput.offset = { type = "integer", minimum = 0, description = "How many li
 -- The Query Options choices, which a link or a ready query does not take.
 local GENERATED_ONLY = { "listingType", "includeCorrupted", "includeMirrored", "runeBehaviour", "anointBehaviour", "jewelType", "maxPrice", "maxPriceCurrency", "maxLevel", "sockets", "required", "blocked" }
 
--- The listings for a search, measured on the build. Returns the work for T.Defer.
-local function searchListings(build, args, resolve)
+-- What a call searches for: its kind ("link", "query" or "generated"), the row and slot it is for, the weights that measure
+-- its listings, its league (or leagueErr), sortBy, pages and notes. A link adds link and queryId. A generated search is
+-- still being worked out: generating is that work, and fills in the rest, with query and choices, when it is done. A ready
+-- query is read from args when the search starts; only its league is looked up here, as the other two name their own.
+local function plannedSearch(build, args)
 	local itemsTab = build.itemsTab
 	local tradeQuery = itemsTab.tradeQuery
-	local pages = args.pages or tradeQuery.maxFetchPages or DEFAULT_PAGES
-	local search = { kind = "generated", notes = { } }
-	if pages > MAX_PAGES then
-		t_insert(search.notes, s_format("The Trader fetches %d pages; this fetches at most %d.", pages, MAX_PAGES))
-		pages = MAX_PAGES
+	local search = { kind = "generated", notes = { }, pages = args.pages or tradeQuery.maxFetchPages or DEFAULT_PAGES }
+	if search.pages > MAX_PAGES then
+		t_insert(search.notes, s_format("The Trader fetches %d pages; this fetches at most %d.", search.pages, MAX_PAGES))
+		search.pages = MAX_PAGES
 	end
 	search.sortBy = args.sortBy or SORT_KEYS[tradeQuery.pbItemSortSelectionIndex or 1] or "stat_value"
-	local generating
 	if args.link and args.query then
 		T.Fail("Give 'link' or 'query', not both.")
 	elseif args.link or args.query then
@@ -994,24 +1023,31 @@ local function searchListings(build, args, resolve)
 		if anointBehaviour and findRow(traderRows(itemsTab), args.slot).name ~= "Amulet" then
 			T.Fail("The Query Options dialog offers 'anointBehaviour' only for the amulet; leave it out for %s.", args.slot)
 		end
-		generating = weightedSearch(build, args, function(generated)
+		search.generating = weightedSearch(build, args, function(generated)
 			search.row, search.slot, search.weights, search.choices = generated.row, generated.slot, generated.weights, generated.choices
 			search.query, search.league = generated.query, generated.league
 			if generated.row.name == "Amulet" then
 				search.choices.anointBehaviour = anointBehaviour or AUGMENT_BEHAVIOURS[remembered.lastAnointBehaviourIdx] or "Copy Current"
 			end
-			generating = nil
+			search.generating = nil
 		end)
 	end
-	if not generating and not search.league then
+	if not search.generating and not search.league then
 		findLeague(tradeQuery, args.league, function(found, err)
 			search.league, search.leagueErr = found, err
 		end)
 	end
+	return search
+end
 
+-- The listings for a search, measured on the build. Returns the work for T.Defer.
+local function searchListings(build, args, resolve)
+	local itemsTab = build.itemsTab
+	local tradeQuery = itemsTab.tradeQuery
+	local search = plannedSearch(build, args)
 	local loggedIn = loginWatch(build)
 	local spec, revision = build.spec, build.outputRevision
-	local requests = searchRequests(tradeQuery.tradeQueryRequests.rateLimiter, 10 * pages)
+	local requests = searchRequests(tradeQuery.tradeQueryRequests.rateLimiter, 10 * search.pages)
 	local rateLimit = rateLimitWatch()
 	local standIn, ratesBefore, fetched, failure
 	local measured = 0
@@ -1044,8 +1080,8 @@ local function searchListings(build, args, resolve)
 		if failure or rateLimit.failure then
 			T.Fail(failure or rateLimit.failure)
 		end
-		if generating then
-			return generating()
+		if search.generating then
+			return search.generating()
 		end
 		if not loggedIn() then
 			return
