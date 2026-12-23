@@ -241,13 +241,16 @@ describe("MCP items_craft", function()
 			end
 		end
 		assert.is_truthy(model, "no maximum Mana prefix")
-		for _, tiers in ipairs({ 25, 29 }) do
-			local ids = { }
-			finally(function()
-				for _, id in ipairs(ids) do
+		-- busted keeps only the last finally of a test, so one takes both series away
+		finally(function()
+			for id in pairs(affixes) do
+				if id:find("^McpSpecTier") then
 					affixes[id] = nil
 				end
-			end)
+			end
+		end)
+		for _, tiers in ipairs({ 25, 29 }) do
+			local ids = { }
 			for tier = 1, tiers do
 				local id = "McpSpecTier" .. tiers .. "_" .. tier
 				local mod = copyTable(model)
@@ -268,6 +271,106 @@ describe("MCP items_craft", function()
 				end
 			end
 		end
+	end)
+
+	-- Prefixes only this test offers, by id; they are gone when it ends. Each is { group, line }.
+	local function standInPrefixes(item, prefixes)
+		local affixes = new("Item"):Item(item).affixes
+		local model
+		for _, option in ipairs(craft({ action = "affix", item = item, search = "to maximum Mana" }).options) do
+			if option.label == "+# to maximum Mana" then
+				model = affixes[option.bestId]
+			end
+		end
+		finally(function()
+			for id in pairs(prefixes) do
+				affixes[id] = nil
+			end
+		end)
+		for id, given in pairs(prefixes) do
+			local mod = copyTable(model)
+			mod[1], mod.group, mod.level, mod.statOrder = given[2], given[1], 1, { 999900 + #given[1] }
+			affixes[id] = mod
+		end
+	end
+
+	it("says which prefix or suffix is meant when it cannot tell, or the item does not have it", function()
+		local rare = craft({ action = "create", base = "Solar Amulet" }).item
+		local message = fails("items_craft", { action = "affix", item = rare, affix_index = 4 })
+		assert.is_truthy(message:find("affix_index: this item has 3 prefixes.", 1, true), message)
+		message = fails("items_craft", { action = "affix", item = rare, affix_type = "suffix", remove = true })
+		assert.is_truthy(message:find("remove: give affix_index, the suffix to remove.", 1, true), message)
+		local magic = craft({ action = "create", base = "Solar Amulet", rarity = "Magic" }).item
+		magic = craft({ action = "affix", item = magic, modifier = "+# to maximum Mana" }).item
+		message = fails("items_craft", { action = "affix", item = magic })
+		assert.is_truthy(message:find("Every prefix of this item is chosen; give affix_index", 1, true), message)
+		message = fails("items_craft", { action = "affix", item = magic, affix_index = 2 })
+		assert.is_truthy(message:find("affix_index: this item has 1 prefix.", 1, true), message)
+	end)
+
+	it("takes the first empty prefix, and as many as the item itself allows", function()
+		local item = craft({ action = "create", base = "Solar Amulet" }).item
+		local set = craft({ action = "affix", item = item, affix_index = 2, modifier = "+# to maximum Mana" })
+		assert.are.same({ type = "prefix", index = 1 }, craft({ action = "affix", item = set.item }).affixSlot)
+		-- An item with a line of its own about how many it can have
+		local more = item:gsub("Implicits: (%d+)", function(count)
+			return "Implicits: " .. (tonumber(count) + 1) .. "\n+1 Prefix Modifier allowed"
+		end)
+		assert.are.same({ type = "prefix", index = 4 }, craft({ action = "affix", item = more, affix_index = 4 }).affixSlot)
+		local message = fails("items_craft", { action = "affix", item = more, affix_index = 5 })
+		assert.is_truthy(message:find("this item has 4 prefixes.", 1, true), message)
+	end)
+
+	it("chooses the best tier at the affix quality option unless told otherwise, and says how many tiers there are", function()
+		local item = craft({ action = "create", base = "Solar Amulet" }).item
+		local set = craft({ action = "affix", item = item, modifier = "+# to maximum Mana" })
+		assert.are.equals(1, set.affixes[1].tier)
+		assert.are.equals(main.defaultItemAffixQuality, set.affixes[1].roll)
+		local message = fails("items_craft", { action = "affix", item = item, modifier = "+# to maximum Mana", tier = 30 })
+		assert.is_truthy(message:find("tier: '+# to maximum Mana' has " .. set.affixes[1].tiers .. " tiers for this item.", 1, true), message)
+	end)
+
+	it("offers close labels for a modifier it does not know, and asks which of several with one label is meant", function()
+		local item = craft({ action = "create", base = "Solar Amulet" }).item
+		local message = fails("items_craft", { action = "affix", item = item, modifier = "maximum Mana" })
+		assert.is_truthy(message:find("Close ones: +# to maximum Mana", 1, true), message)
+		message = fails("items_craft", { action = "affix", item = item, modifier = "zzz" })
+		assert.is_truthy(message:find("Leave 'modifier' out to list what it offers.", 1, true), message)
+		standInPrefixes(item, { McpSpecA = { "McpSpecGroup", "Twin line" }, McpSpecB = { "McpSpecOtherGroup", "Twin line" } })
+		message = fails("items_craft", { action = "affix", item = item, modifier = "Twin line" })
+		assert.is_truthy(message:find("several prefixs are 'Twin line'; give the mod id of the one meant", 1, true), message)
+		assert.are.equals("McpSpecB", craft({ action = "affix", item = item, modifier = "McpSpecB" }).affixes[1].id)
+		-- One tier is no series
+		local option = craft({ action = "affix", item = item, search = "Twin line" }).options[1]
+		assert.is_nil(option.tiers)
+		assert.are.same({ "Twin line" }, option.best)
+	end)
+
+	it("measures each prefix as the tab's Modifier sorting does: the middle tier, at the affix quality option", function()
+		local item = craft({ action = "create", base = "Solar Amulet" }).item
+		local tab = build.itemsTab
+		local sorting = tab.controls.craftingSorting
+		local displayItem, selected = tab.displayItem, sorting.selIndex
+		for index, entry in ipairs(sorting.list) do
+			if entry.label == "Mana" then
+				sorting.selIndex = index
+			end
+		end
+		tab.displayItem = new("Item"):Item(item)
+		local control = { slider = { } }
+		tab:UpdateAffixControl(control, tab.displayItem, "Prefix", "prefixes", 1, { })
+		tab.displayItem, sorting.selIndex = displayItem, selected
+		local window = { }
+		for _, entry in ipairs(control.list) do
+			if type(entry) == "table" then
+				window[StripEscapes(entry.label)] = math.floor(entry.sortValue + 0.5)
+			end
+		end
+		local options = craft({ action = "affix", item = item, search = "mana", sort_by = "Mana" }).options
+		for _, option in ipairs(options) do
+			assert.are.equals(window[option.label], option.value, option.label)
+		end
+		assert.is_true(options[1].value > options[#options].value)
 	end)
 
 	it("adds modifiers as 'Add modifier...' does, from each source it offers", function()
@@ -423,6 +526,72 @@ describe("MCP items_craft", function()
 			assert.is_nil(node.measuredPower)
 		end
 		assert.are.same(before, tabState())
+	end)
+
+	it("says when an anoint changes nothing, marks the allocated notables, and offers close names", function()
+		local allocated, free
+		for offset = 0, 900, 100 do
+			for _, notable in ipairs(craft({ action = "anoint", slot = "Amulet", limit = 100, offset = offset }).notables) do
+				assert.are.equals(build.spec.allocNodes[notable.id] ~= nil, notable.allocated == true, notable.name)
+				allocated = allocated or (notable.allocated and notable.name)
+				free = free or (not notable.allocated and notable.name)
+			end
+		end
+		local note = craft({ action = "anoint", slot = "Amulet", notable = allocated }).note
+		assert.are.equals("Anointing " .. allocated .. " changes nothing because this node is already allocated on the tree.", note)
+		note = craft({ action = "anoint", slot = "Amulet", notable = "Barbaric Strength" }).note
+		assert.are.equals("Anointing Barbaric Strength changes nothing because this node is already anointed.", note)
+		assert.is_nil(craft({ action = "anoint", slot = "Amulet", notable = free }).note)
+		local message = fails("items_craft", { action = "anoint", slot = "Amulet", notable = "Cook" })
+		assert.is_truthy(message:find("Close names: Cooked", 1, true), message)
+		message = fails("items_craft", { action = "anoint", slot = "Amulet", notable = "zzz" })
+		assert.is_truthy(message:find("Leave 'notable' out to list them, with 'search'.", 1, true), message)
+	end)
+
+	it("runs one sort at a time, and stops one of the anoint list when the build changes", function()
+		slowClock()
+		local args = { action = "anoint", slot = "Amulet", search = "life", sort_by = "Life" }
+		local second
+		local message = fails("items_craft", args, function(frames)
+			if frames == 1 then
+				registry.tools.call(registry.tools.find("items_craft"), args, function(_, err)
+					second = err
+				end)
+			elseif frames == 2 then
+				build.buildFlag = true
+			end
+		end)
+		assert.is_truthy(second:find("A sort by a stat is still running", 1, true), second)
+		assert.is_truthy(message:find("changed while the sort ran", 1, true), message)
+	end)
+
+	it("gives the notables' own values back after a sort, also after one that fails, and passes the failure on", function()
+		slowClock()
+		local node = build.spec.tree.notableMap["cooked"]
+		-- A value the window's own anoint list left there
+		node.measuredPower = 7
+		craft({ action = "anoint", slot = "Amulet", search = "cooked", sort_by = "Life" })
+		assert.are.equals(7, node.measuredPower)
+		local class = common.classes.NotableDBControl
+		local listBuilder = class.ListBuilder
+		class.ListBuilder = function()
+			node.measuredPower = 1
+			coroutine.yield()
+			error("the list broke")
+		end
+		local message = fails("items_craft", { action = "anoint", slot = "Amulet", sort_by = "Life" })
+		class.ListBuilder = listBuilder
+		assert.is_truthy(message:find("the list broke", 1, true), message)
+		assert.are.equals(7, node.measuredPower)
+		node.measuredPower = nil
+	end)
+
+	it("rounds an anoint's change as the side bar shows the stat", function()
+		local notables = craft({ action = "anoint", slot = "Amulet", search = "life", sort_by = "Effective Hit Pool" }).notables
+		assert.is_true(notables[1].change > 0)
+		for _, notable in ipairs(notables) do
+			assert.are.equals(math.floor(notable.change), notable.change, notable.name)
+		end
 	end)
 
 	it("refuses an unknown item, slot or a slot that does not take the item", function()
