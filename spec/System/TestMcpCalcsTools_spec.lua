@@ -337,21 +337,34 @@ describe("MCP calcs tools", function()
 			assert.is_truthy(message:find("Nothing to simulate", 1, true), message)
 		end)
 
+		-- Runes on the character count once its own modifiers say so. An amulet that says it is not enough: the window shows
+		-- the slots, and the calculator leaves the runes out.
+		local function tattooRunes()
+			build.configTab.input.customMods = "Can tattoo Runes onto your body, gaining"
+			build.configTab:BuildModList()
+			frame()
+		end
+
 		it("simulates a character rune, as choosing it in the slot's list then calculates", function()
-			equip("New Item\nCrimson Amulet\nImplicits: 0\nCan tattoo Runes onto your body, gaining", "Amulet")
+			tattooRunes()
 			local control = build.itemsTab.runeSlots["Helmet Rune #1"]
-			local rune = control.list[2]
+			control:SelByValue("Body Rune", "name")
+			local index = control.selIndex
+			local rune = control.list[index]
+			control:SetSel(1)
+			frame()
 			local fields = { "Life", "Mana", "EnergyShield", "Str", "Dex", "Int", "FireResist", "ColdResist", "LightningResist", "ChaosResist", "Armour", "Evasion", "Spirit" }
 			local before = snapshot()
 			local result = ok("simulate", { characterRune = { slot = "Helmet Rune #1", rune = rune.name }, fields = fields })
 			assert.are.same(before, snapshot())
 			-- An empty rune slot holds "None": nothing is replaced
 			assert.are.same({ slot = "Helmet Rune #1", rune = rune.name }, result.simulated.characterRune)
-			control:SetSel(2)
+			control:SetSel(index)
 			frame()
 			for _, field in ipairs(fields) do
 				assert.are.equals(build.calcsTab.mainOutput[field], result.values[field] and result.values[field].after, field)
 			end
+			assert.are_not.equals(result.values.Life.before, result.values.Life.after)
 		end)
 
 		it("turns flasks and charms on or off for the calculation, as their check boxes then calculate", function()
@@ -424,6 +437,92 @@ describe("MCP calcs tools", function()
 			local result = ok("simulate", { equip = { text = "New Item\nCrude Bow", slot = "Weapon 1 Swap" } })
 			assert.is_true(anyLine(result.notes, "calculates with weapon set 1"))
 			assert.are.same({ }, result.statChanges)
+		end)
+
+		it("says that equipping the item already in the slot changes nothing", function()
+			local ring = equip(RING, "Ring 1")
+			local result = ok("simulate", { equip = { item = ring.id, slot = "Ring 1" } })
+			assert.are.same({ slot = "Ring 1", id = ring.id, name = ring.name }, result.simulated.equip)
+			assert.are.same({ "'" .. ring.name .. "' is already in Ring 1, so equipping it changes nothing." }, result.notes)
+			assert.are.same({ }, result.statChanges)
+		end)
+
+		it("says what a new item takes over from the item in its slot, as items_set does", function()
+			equip(HELMET, "Helmet")
+			local plain = "Rarity: RARE\nGrim Visage\nAncestral Tiara\nSockets: S\nImplicits: 0\n+20 to maximum Life"
+			local result = ok("simulate", { equip = { text = plain, slot = "Helmet" } })
+			assert.are.same({ runes = { "Idol of Eeshta" } }, result.simulated.equip.copied)
+			result = ok("simulate", { equip = { text = plain, slot = "Helmet", copyAugments = false } })
+			assert.is_nil(result.simulated.equip.copied)
+		end)
+
+		it("names the character rune another one replaces, and says that choosing the one already there changes nothing", function()
+			tattooRunes()
+			local control = build.itemsTab.runeSlots["Helmet Rune #1"]
+			local first, second = control.list[2].name, control.list[3].name
+			control:SetSel(2)
+			frame()
+			local result = ok("simulate", { characterRune = { slot = "Helmet Rune #1", rune = second } })
+			assert.are.same({ slot = "Helmet Rune #1", rune = second, replaced = first }, result.simulated.characterRune)
+			assert.is_nil(result.notes)
+			result = ok("simulate", { characterRune = { slot = "Helmet Rune #1", rune = first } })
+			assert.are.same({ slot = "Helmet Rune #1", rune = first }, result.simulated.characterRune)
+			assert.are.same({ "Helmet Rune #1 already has " .. first .. ", so choosing it changes nothing." }, result.notes)
+		end)
+
+		it("puts the check boxes of flasks and charms back when the calculation fails, and passes the failure on", function()
+			equip(BELT, "Belt")
+			equip("New Item\nRuby Charm", "Charm 1")
+			equip("New Item\nLesser Life Flask", "Flask 1")
+			build.itemsTab.slots["Charm 1"].controls.activate.changeFunc(true)
+			frame()
+			local calcsTab, slots = build.calcsTab, build.itemsTab.slots
+			local before = snapshot()
+			local during
+			calcsTab.GetMiscCalculator = function()
+				return function()
+					during = { slots["Charm 1"].active, slots["Flask 1"].active }
+					error("the calculation broke")
+				end, calcsTab.mainOutput
+			end
+			finally(function()
+				calcsTab.GetMiscCalculator = nil
+			end)
+			local message = fails("simulate", { toggle = { "Charm 1", "Flask 1" } })
+			assert.is_truthy(message:find("the calculation broke", 1, true), message)
+			assert.are.same({ false, true }, during)
+			assert.are.same(before, snapshot())
+		end)
+
+		it("does not hold the old belt's room against a charm when the belt changes in the same call", function()
+			equip(BELT, "Belt")
+			equip("New Item\nRuby Charm", "Charm 1")
+			equip("New Item\nSapphire Charm", "Charm 2")
+			build.itemsTab.slots["Charm 1"].controls.activate.changeFunc(true)
+			frame()
+			local belt = BELT:gsub("Hypnotic", "Another")
+			assert.is_nil(ok("simulate", { equip = { text = belt, slot = "Belt" }, toggle = { "Charm 2" } }).notes)
+		end)
+
+		it("refuses to turn on a flask or charm the same call takes out", function()
+			equip(BELT, "Belt")
+			equip("New Item\nRuby Charm", "Charm 1")
+			local message = fails("simulate", { unequip = "Charm 1", toggle = { "Charm 1" } })
+			assert.is_truthy(message:find("no item in Charm 1", 1, true), message)
+		end)
+
+		it("says so too for a weapon taken out of that weapon set, and a jewel put in one of its weapons", function()
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
+			local group = build.skillsTab.socketGroupList[1]
+			group.set1, group.set2 = true, false
+			build.mainSocketGroup = 1
+			build.itemsTab.activeItemSet.weaponSet = 2
+			frame()
+			equip("New Item\nCrude Bow\nSockets: J", "Weapon 1 Swap")
+			local result = ok("simulate", { unequip = "Weapon 1 Swap" })
+			assert.is_true(anyLine(result.notes, "calculates with weapon set 1"))
+			result = ok("simulate", { equip = { text = "Rarity: NORMAL\nEmerald", slot = "Weapon 1 Swap Jewel Socket 1" } })
+			assert.is_true(anyLine(result.notes, "so Weapon 1 Swap Jewel Socket 1 changes nothing there"))
 		end)
 
 		it("answers while the user has a dialog open, the dialog left open", function()
