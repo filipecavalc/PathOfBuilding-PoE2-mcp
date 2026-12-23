@@ -160,98 +160,128 @@ local function charCount(text)
 	return select(2, text:gsub("[^\128-\191]", ""))
 end
 
-local function validate(schema, value, path, errors)
-	if schema.anyOf then
-		local matched = false
-		for _, option in ipairs(schema.anyOf) do
-			local optionErrors = { }
-			validate(option, value, path, optionErrors)
-			if not optionErrors[1] then
-				matched = true
-				break
-			end
-		end
-		if not matched then
-			t_insert(errors, s_format("%s does not match any allowed form", path))
-		end
-	end
-	if schema.type ~= nil then
-		local ok = false
-		for _, name in ipairs(typeList(schema.type)) do
-			ok = ok or typeMatches(name, value)
-		end
-		if not ok then
-			t_insert(errors, s_format("%s must be %s", path, t_concat(typeList(schema.type), " or ")))
+local validate
+
+-- The checks of one kind each: check(schema, value, path, errors) adds every problem it finds to errors.
+
+local function checkAnyOf(schema, value, path, errors)
+	for _, option in ipairs(schema.anyOf) do
+		local optionErrors = { }
+		validate(option, value, path, optionErrors)
+		if not optionErrors[1] then
 			return
 		end
 	end
-	if schema.enum then
-		local found = false
-		for _, allowed in ipairs(schema.enum) do
-			found = found or allowed == value
-		end
-		if not found then
-			local list = { }
-			for _, allowed in ipairs(schema.enum) do
-				t_insert(list, tostring(allowed))
-			end
-			t_insert(errors, s_format("%s must be one of: %s", path, t_concat(list, ", ")))
+	t_insert(errors, s_format("%s does not match any allowed form", path))
+end
+
+local function isOfType(schema, value)
+	for _, name in ipairs(typeList(schema.type)) do
+		if typeMatches(name, value) then
+			return true
 		end
 	end
+	return false
+end
+
+local function checkEnum(schema, value, path, errors)
+	local list = { }
+	for _, allowed in ipairs(schema.enum) do
+		if allowed == value then
+			return
+		end
+		t_insert(list, tostring(allowed))
+	end
+	t_insert(errors, s_format("%s must be one of: %s", path, t_concat(list, ", ")))
+end
+
+local function checkNumber(schema, value, path, errors)
+	if schema.minimum and value < schema.minimum then
+		t_insert(errors, s_format("%s must be at least %s", path, tostring(schema.minimum)))
+	end
+	if schema.maximum and value > schema.maximum then
+		t_insert(errors, s_format("%s must be at most %s", path, tostring(schema.maximum)))
+	end
+end
+
+local function checkString(schema, value, path, errors)
+	local length = charCount(value)
+	if schema.minLength and length < schema.minLength then
+		t_insert(errors, s_format("%s must be at least %d characters", path, schema.minLength))
+	end
+	if schema.maxLength and length > schema.maxLength then
+		t_insert(errors, s_format("%s must be at most %d characters", path, schema.maxLength))
+	end
+end
+
+local function checkArray(schema, value, path, errors)
+	if schema.minItems and #value < schema.minItems then
+		t_insert(errors, s_format("%s must have at least %d entries", path, schema.minItems))
+	end
+	if schema.maxItems and #value > schema.maxItems then
+		t_insert(errors, s_format("%s must have at most %d entries", path, schema.maxItems))
+	end
+	if schema.items then
+		for i, item in ipairs(value) do
+			validate(schema.items, item, s_format("%s[%d]", path, i - 1), errors)
+		end
+	end
+end
+
+-- An argument the schema does not name, with the names it does.
+local function unknownArgument(properties, path, name)
+	local known = { }
+	for knownName in pairs(properties) do
+		t_insert(known, knownName)
+	end
+	table.sort(known)
+	return s_format("%s.%s is not a known argument (known: %s)", path, name, t_concat(known, ", "))
+end
+
+local function checkObject(schema, value, path, errors)
+	local properties, additional = schema.properties or { }, schema.additionalProperties
+	for _, name in ipairs(schema.required or { }) do
+		if value[name] == nil then
+			t_insert(errors, s_format("%s.%s is required", path, name))
+		end
+	end
+	local names = { }
+	for name in pairs(value) do
+		t_insert(names, tostring(name))
+	end
+	table.sort(names)
+	for _, name in ipairs(names) do
+		if properties[name] then
+			validate(properties[name], value[name], path .. "." .. name, errors)
+		elseif additional == false then
+			t_insert(errors, unknownArgument(properties, path, name))
+		elseif type(additional) == "table" then
+			validate(additional, value[name], path .. "." .. name, errors)
+		end
+	end
+end
+
+-- Add every problem a value has with a schema to errors, each with its path.
+function validate(schema, value, path, errors)
+	if schema.anyOf then
+		checkAnyOf(schema, value, path, errors)
+	end
+	if schema.type ~= nil and not isOfType(schema, value) then
+		t_insert(errors, s_format("%s must be %s", path, t_concat(typeList(schema.type), " or ")))
+		return
+	end
+	if schema.enum then
+		checkEnum(schema, value, path, errors)
+	end
 	if type(value) == "number" then
-		if schema.minimum and value < schema.minimum then
-			t_insert(errors, s_format("%s must be at least %s", path, tostring(schema.minimum)))
-		end
-		if schema.maximum and value > schema.maximum then
-			t_insert(errors, s_format("%s must be at most %s", path, tostring(schema.maximum)))
-		end
+		checkNumber(schema, value, path, errors)
 	elseif type(value) == "string" then
-		local length = charCount(value)
-		if schema.minLength and length < schema.minLength then
-			t_insert(errors, s_format("%s must be at least %d characters", path, schema.minLength))
-		end
-		if schema.maxLength and length > schema.maxLength then
-			t_insert(errors, s_format("%s must be at most %d characters", path, schema.maxLength))
-		end
+		checkString(schema, value, path, errors)
+	-- A table without a JSON mark can be both: a list only when the schema says something about lists
 	elseif isArray(value) and (schema.items or schema.minItems or schema.maxItems) then
-		if schema.minItems and #value < schema.minItems then
-			t_insert(errors, s_format("%s must have at least %d entries", path, schema.minItems))
-		end
-		if schema.maxItems and #value > schema.maxItems then
-			t_insert(errors, s_format("%s must have at most %d entries", path, schema.maxItems))
-		end
-		if schema.items then
-			for i, item in ipairs(value) do
-				validate(schema.items, item, s_format("%s[%d]", path, i - 1), errors)
-			end
-		end
+		checkArray(schema, value, path, errors)
 	elseif isObject(value) then
-		local properties = schema.properties or { }
-		for _, name in ipairs(schema.required or { }) do
-			if value[name] == nil then
-				t_insert(errors, s_format("%s.%s is required", path, name))
-			end
-		end
-		local names = { }
-		for name in pairs(value) do
-			t_insert(names, tostring(name))
-		end
-		table.sort(names)
-		for _, name in ipairs(names) do
-			local propertyValue = value[name]
-			if properties[name] then
-				validate(properties[name], propertyValue, path .. "." .. name, errors)
-			elseif schema.additionalProperties == false then
-				local known = { }
-				for knownName in pairs(properties) do
-					t_insert(known, knownName)
-				end
-				table.sort(known)
-				t_insert(errors, s_format("%s.%s is not a known argument (known: %s)", path, name, t_concat(known, ", ")))
-			elseif type(schema.additionalProperties) == "table" then
-				validate(schema.additionalProperties, propertyValue, path .. "." .. name, errors)
-			end
-		end
+		checkObject(schema, value, path, errors)
 	end
 end
 

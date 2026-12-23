@@ -495,6 +495,41 @@ describe("MCP protocol", function()
 			assert.is_truthy(err:find("arguments.extra is not a known argument (known: level, names, slot)", 1, true))
 		end)
 
+		it("takes numbers from the minimum to the maximum, both included", function()
+			local level = { type = "integer", minimum = 1, maximum = 100 }
+			assert.is_nil(V(level, 1))
+			assert.is_nil(V(level, 100))
+			assert.are.equals("arguments must be at least 1", V(level, 0))
+			assert.are.equals("arguments must be at most 100", V(level, 101))
+			assert.are.equals("arguments must be at least 0.01", V({ type = "number", minimum = 0.01 }, 0))
+		end)
+
+		it("takes any of several types, and says only that the type is wrong when none fits", function()
+			local ref = { type = { "integer", "string" }, enum = { 5, "five" } }
+			assert.is_nil(V(ref, 5))
+			assert.is_nil(V(ref, "five"))
+			assert.are.equals("arguments must be integer or string", V(ref, true))
+			assert.are.equals("arguments must be one of: 5, five", V(ref, 6))
+		end)
+
+		it("checks what additionalProperties says about arguments it does not name", function()
+			local options = { type = "object", properties = { known = { type = "string" } }, additionalProperties = { type = "boolean" } }
+			assert.is_nil(V(options, { known = "a", other = true }))
+			assert.are.equals("arguments.other must be boolean", V(options, { known = "a", other = "yes" }))
+			assert.is_nil(V({ type = "object" }, { anything = 1 }))
+		end)
+
+		it("reports the problems in the order of the arguments' names, required ones first", function()
+			local schema = { type = "object", properties = { b = { type = "string" }, d = { type = "string" }, z = { type = "string" } }, required = { "z" }, additionalProperties = false }
+			assert.are.equals("arguments.z is required; arguments.a is not a known argument (known: b, d, z); arguments.b must be string; "
+				.. "arguments.c is not a known argument (known: b, d, z); arguments.d must be string", V(schema, { d = 1, c = 1, b = 1, a = 1 }))
+		end)
+
+		it("checks an empty table without a JSON mark as the object the schema asks for", function()
+			assert.are.equals("arguments.a is required", V({ type = "object", properties = { a = { type = "string" } }, required = { "a" } }, { }))
+			assert.are.equals("arguments must have at least 1 entries", V({ type = "array", minItems = 1 }, { }))
+		end)
+
 		it("checks array sizes without an items schema", function()
 			assert.is_truthy(V({ type = "array", maxItems = 1 }, { 1, 2 }))
 			assert.is_truthy(V({ type = "array", minItems = 1 }, McpProtocol.Array()))
