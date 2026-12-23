@@ -421,22 +421,27 @@ local function drawnText(fn, ...)
 	return drawn
 end
 
+-- What the Summary view reads for a build (CompareTab:DrawSummary): the minion's output and actor when the main skill is a
+-- minion skill, else the build's output and its player. Returns the output, the actor and whether it is the minion.
+local function summarySide(env, output)
+	local player = env and env.player
+	local minion = player and player.mainSkill and player.mainSkill.minion and env.minion
+	if minion then
+		return minion.output or output, minion, true
+	end
+	return output, player, false
+end
+
 -- The Summary view's stat rows, as CompareTab:DrawStatList writes them: it is run with a DrawString that
 -- keeps the text instead of drawing it, so the rows, their order and their wording are the tab's own.
 local function statRows(build, entry, onlyDifferences)
 	local ct = build.compareTab
-	-- The outputs and actors as CompareTab:DrawSummary picks them: a minion's when a main skill is a minion skill.
-	local pEnv, cEnv = build.calcsTab.mainEnv, entry.calcsTab.mainEnv
-	local pMinion = pEnv and pEnv.player and pEnv.player.mainSkill and pEnv.player.mainSkill.minion and pEnv.minion
-	local cMinion = cEnv and cEnv.player and cEnv.player.mainSkill and cEnv.player.mainSkill.minion and cEnv.minion
-	local pOutput = pMinion and pEnv.minion.output or build.calcsTab.mainOutput
-	local cOutput = cMinion and cEnv.minion.output or entry:GetOutput()
+	local pOutput, pActor, pMinion = summarySide(build.calcsTab.mainEnv, build.calcsTab.mainOutput)
+	local cOutput, cActor, cMinion = summarySide(entry.calcsTab.mainEnv, entry:GetOutput())
 	if not pOutput or not cOutput then
 		return T.Array({ })
 	end
 	local displayStats = (pMinion or cMinion) and build.minionDisplayStats or build.displayStats
-	local pActor = pMinion and pEnv.minion or pEnv.player
-	local cActor = cMinion and cEnv.minion or cEnv.player
 	-- Drawn at x 1 to 4: the columns
 	local columns = { "stat", "yours", "compared", "difference" }
 	local byY, order = { }, { }
@@ -723,6 +728,30 @@ local function gemText(entry)
 	return clean((entry.status == "additional" and "+ " or "") .. (gemName(gem) or "?") .. levelText .. qualityText)
 end
 
+-- After the gems both groups have, a side's list goes on with the gems only that group has ('+'), then, when both sides
+-- have a group, the names of those only the other has ('-'), by name.
+local function addUnshared(list, group, set, otherGroup, otherSet)
+	for _, gem in ipairs(group and group.gemList or { }) do
+		local name = gemName(gem)
+		if name and not otherSet[name] then
+			t_insert(list, { gem = gem, name = name, status = "additional" })
+		end
+	end
+	if not group or not otherGroup then
+		return
+	end
+	local missing = { }
+	for name in pairs(otherSet) do
+		if not set[name] then
+			t_insert(missing, name)
+		end
+	end
+	table.sort(missing)
+	for _, name in ipairs(missing) do
+		t_insert(list, { name = name, status = "missing" })
+	end
+end
+
 local function alignedGems(pGroup, cGroup, pSet, cSet)
 	local pList, cList = { }, { }
 	local cByName = { }
@@ -741,35 +770,8 @@ local function alignedGems(pGroup, cGroup, pSet, cSet)
 			t_insert(cList, { gem = cByName[name], name = name, status = "common" })
 		end
 	end
-	for _, gem in ipairs(pGroup and pGroup.gemList or { }) do
-		local name = gemName(gem)
-		if name and not cSet[name] then
-			t_insert(pList, { gem = gem, name = name, status = "additional" })
-		end
-	end
-	for _, gem in ipairs(cGroup and cGroup.gemList or { }) do
-		local name = gemName(gem)
-		if name and not pSet[name] then
-			t_insert(cList, { gem = gem, name = name, status = "additional" })
-		end
-	end
-	if pGroup and cGroup then
-		local pMissing, cMissing = { }, { }
-		for name in pairs(cSet) do
-			if not pSet[name] then t_insert(pMissing, name) end
-		end
-		for name in pairs(pSet) do
-			if not cSet[name] then t_insert(cMissing, name) end
-		end
-		table.sort(pMissing)
-		table.sort(cMissing)
-		for _, name in ipairs(pMissing) do
-			t_insert(pList, { name = name, status = "missing" })
-		end
-		for _, name in ipairs(cMissing) do
-			t_insert(cList, { name = name, status = "missing" })
-		end
-	end
+	addUnshared(pList, pGroup, pSet, cGroup, cSet)
+	addUnshared(cList, cGroup, cSet, pGroup, pSet)
 	local function texts(list)
 		local out = { }
 		for _, item in ipairs(list) do
@@ -883,54 +885,71 @@ end
 local CALCS_PAGE = 50
 local CALCS_MAX = 200
 
+-- The subsections the Calcs view shows: those of the sections whose first one the open build's skill has.
+local function shownSubSections(build, actor)
+	local list = { }
+	for _, section in ipairs(build.compareTab.calcSections) do
+		local subSections = section[5]
+		if build.calcsTab:CheckFlag(subSections[1].data, actor) then
+			for _, subSection in ipairs(subSections) do
+				t_insert(list, subSection)
+			end
+		end
+	end
+	return list
+end
+
+-- A Calcs value as the view writes it for an actor, colour codes and all, or nil when it cannot.
+local function calcsText(format, actor, colData)
+	local ok, text = pcall(formatCalcStr, format, actor, colData)
+	return ok and tostring(text or "") or nil
+end
+
+-- A subsection's own line (such as "4521/5000") for both builds, or nil: "Show only differences" keeps it when it differs.
+local function ownLine(subSection, pActor, cActor, onlyDifferences)
+	local extra = subSection.data and subSection.data.extra
+	if not extra then
+		return nil
+	end
+	local pText, cText = calcsText(extra, pActor), calcsText(extra, cActor)
+	if onlyDifferences and pText and pText == cText then
+		return nil
+	end
+	return { section = clean(subSection.label), yours = clean(pText), compared = clean(cText) }
+end
+
+-- Whether the view lists a row: when it shows for either build, and with "Show only differences" not when it shows for
+-- both and reads the same.
+local function rowListed(build, entry, rowData, pActor, cActor, onlyDifferences)
+	local pShown = build.calcsTab:CheckFlag(rowData, pActor)
+	local cShown = build.calcsTab:CheckFlag(rowData, cActor)
+	if onlyDifferences and pShown and cShown then
+		return not calcRowMatches(build, entry, rowData[1], pActor, cActor)
+	end
+	return pShown or cShown
+end
+
 -- The Calcs view's rows (CompareTab:DrawCalcs), with each build's value as the view writes it; a filter
 -- keeps the rows whose section or label contains it.
 local function compareCalcs(build, entry, onlyDifferences, args)
 	local function filtered(text)
 		return not args.calcsFilter or text:lower():find(args.calcsFilter:lower(), 1, true)
 	end
-	local ct = build.compareTab
 	local pEnv, cEnv = build.calcsTab.calcsEnv, entry.calcsTab.calcsEnv
 	local rows = { }
 	local pActor = pEnv and ((build.calcsTab.input.showMinion and pEnv.minion) or pEnv.player)
 	local cActor = cEnv and ((entry.calcsTab.input.showMinion and cEnv.minion) or cEnv.player)
-	local function value(colData, actor)
-		local ok, text = pcall(formatCalcStr, colData.format, actor, colData)
-		return ok and text and clean(text) or nil
-	end
-	if pActor and cActor then
-		for _, secDef in ipairs(ct.calcSections) do
-			local subSections = secDef[5]
-			if build.calcsTab:CheckFlag(subSections[1].data, pActor) then
-				for _, subSec in ipairs(subSections) do
-					-- A subsection's own line (such as "4521/5000"), which "Show only differences" keeps when it differs
-					local extra = subSec.data and subSec.data.extra
-					if extra then
-						local pOk, pText = pcall(formatCalcStr, extra, pActor)
-						local cOk, cText = pcall(formatCalcStr, extra, cActor)
-						local same = pOk and cOk and tostring(pText or "") == tostring(cText or "")
-						if (not onlyDifferences or not same) and filtered(subSec.label) then
-							t_insert(rows, { section = clean(subSec.label), yours = pOk and clean(pText) or nil, compared = cOk and clean(cText) or nil })
-						end
-					end
-					for _, rowData in ipairs(subSec.data) do
-						if rowData.label and rowData[1] and rowData[1].format then
-							local pShown = build.calcsTab:CheckFlag(rowData, pActor)
-							local cShown = build.calcsTab:CheckFlag(rowData, cActor)
-							local keep = pShown or cShown
-							if keep and onlyDifferences and pShown and cShown then
-								keep = not calcRowMatches(build, entry, rowData[1], pActor, cActor)
-							end
-							local label = clean(rowData.label)
-							if keep and not filtered(subSec.label .. " " .. label) then
-								keep = false
-							end
-							if keep then
-								t_insert(rows, { section = clean(subSec.label), label = label, yours = value(rowData[1], pActor), compared = value(rowData[1], cActor) })
-							end
-						end
-					end
-				end
+	for _, subSection in ipairs(pActor and cActor and shownSubSections(build, pActor) or { }) do
+		local line = ownLine(subSection, pActor, cActor, onlyDifferences)
+		if line and filtered(subSection.label) then
+			t_insert(rows, line)
+		end
+		for _, rowData in ipairs(subSection.data) do
+			local column, label = rowData[1], clean(rowData.label)
+			if label and column and column.format and rowListed(build, entry, rowData, pActor, cActor, onlyDifferences)
+				and filtered(subSection.label .. " " .. label) then
+				t_insert(rows, { section = clean(subSection.label), label = label, yours = clean(calcsText(column.format, pActor, column)),
+					compared = clean(calcsText(column.format, cActor, column)) })
 			end
 		end
 	end
