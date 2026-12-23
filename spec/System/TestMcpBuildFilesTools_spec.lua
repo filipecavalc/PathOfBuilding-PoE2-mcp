@@ -563,9 +563,9 @@ describe("MCP build file tools", function()
 		end)
 
 		it("says a folder copied or moved partway may be partly there", function()
-			local copyFile = main.CopyFolder
+			local copyFolder, moveFolder = main.CopyFolder, main.MoveFolder
 			finally(function()
-				main.CopyFolder = copyFile
+				main.CopyFolder, main.MoveFolder = copyFolder, moveFolder
 			end)
 			-- As main:CopyFolder does when a file fails after others were copied: a message dialog
 			main.CopyFolder = function(self, source, target)
@@ -577,10 +577,6 @@ describe("MCP build file tools", function()
 			assert.is_truthy(message:find("may already be copied", 1, true), message)
 			assert.is_truthy(message:find("builds_list", 1, true), message)
 			assert.is_nil(main.popups[1])
-			local moveFolder = main.MoveFolder
-			finally(function()
-				main.MoveFolder = moveFolder
-			end)
 			main.MoveFolder = function(self)
 				self:OpenMessagePopup("Error", "Couldn't move 'Act One.xml'")
 			end
@@ -658,6 +654,121 @@ describe("MCP build file tools", function()
 			assert.is_true(exists("Leveling/Act One.xml"))
 			ok("builds_manage", { action = "copy", path = "Leveling/Act One.xml", name = "Act One Copy" })
 			assert.is_true(exists("Leveling/Act One Copy.xml"))
+		end)
+
+		it("says so when a folder or build cannot be made, copied, renamed, moved or deleted, never that it was", function()
+			local real = { MakeDir = _G.MakeDir, copyFile = _G.copyFile, RemoveDir = _G.RemoveDir, rename = os.rename, remove = os.remove }
+			finally(function()
+				_G.MakeDir, _G.copyFile, _G.RemoveDir, os.rename, os.remove = real.MakeDir, real.copyFile, real.RemoveDir, real.rename, real.remove
+			end)
+			local function no() return nil, "no space left" end
+			_G.MakeDir, _G.copyFile, _G.RemoveDir, os.rename, os.remove = no, no, no, no, no
+			for _, args in ipairs({
+				{ action = "new_folder", name = "Endgame" },
+				{ action = "copy", path = "Top Build.xml", name = "Top Copy" },
+				{ action = "rename", path = "Top Build.xml", name = "Renamed" },
+				{ action = "rename", path = "Leveling", name = "Campaign" },
+				{ action = "move", path = "Top Build.xml", folder = "Leveling" },
+				{ action = "delete", path = "Top Build.xml", user_agreed = true },
+			}) do
+				local message = fails("builds_manage", args)
+				assert.is_truthy(message:find("no space left", 1, true), args.action .. ": " .. message)
+			end
+			local message = fails("builds_manage", { action = "delete", path = "Leveling", user_agreed = true })
+			assert.is_truthy(message:find("could not delete the folder 'Leveling/'", 1, true), message)
+		end)
+
+		it("deletes an empty folder without its content, so that one filled meanwhile stays", function()
+			local removeDir = _G.RemoveDir
+			finally(function()
+				_G.RemoveDir = removeDir
+			end)
+			local asked = { }
+			_G.RemoveDir = function(path, recurse)
+				table.insert(asked, { path:sub(#main.buildPath + 1), recurse })
+				return removeDir(path, recurse)
+			end
+			ok("builds_manage", { action = "new_folder", name = "Empty" })
+			ok("builds_manage", { action = "delete", path = "Empty", user_agreed = true })
+			ok("builds_manage", { action = "delete", path = "Leveling", user_agreed = true })
+			assert.are.same({ { "Empty", false }, { "Leveling", true } }, asked)
+		end)
+
+		it("lists at most 50 of the entries a deleted folder held, and counts them all", function()
+			for i = 1, 56 do
+				writeFile(main.buildPath .. "Leveling/Build " .. i .. ".xml", "x")
+			end
+			local result = ok("builds_manage", { action = "delete", path = "Leveling", user_agreed = true })
+			assert.are.equals(50, #result.deletedWith)
+			assert.are.equals(57, result.deletedCount)
+		end)
+
+		it("refuses the open build's file before it asks for the user's agreement", function()
+			build.dbFileName = main.buildPath .. "Top Build.xml"
+			build.buildName = "Top Build"
+			local message = fails("builds_manage", { action = "delete", path = "Top Build.xml" })
+			assert.is_truthy(message:find("is the build open in Path of Building", 1, true), message)
+		end)
+
+		it("asks for the missing name or folder before it refuses the open build's file", function()
+			build.dbFileName = main.buildPath .. "Top Build.xml"
+			build.buildName = "Top Build"
+			local message = fails("builds_manage", { action = "rename", path = "Top Build.xml" })
+			assert.is_truthy(message:find("Give the new 'name'", 1, true), message)
+			message = fails("builds_manage", { action = "move", path = "Top Build.xml" })
+			assert.is_truthy(message:find("Give the 'folder' to move it into", 1, true), message)
+		end)
+
+		it("renames a build when only the case of its name changes, although Windows finds its own file under the new name", function()
+			local open = io.open
+			finally(function()
+				io.open = open
+			end)
+			local own = main.buildPath .. "Top Build.xml"
+			-- As Windows' file names, which ignore case
+			io.open = function(path, mode)
+				return open(path, mode) or (mode == "r" and path:lower() == own:lower() and open(own, mode)) or nil
+			end
+			assert.are.equals("top build.xml", ok("builds_manage", { action = "rename", path = "Top Build.xml", name = "top build" }).path)
+		end)
+
+		it("takes a build's new name with or without .xml, and asks for one before it", function()
+			assert.are.equals("Renamed.xml", ok("builds_manage", { action = "rename", path = "Top Build.xml", name = "Renamed.XML" }).path)
+			assert.is_truthy(fails("builds_manage", { action = "rename", path = "Renamed.xml", name = ".xml" }):find("before '.xml'", 1, true))
+			assert.is_true(exists("Renamed.xml"))
+		end)
+
+		it("renames in place and moves under the same name, whatever else is given, saying from where to where", function()
+			local result = ok("builds_manage", { action = "rename", path = "Top Build.xml", name = "Renamed", folder = "Leveling" })
+			assert.are.same({ action = "rename", from = "Top Build.xml", path = "Renamed.xml" }, result)
+			result = ok("builds_manage", { action = "move", path = "Renamed.xml", folder = "Leveling", name = "Other" })
+			assert.are.same({ action = "move", from = "Renamed.xml", path = "Leveling/Renamed.xml" }, result)
+			result = ok("builds_manage", { action = "copy", path = "Leveling", name = "Campaign" })
+			assert.are.same({ action = "copy", from = "Leveling/", path = "Campaign/" }, result)
+			assert.is_truthy(fails("builds_manage", { action = "rename", path = "Campaign" }):find("Give the new 'name'", 1, true))
+			assert.is_truthy(fails("builds_manage", { action = "move", path = "Campaign", name = "Other" }):find("Give the 'folder' to move it into", 1, true))
+		end)
+
+		it("says that a copy of the open build leaves out its unsaved changes, and only then", function()
+			build.dbFileName = main.buildPath .. "Top Build.xml"
+			build.buildName = "Top Build"
+			build.modFlag = false
+			assert.is_nil(ok("builds_manage", { action = "copy", path = "Top Build.xml", name = "Saved Copy" }).note)
+			build.modFlag = true
+			assert.is_nil(ok("builds_manage", { action = "copy", path = "Leveling/Act One.xml", name = "Act Copy" }).note)
+			local note = ok("builds_manage", { action = "copy", path = "Top Build.xml", name = "Unsaved Copy" }).note
+			assert.is_truthy(note and note:find("unsaved changes are not in it", 1, true), note)
+		end)
+
+		it("takes names with characters that mean something in Lua's patterns and formats", function()
+			local result = ok("builds_manage", { action = "copy", path = "Top Build.xml", name = "100% Crit (v2) [a-z] %d" })
+			assert.are.equals("100% Crit (v2) [a-z] %d.xml", result.path)
+			result = ok("builds_manage", { action = "move", path = result.path, folder = "Leveling" })
+			assert.are.equals("Leveling/100% Crit (v2) [a-z] %d.xml", result.path)
+			local message = fails("builds_manage", { action = "delete", path = result.path })
+			assert.is_truthy(message:find("Deleting 'Leveling/100% Crit (v2) [a-z] %d.xml' removes it for good", 1, true), message)
+			ok("builds_manage", { action = "delete", path = result.path, user_agreed = true })
+			assert.is_false(exists(result.path))
 		end)
 
 		it("works with the build list showing, and refreshes it", function()

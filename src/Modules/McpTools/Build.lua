@@ -1284,6 +1284,149 @@ local function fileFailure(fmt, ...)
 	T.Fail("Path of Building could not " .. fmt, ...)
 end
 
+-- Where an entry goes, checked to be inside the builds folder, another place than now, and free: into a folder and under a
+-- name as the client gives them, or nil to keep the entry's own. A rename or move of the open build's file, or of a folder
+-- it is in, is refused here (checkNotOpen). Returns the path relative to the builds folder (a folder's without its final
+-- slash) and the folder it is in.
+local function newPlace(entry, action, folder, name)
+	local parent = folder and destinationFolder(folder) or entry.parent
+	name = entryName(name) or entry.name
+	if not entry.isFolder then
+		name = name:gsub("%.[xX][mM][lL]$", "")
+		if not name:match("%S") then
+			T.Fail("Give a name before '.xml'.")
+		end
+	end
+	if action ~= "copy" then
+		checkNotOpen(entry)
+	end
+	if parent:lower() == entry.parent:lower() and name == entry.name then
+		T.Fail(action == "copy" and "Give the copy a new 'name' or another 'folder'."
+			or action == "move" and "'%s' is already in that folder." or "'%s' already has that name.", entry.relative)
+	end
+	if entry.isFolder and parent:lower():sub(1, #entry.relative) == entry.relative:lower() then
+		T.Fail("A folder cannot be %s into itself.", action == "copy" and "copied" or "moved")
+	end
+	local relative = managedPath(parent .. name .. (entry.isFolder and "" or ".xml"), "name")
+	-- A rename that only changes the case of the name finds its own file on Windows.
+	if relative:lower() ~= entry.relative:lower():gsub("/$", "") then
+		checkFree(relative)
+	end
+	return relative, parent
+end
+
+-- What copy, rename and move return.
+local function placed(entry, relative, note)
+	return { from = entry.relative, path = relative .. (entry.isFolder and "/" or ""), note = note }
+end
+
+-- Rename or move an entry on the disk in one step.
+local function renameEntry(entry, action, relative)
+	local done, msg = os.rename(main.buildPath .. entry.relative:gsub("/$", ""), main.buildPath .. relative)
+	if not done then
+		fileFailure("%s '%s': %s", action, entry.relative, tostring(msg))
+	end
+end
+
+-- builds_manage's actions: each takes the arguments and returns what the result says.
+local MANAGE_ACTIONS = { }
+
+function MANAGE_ACTIONS.new_folder(args)
+	local name = entryName(args.name) or T.Fail("Give the new folder's 'name'.")
+	local parent = args.folder and destinationFolder(args.folder) or ""
+	local relative = managedPath(parent .. name, "name")
+	checkFree(relative)
+	local done, msg = MakeDir(main.buildPath .. relative)
+	if not done then
+		fileFailure("create the folder '%s': %s", relative, tostring(msg))
+	end
+	return { path = relative .. "/" }
+end
+
+function MANAGE_ACTIONS.copy(args)
+	local entry = managedEntry(args.path)
+	local relative = newPlace(entry, "copy", args.folder, args.name)
+	local source, target = main.buildPath .. entry.relative:gsub("/$", ""), main.buildPath .. relative
+	if entry.isFolder then
+		local failure = dialogLines(main.CopyFolder, main, source, target)
+		if failure then
+			fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", t_concat(failure, " "), relative)
+		end
+		return placed(entry, relative)
+	end
+	local done, msg = copyFile(source, target)
+	if not done then
+		fileFailure("copy the build: %s", tostring(msg))
+	end
+	local build, note = buildIsOpen(), nil
+	if openBuildFile() == entry.relative:lower() and build:HasUnsavedChanges() then
+		note = "The copy is the build's saved file: the open build's unsaved changes are not in it."
+	end
+	return placed(entry, relative, note)
+end
+
+function MANAGE_ACTIONS.rename(args)
+	local entry = managedEntry(args.path)
+	if not args.name then
+		T.Fail("Give the new 'name'.")
+	end
+	local relative = newPlace(entry, "rename", nil, args.name)
+	renameEntry(entry, "rename", relative)
+	return placed(entry, relative)
+end
+
+function MANAGE_ACTIONS.move(args)
+	local entry = managedEntry(args.path)
+	if not args.folder then
+		T.Fail("Give the 'folder' to move it into ('' for the top folder).")
+	end
+	local relative, parent = newPlace(entry, "move", args.folder)
+	if not entry.isFolder then
+		renameEntry(entry, "move", relative)
+		return placed(entry, relative)
+	end
+	local failure = dialogLines(main.MoveFolder, main, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
+	if failure then
+		fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", t_concat(failure, " "), relative)
+	end
+	return placed(entry, relative)
+end
+
+function MANAGE_ACTIONS.delete(args)
+	local entry = managedEntry(args.path)
+	checkNotOpen(entry)
+	local contents = entry.isFolder and folderContents(entry.relative) or { }
+	if not args.user_agreed then
+		if contents[1] then
+			T.Fail("The folder '%s' is not empty: it holds %s. Deleting it removes it and all it holds for good (no undo or recycle bin). "
+				.. "Ask the user; pass user_agreed: true only if they agreed.", entry.relative, listed(contents, 20))
+		end
+		T.Fail("Deleting '%s' removes it for good (no undo or recycle bin). Ask the user; pass user_agreed: true only if they agreed.", entry.relative)
+	end
+	local full = main.buildPath .. entry.relative:gsub("/$", "")
+	local result = { path = entry.relative }
+	if entry.isFolder then
+		RemoveDir(full, contents[1] ~= nil)
+		if folderExists(entry.relative) then
+			fileFailure("delete the folder '%s' (or all it holds).", entry.relative)
+		end
+		if contents[1] then
+			local shown = { }
+			for i = 1, math.min(#contents, 50) do
+				t_insert(shown, contents[i])
+			end
+			result.deletedWith = shown
+			result.deletedCount = #contents
+		end
+	else
+		local done, msg = os.remove(full)
+		if not done then
+			fileFailure("delete '%s': %s", entry.relative, tostring(msg))
+		end
+	end
+	return result
+end
+
 T.Tool {
 	name = "builds_manage",
 	title = "Manage saved builds",
@@ -1309,112 +1452,8 @@ T.Tool {
 	},
 	required = { "action" },
 	run = function(args)
-		local action = args.action
-		local result = { action = action }
-		if action == "new_folder" then
-			local name = entryName(args.name) or T.Fail("Give the new folder's 'name'.")
-			local parent = args.folder and destinationFolder(args.folder) or ""
-			local relative = managedPath(parent .. name, "name")
-			checkFree(relative)
-			local done, msg = MakeDir(main.buildPath .. relative)
-			if not done then
-				fileFailure("create the folder '%s': %s", relative, tostring(msg))
-			end
-			result.path = relative .. "/"
-		elseif action == "copy" or action == "rename" or action == "move" then
-			local entry = managedEntry(args.path)
-			if action == "rename" and not args.name then
-				T.Fail("Give the new 'name'.")
-			elseif action == "move" and not args.folder then
-				T.Fail("Give the 'folder' to move it into ('' for the top folder).")
-			end
-			local parent = (action ~= "rename" and args.folder) and destinationFolder(args.folder) or entry.parent
-			local name = (action ~= "move" and entryName(args.name)) or entry.name
-			if not entry.isFolder then
-				name = name:gsub("%.[xX][mM][lL]$", "")
-				if not name:match("%S") then
-					T.Fail("Give a name before '.xml'.")
-				end
-			end
-			if action ~= "copy" then
-				checkNotOpen(entry)
-			end
-			if parent:lower() == entry.parent:lower() and name == entry.name then
-				T.Fail(action == "copy" and "Give the copy a new 'name' or another 'folder'."
-					or action == "move" and "'%s' is already in that folder." or "'%s' already has that name.", entry.relative)
-			end
-			if entry.isFolder and action ~= "rename" and parent:lower():sub(1, #entry.relative) == entry.relative:lower() then
-				T.Fail("A folder cannot be %s into itself.", action == "copy" and "copied" or "moved")
-			end
-			local relative = managedPath(parent .. name .. (entry.isFolder and "" or ".xml"), "name")
-			-- A rename that only changes the case of the name finds its own file on Windows.
-			if relative:lower() ~= entry.relative:lower():gsub("/$", "") then
-				checkFree(relative)
-			end
-			local source = main.buildPath .. entry.relative:gsub("/$", "")
-			local target = main.buildPath .. relative
-			if action == "copy" then
-				if entry.isFolder then
-					local failure = dialogLines(main.CopyFolder, main, source, target)
-					if failure then
-						fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", t_concat(failure, " "), relative)
-					end
-				else
-					local done, msg = copyFile(source, target)
-					if not done then
-						fileFailure("copy the build: %s", tostring(msg))
-					end
-					local build = buildIsOpen()
-					if openBuildFile() == entry.relative:lower() and build:HasUnsavedChanges() then
-						result.note = "The copy is the build's saved file: the open build's unsaved changes are not in it."
-					end
-				end
-			elseif action == "move" and entry.isFolder then
-				local failure = dialogLines(main.MoveFolder, main, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
-				if failure then
-					fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", t_concat(failure, " "), relative)
-				end
-			else
-				local done, msg = os.rename(source, target)
-				if not done then
-					fileFailure("%s '%s': %s", action, entry.relative, tostring(msg))
-				end
-			end
-			result.from = entry.relative
-			result.path = relative .. (entry.isFolder and "/" or "")
-		elseif action == "delete" then
-			local entry = managedEntry(args.path)
-			checkNotOpen(entry)
-			local contents = entry.isFolder and folderContents(entry.relative) or { }
-			if not args.user_agreed then
-				if contents[1] then
-					T.Fail("The folder '%s' is not empty: it holds %s. Deleting it removes it and all it holds for good (no undo or recycle bin). "
-						.. "Ask the user; pass user_agreed: true only if they agreed.", entry.relative, listed(contents, 20))
-				end
-				T.Fail("Deleting '%s' removes it for good (no undo or recycle bin). Ask the user; pass user_agreed: true only if they agreed.", entry.relative)
-			end
-			local full = main.buildPath .. entry.relative:gsub("/$", "")
-			if entry.isFolder then
-				RemoveDir(full, contents[1] ~= nil)
-				if folderExists(entry.relative) then
-					fileFailure("delete the folder '%s' (or all it holds).", entry.relative)
-				end
-				if contents[1] then
-					local shown = { }
-					for i = 1, math.min(#contents, 50) do
-						t_insert(shown, contents[i])
-					end
-					result.deletedWith = shown
-					result.deletedCount = #contents
-				end
-			else
-				local done, msg = os.remove(full)
-				if not done then
-					fileFailure("delete '%s': %s", entry.relative, tostring(msg))
-				end
-			end
-			result.path = entry.relative
-		end
+		local result = MANAGE_ACTIONS[args.action](args)
+		result.action = args.action
 		refreshBuildList()
 		return result
 	end,
