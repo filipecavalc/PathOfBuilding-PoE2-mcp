@@ -713,11 +713,9 @@ local function removeNode(spec, ref, prefix, takenOff)
 	return true
 end
 
--- Allocate a node, or change an allocated attribute node's attribute or a passive's choice, as the Tree tab
--- does: the weapon set chosen with Alt+scroll, then a click (or the attribute or choice dialog's Allocate, an
--- attribute hotkey on an allocated node, or the choice dialog a right click on an allocated passive opens).
--- record notes what it did. Returns whether it changed.
-local function allocateNode(spec, viewer, request, prefix, record)
+-- What a request asks for on a passive, checked against what the passive offers: its attribute (index, attribute) or its
+-- choice (option, choice), and the weapon set. Refuses a passive where a class or ascendancy starts.
+local function requestedPassive(spec, request, prefix)
 	local node = findNode(spec, request.node, prefix)
 	local name = clean(node.dn)
 	local index, attribute
@@ -737,18 +735,26 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if isStart(node) then
 		T.Fail("%s%s is where a class or ascendancy starts; change the class or ascendancy with build_edit.", prefix, name)
 	end
-	if option and node.alloc then
-		-- As the choice dialog a right click on an allocated passive opens, whatever weapon set it is in
-		local chosen = chosenVariant(spec, node)
-		if chosen == choice then
-			return false
-		end
-		spec:SwitchVariantNode(node.id, option.effectId)
-		spec:BuildAllDependsAndPaths()
-		t_insert(record.choicesChanged, { id = node.id, from = chosen, to = choice })
-		return true
+	return { node = node, name = name, index = index, attribute = attribute, option = option, choice = choice, weaponSet = request.weaponSet or 0 }
+end
+
+-- Make another choice on an allocated passive, as the choice dialog a right click on it opens does, whatever weapon set it
+-- is in. Returns whether it changed.
+local function changeChoice(spec, asked, record)
+	local node, choice = asked.node, asked.choice
+	local chosen = chosenVariant(spec, node)
+	if chosen == choice then
+		return false
 	end
-	local weaponSet = request.weaponSet or 0
+	spec:SwitchVariantNode(node.id, asked.option.effectId)
+	spec:BuildAllDependsAndPaths()
+	t_insert(record.choicesChanged, { id = node.id, from = chosen, to = choice })
+	return true
+end
+
+-- Fail unless the window would let the passive be picked for the weapon set asked.
+local function checkWeaponSet(spec, asked, prefix)
+	local node, name, weaponSet = asked.node, asked.name, asked.weaponSet
 	-- Alt+scroll reaches Weapon Set 3 only when the build has it
 	if weaponSet == 3 and spec.build.itemsTab:GetWeaponSetCount() < 3 then
 		T.Fail("%sThe build has no Weapon Set 3: Path of Building offers it only with 'Gain an additional Weapon Set'.", prefix)
@@ -760,30 +766,33 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if node.isOnlyWeaponSet and weaponSet == 0 then
 		T.Fail("%sThis node can only be allocated to a weapon set, but you are not in weapon set allocation mode (%s). Give 'weaponSet'.", prefix, name)
 	end
+end
+
+-- Change an allocated passive's attribute, as an attribute hotkey on it does. Returns whether it changed; fails when the
+-- passive is allocated in another weapon set than the one asked.
+local function changeAllocated(spec, asked, prefix, record)
+	local node, name, index, attribute = asked.node, asked.name, asked.index, asked.attribute
 	-- Ascendancy passives go in the main tree whatever weapon set is chosen, but for those that go only in a weapon set
 	-- (PassiveSpec:AllocNode)
-	local mode = (node.ascendancyName and not node.isOnlyWeaponSet) and 0 or weaponSet
-	if node.alloc then
-		if (node.allocMode or 0) ~= mode then
-			T.Fail("%s%s (%d) is allocated in %s; to have it in %s, remove it in the same call (removals run first).",
-				prefix, name, node.id, weaponSetName(node.allocMode), weaponSetName(mode))
-		end
-		if index and node.dn ~= attribute then
-			-- As an attribute hotkey on an allocated attribute node
-			spec:SwitchAttributeNode(node.id, index)
-			spec.attributeIndex = index
-			spec:BuildAllDependsAndPaths()
-			t_insert(record.attributesChanged, { id = node.id, from = name, to = attribute })
-			return true
-		end
-		return false
+	local mode = (node.ascendancyName and not node.isOnlyWeaponSet) and 0 or asked.weaponSet
+	if (node.allocMode or 0) ~= mode then
+		T.Fail("%s%s (%d) is allocated in %s; to have it in %s, remove it in the same call (removals run first).",
+			prefix, name, node.id, weaponSetName(node.allocMode), weaponSetName(mode))
 	end
-	if node.ascendancyName then
-		local switched = switchAscendancyFor(spec, node, prefix)
-		if switched then
-			record:AscendancySwitched(spec, switched)
-		end
+	if index and node.dn ~= attribute then
+		-- As an attribute hotkey on an allocated attribute node
+		spec:SwitchAttributeNode(node.id, index)
+		spec.attributeIndex = index
+		spec:BuildAllDependsAndPaths()
+		t_insert(record.attributesChanged, { id = node.id, from = name, to = attribute })
+		return true
 	end
+	return false
+end
+
+-- Fail unless a click would allocate the passive now, or open the dialog the request answers.
+local function checkAllocatable(spec, viewer, asked, prefix)
+	local node, name = asked.node, asked.name
 	local locked = { }
 	for _, needed in ipairs(lockedBehind(spec, node)) do
 		t_insert(locked, s_format("%s (%d)", clean(needed.dn), needed.id))
@@ -798,12 +807,18 @@ local function allocateNode(spec, viewer, request, prefix, record)
 		T.Fail("%sCannot allocate %s - connected to weapon set nodes (%s). Tip, as the window gives it: deallocate weapon set nodes in the connection path to allow allocation.",
 			prefix, globalKind(node), name)
 	end
-	if isAttributeNode(spec, node) and not index then
+	if isAttributeNode(spec, node) and not asked.index then
 		T.Fail("%s%s is an attribute node: give 'attribute' (%s), as the window's dialog asks.", prefix, name, t_concat(attributeChoices(spec, node), ", "))
 	end
-	if node.isMultipleChoiceVariant and not option then
+	if node.isMultipleChoiceVariant and not asked.option then
 		T.Fail("%s%s offers choices: give 'choice' (%s), as the window's dialog asks.", prefix, name, t_concat(variantChoices(node), ", "))
 	end
+end
+
+-- Allocate the passive in the weapon set asked, with its attribute or choice, as a click and the dialogs' Allocate do; the
+-- window's own weapon set mode is put back.
+local function allocateIn(spec, asked, prefix)
+	local node, name, weaponSet, index, option = asked.node, asked.name, asked.weaponSet, asked.index, asked.option
 	local savedMode = spec.allocMode
 	spec.allocMode = weaponSet
 	local ok, err = pcall(function()
@@ -827,6 +842,30 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if not node.alloc then
 		T.Fail("%sPath of Building did not allocate %s (%d).", prefix, name, node.id)
 	end
+end
+
+-- Allocate a node, or change an allocated attribute node's attribute or a passive's choice, as the Tree tab
+-- does: the weapon set chosen with Alt+scroll, then a click (or the attribute or choice dialog's Allocate, an
+-- attribute hotkey on an allocated node, or the choice dialog a right click on an allocated passive opens).
+-- record notes what it did. Returns whether it changed.
+local function allocateNode(spec, viewer, request, prefix, record)
+	local asked = requestedPassive(spec, request, prefix)
+	local node = asked.node
+	if asked.option and node.alloc then
+		return changeChoice(spec, asked, record)
+	end
+	checkWeaponSet(spec, asked, prefix)
+	if node.alloc then
+		return changeAllocated(spec, asked, prefix, record)
+	end
+	if node.ascendancyName then
+		local switched = switchAscendancyFor(spec, node, prefix)
+		if switched then
+			record:AscendancySwitched(spec, switched)
+		end
+	end
+	checkAllocatable(spec, viewer, asked, prefix)
+	allocateIn(spec, asked, prefix)
 	return true
 end
 
