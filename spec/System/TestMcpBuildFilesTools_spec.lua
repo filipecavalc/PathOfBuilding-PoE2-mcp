@@ -308,6 +308,77 @@ describe("MCP build file tools", function()
 			assert.is_true(#McpProtocol.Encode(one) < 4096)
 		end)
 
+		-- What the export is asked to write; answer(path) stands in for writing it.
+		local function captured(answer)
+			local writes = { }
+			local realWriteFile = BuildExportPoE2.WriteFile
+			finally(function()
+				BuildExportPoE2.WriteFile = realWriteFile
+			end)
+			BuildExportPoE2.WriteFile = function(_, path, metadata, selection)
+				table.insert(writes, { path = path, metadata = metadata, selection = selection })
+				return answer(path)
+			end
+			return writes
+		end
+
+		it("exports the skill set and item set chosen, naming them, with the item texts asked for", function()
+			local skillsTab, itemsTab = build.skillsTab, build.itemsTab
+			skillsTab:NewSkillSet(2, "Bossing")
+			itemsTab:NewItemSet(2, "Budget")
+			local writes = captured(function(path) return path end)
+			local result = ok("build_export_planner", { name = "Chosen", skill_set = "Bossing", item_set = 2, generated_item_text = false })
+			assert.are.same({ specIndex = 1, skillSetId = 2, itemSetId = 2 }, writes[1].selection)
+			assert.are.same({ "Bossing", "Budget" }, { result.skillSet, result.itemSet })
+			assert.is_false(writes[1].metadata.useGeneratedItemText)
+			ok("build_export_planner", { name = "Default" })
+			assert.are.same({ specIndex = 1, skillSetId = 1, itemSetId = 1 }, writes[2].selection)
+			assert.is_true(writes[2].metadata.useGeneratedItemText)
+		end)
+
+		it("refuses a blank name and control characters in its texts, writing nothing", function()
+			local writes = captured(function(path) return path end)
+			assert.is_truthy(fails("build_export_planner", { name = "  " }):find("Give the build a name", 1, true))
+			assert.is_truthy(fails("build_export_planner", { name = "Two\nlines" }):find("name cannot contain line breaks", 1, true))
+			assert.is_truthy(fails("build_export_planner", { name = "A", author = "Me\t" }):find("author cannot contain line breaks", 1, true))
+			assert.is_truthy(fails("build_export_planner", { name = "A", description = "bell\7" }):find("description cannot contain them (tabs and line breaks are fine)", 1, true))
+			assert.are.equals(0, #writes)
+		end)
+
+		it("refuses loadouts that would write the same file, and a build without loadouts", function()
+			build.treeTab.specList[1].title = "Boss"
+			addTree("boss")
+			local writes = captured(function(path) return path end)
+			local message = fails("build_export_planner", { name = "Mine", all_loadouts = true })
+			assert.is_truthy(message:find("Loadouts 'Boss' and 'boss' export to the same file", 1, true) and message:find("rename one of them", 1, true), message)
+			local getLoadouts = BuildExportPoE2.GetLoadouts
+			BuildExportPoE2.GetLoadouts = function() return { } end
+			message = fails("build_export_planner", { name = "Mine", all_loadouts = true })
+			BuildExportPoE2.GetLoadouts = getLoadouts
+			assert.is_truthy(message:find("This build has no loadouts", 1, true), message)
+			assert.are.equals(0, #writes)
+		end)
+
+		it("says why a file could not be written, one, some or all of them", function()
+			build.treeTab.specList[1].title = "Leveling"
+			addTree("Endgame")
+			captured(function(path)
+				if path:find("Leveling", 1, true) then
+					return path
+				end
+				return nil, "the disk is full."
+			end)
+			local result = ok("build_export_planner", { name = "Mine", all_loadouts = true })
+			assert.are.same({ "Leveling" }, result.loadouts)
+			assert.are.equals("the disk is full.", result.failed[1].error)
+			local message = fails("build_export_planner", { name = "Mine" })
+			assert.is_truthy(message:find("could not write", 1, true) and message:find("the disk is full.", 1, true), message)
+			build.treeTab.specList[1].title = "Act One"
+			build:SyncLoadouts()
+			message = fails("build_export_planner", { name = "Mine", all_loadouts = true })
+			assert.is_truthy(message:find("so none was written", 1, true) and message:find("the disk is full.", 1, true), message)
+		end)
+
 		it("stays within its limit for a build with 50 loadouts", function()
 			build.treeTab.specList[1].title = "Loadout number 1 with a long title"
 			for i = 2, 50 do

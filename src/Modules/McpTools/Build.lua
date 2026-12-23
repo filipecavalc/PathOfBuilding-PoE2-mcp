@@ -901,6 +901,112 @@ local function existingFiles(paths)
 	return found
 end
 
+-- The planner's name, author, description and item texts: the tab's choices, as its export buttons take them, with the
+-- arguments given instead. An empty name box gives the build's own name rather than the box's placeholder.
+local function plannerMetadata(build, args)
+	local importTab = build.importTab
+	local metadata = importTab:GetBuildPlannerMetadata()
+	local nameBox = importTab.controls.buildPlannerBuildName.buf
+	local buildName = (build.buildName and build.buildName:match("%S")) and build.buildName or metadata.name
+	metadata.name = plannerText(args.name, "name") or (nameBox ~= "" and nameBox or buildName)
+	metadata.author = plannerText(args.author, "author") or metadata.author
+	metadata.description = plannerText(args.description, "description", true) or metadata.description
+	if args.generated_item_text ~= nil then
+		metadata.useGeneratedItemText = args.generated_item_text
+	end
+	if not metadata.name:match("%S") then
+		T.Fail("Give the build a name ('name').")
+	end
+	return metadata
+end
+
+-- The file each loadout is written to, with the loadouts' names: every one checked before any is written, as the tab's
+-- confirmation lists them.
+local function loadoutFiles(build, path, loadouts)
+	local paths, byPath, names = { }, { }, { }
+	for _, loadout in ipairs(loadouts) do
+		local loadoutSpec = BuildExportPoE2.ResolveSelection(build, loadout)
+		local loadoutPath = BuildExportPoE2.LoadoutPath(path, loadout.fileName or loadout.name, loadoutSpec and loadoutSpec.treeVersion)
+		if byPath[loadoutPath:lower()] then
+			T.Fail("Loadouts '%s' and '%s' export to the same file (%s); rename one of them.", byPath[loadoutPath:lower()], loadout.name, loadoutPath:match("([^/\\]+)$"))
+		end
+		byPath[loadoutPath:lower()] = loadout.name
+		checkPlannerGems(build.skillsTab, loadout.skillSetId)
+		t_insert(paths, loadoutPath)
+		t_insert(names, loadout.name)
+	end
+	return paths, names
+end
+
+-- What the export of the loadouts returns: those written, and those whose file failed (WriteAllLoadouts names each
+-- failure "<file>: <why>").
+local function writtenLoadouts(paths, names, written, errors)
+	local result = { loadouts = { }, files = { } }
+	local wasWritten = { }
+	for _, writtenPath in ipairs(written) do
+		wasWritten[writtenPath] = true
+	end
+	local failed = { }
+	for index, loadoutPath in ipairs(paths) do
+		local file = loadoutPath:match("([^/\\]+)$")
+		if wasWritten[loadoutPath] then
+			t_insert(result.loadouts, names[index])
+			t_insert(result.files, file)
+		else
+			local why
+			for _, err in ipairs(errors) do
+				if err:sub(1, #file + 2) == file .. ": " then
+					why = err:sub(#file + 3)
+				end
+			end
+			t_insert(failed, { loadout = names[index], file = file, error = why or "not written" })
+		end
+	end
+	if failed[1] then
+		result.failed = failed
+		result.note = s_format("Only %d of the %d loadouts were written (in 'loadouts' and 'files'); the files in 'failed' "
+			.. "were not. Check that the folder is writable, then export again with overwrite: true.", #written, #paths)
+	end
+	return result
+end
+
+-- "Export All Loadouts": one file per loadout, each with its own sets.
+local function exportLoadouts(build, path, folder, metadata, overwrite)
+	local loadouts = BuildExportPoE2.GetLoadouts(build)
+	if not loadouts[1] then
+		T.Fail("This build has no loadouts (the Loadouts dropdown lists none); export one tree, skill set and item set instead.")
+	end
+	local paths, names = loadoutFiles(build, path, loadouts)
+	local existing = existingFiles(paths)
+	if existing[1] and not overwrite then
+		T.Fail("%d file(s) already exist in %s: %s. Choose another name, or pass overwrite: true if the user wants to replace them; nothing was written.",
+			#existing, folder, t_concat(existing, ", "))
+	end
+	local written, errors = BuildExportPoE2.WriteAllLoadouts(build, path, metadata, loadouts)
+	if not written[1] then
+		T.Fail("Path of Building could not write the files, so none was written: %s. Check that the folder exists and is writable.", t_concat(errors, "; "))
+	end
+	return writtenLoadouts(paths, names, written, errors)
+end
+
+-- "Export Selected Sets": one file with one tree, skill set and item set (selection: their index and ids).
+local function exportSelection(build, path, folder, metadata, selection, overwrite)
+	checkPlannerGems(build.skillsTab, selection.skillSetId)
+	if existingFiles({ path })[1] and not overwrite then
+		T.Fail("A file named '%s' already exists in %s. Choose another name, or pass overwrite: true if the user wants to replace it.", path:match("([^/\\]+)$"), folder)
+	end
+	local written, err = BuildExportPoE2.WriteFile(build, path, metadata, selection)
+	if not written then
+		T.Fail("Path of Building could not write %s: %s Check that the folder exists and is writable.", path, tostring(err))
+	end
+	return {
+		files = { written:match("([^/\\]+)$") },
+		tree = T.Title(build.treeTab.specList[selection.specIndex]),
+		skillSet = T.Title(build.skillsTab.skillSets[selection.skillSetId]),
+		itemSet = T.Title(build.itemsTab.itemSets[selection.itemSetId]),
+	}
+end
+
 T.Tool {
 	name = "build_export_planner",
 	title = "Export to the in-game build planner",
@@ -931,106 +1037,28 @@ T.Tool {
 	},
 	run = function(args)
 		local build = T.Build()
-		local importTab = build.importTab
-		local treeTab, skillsTab, itemsTab = build.treeTab, build.skillsTab, build.itemsTab
 		if args.all_loadouts and (args.tree ~= nil or args.skill_set ~= nil or args.item_set ~= nil) then
 			T.Fail("all_loadouts writes each loadout with its own sets; leave out tree, skill_set and item_set, or leave out all_loadouts to choose them.")
 		end
-		-- The tab's choices, as its export buttons take them, with the arguments given instead. An empty name box
-		-- gives the build's own name rather than the box's placeholder.
-		local metadata = importTab:GetBuildPlannerMetadata()
-		local nameBox = importTab.controls.buildPlannerBuildName.buf
-		local buildName = (build.buildName and build.buildName:match("%S")) and build.buildName or metadata.name
-		metadata.name = plannerText(args.name, "name") or (nameBox ~= "" and nameBox or buildName)
-		metadata.author = plannerText(args.author, "author") or metadata.author
-		metadata.description = plannerText(args.description, "description", true) or metadata.description
-		if args.generated_item_text ~= nil then
-			metadata.useGeneratedItemText = args.generated_item_text
-		end
-		if not metadata.name:match("%S") then
-			T.Fail("Give the build a name ('name').")
-		end
+		local metadata = plannerMetadata(build, args)
 		-- Not the tab's dropdowns, which go back to the first of each whenever the sets change: the sets the side bar calculates.
-		local specIndex = args.tree ~= nil and T.FindTree(build, args.tree) or treeTab.activeSpec
-		local skillSetId = args.skill_set ~= nil and T.FindSet(build, "skill", args.skill_set) or skillsTab.activeSkillSetId
-		local itemSetId = args.item_set ~= nil and T.FindSet(build, "item", args.item_set) or itemsTab.activeItemSetId
-		local spec = treeTab.specList[specIndex]
-
+		-- One statement each: their order decides which refusal comes first, and Lua promises none inside a table constructor.
+		local specIndex = args.tree ~= nil and T.FindTree(build, args.tree) or build.treeTab.activeSpec
+		local skillSetId = args.skill_set ~= nil and T.FindSet(build, "skill", args.skill_set) or build.skillsTab.activeSkillSetId
+		local itemSetId = args.item_set ~= nil and T.FindSet(build, "item", args.item_set) or build.itemsTab.activeItemSetId
+		local selection = { specIndex = specIndex, skillSetId = skillSetId, itemSetId = itemSetId }
 		-- The folder of the tab's save location (its path box), as the tab names the file.
-		local pathBox = importTab.controls.poe2ExportPath.buf
-		local path = BuildExportPoE2.BuildPath(metadata.name, spec.treeVersion, pathBox ~= "" and pathBox or nil)
+		local pathBox = build.importTab.controls.poe2ExportPath.buf
+		local treeVersion = build.treeTab.specList[selection.specIndex].treeVersion
+		local path = BuildExportPoE2.BuildPath(metadata.name, treeVersion, pathBox ~= "" and pathBox or nil)
 		local folder = path:match("^(.*[/\\])") or ""
-		local result = { name = metadata.name, folder = folder }
-
+		local result
 		if args.all_loadouts then
-			local loadouts = BuildExportPoE2.GetLoadouts(build)
-			if not loadouts[1] then
-				T.Fail("This build has no loadouts (the Loadouts dropdown lists none); export one tree, skill set and item set instead.")
-			end
-			-- Every file is checked before any is written, as the tab's confirmation lists them.
-			local paths, byPath, names = { }, { }, { }
-			for _, loadout in ipairs(loadouts) do
-				local loadoutSpec = BuildExportPoE2.ResolveSelection(build, loadout)
-				local loadoutPath = BuildExportPoE2.LoadoutPath(path, loadout.fileName or loadout.name, loadoutSpec and loadoutSpec.treeVersion)
-				if byPath[loadoutPath:lower()] then
-					T.Fail("Loadouts '%s' and '%s' export to the same file (%s); rename one of them.", byPath[loadoutPath:lower()], loadout.name, loadoutPath:match("([^/\\]+)$"))
-				end
-				byPath[loadoutPath:lower()] = loadout.name
-				checkPlannerGems(skillsTab, loadout.skillSetId)
-				t_insert(paths, loadoutPath)
-				t_insert(names, loadout.name)
-			end
-			local existing = existingFiles(paths)
-			if existing[1] and not args.overwrite then
-				T.Fail("%d file(s) already exist in %s: %s. Choose another name, or pass overwrite: true if the user wants to replace them; nothing was written.",
-					#existing, folder, t_concat(existing, ", "))
-			end
-			local written, errors = BuildExportPoE2.WriteAllLoadouts(build, path, metadata, loadouts)
-			if not written[1] then
-				T.Fail("Path of Building could not write the files, so none was written: %s. Check that the folder exists and is writable.", t_concat(errors, "; "))
-			end
-			-- The loadouts written, and those whose file failed (WriteAllLoadouts names each failure "<file>: <why>")
-			local wasWritten = { }
-			for _, writtenPath in ipairs(written) do
-				wasWritten[writtenPath] = true
-			end
-			result.loadouts, result.files = { }, { }
-			local failed = { }
-			for index, loadoutPath in ipairs(paths) do
-				local file = loadoutPath:match("([^/\\]+)$")
-				if wasWritten[loadoutPath] then
-					t_insert(result.loadouts, names[index])
-					t_insert(result.files, file)
-				else
-					local why
-					for _, err in ipairs(errors) do
-						if err:sub(1, #file + 2) == file .. ": " then
-							why = err:sub(#file + 3)
-						end
-					end
-					t_insert(failed, { loadout = names[index], file = file, error = why or "not written" })
-				end
-			end
-			if failed[1] then
-				result.failed = failed
-				result.note = s_format("Only %d of the %d loadouts were written (in 'loadouts' and 'files'); the files in 'failed' "
-					.. "were not. Check that the folder is writable, then export again with overwrite: true.", #written, #paths)
-			end
+			result = exportLoadouts(build, path, folder, metadata, args.overwrite)
 		else
-			checkPlannerGems(skillsTab, skillSetId)
-			if existingFiles({ path })[1] and not args.overwrite then
-				T.Fail("A file named '%s' already exists in %s. Choose another name, or pass overwrite: true if the user wants to replace it.", path:match("([^/\\]+)$"), folder)
-			end
-			local written, err = BuildExportPoE2.WriteFile(build, path, metadata, { specIndex = specIndex, skillSetId = skillSetId, itemSetId = itemSetId })
-			if not written then
-				T.Fail("Path of Building could not write %s: %s Check that the folder exists and is writable.", path, tostring(err))
-			end
-			result.files = { written:match("([^/\\]+)$") }
-			result.tree = T.Title(spec)
-			result.skillSet = T.Title(skillsTab.skillSets[skillSetId])
-			result.itemSet = T.Title(itemsTab.itemSets[itemSetId])
+			result = exportSelection(build, path, folder, metadata, selection, args.overwrite)
 		end
-		result.leftOut = PLANNER_LEFT_OUT
+		result.name, result.folder, result.leftOut = metadata.name, folder, PLANNER_LEFT_OUT
 		return result
 	end,
 }
