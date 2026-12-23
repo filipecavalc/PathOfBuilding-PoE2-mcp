@@ -394,6 +394,49 @@ local META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 -- How long (ms) a 2026-07-28 client may reuse list results.
 local LIST_TTL_MS = 5 * 60 * 1000
 
+-- Why a request is refused before its body is read: { status, message, headers }, or nil. Host and Origin come first, so a
+-- web page learns nothing else; then the token, before anything of the body.
+local function refusedRequest(server, request)
+	local headers = request.headers
+	if not server:HostAllowed(headers["host"]) then
+		return { status = 403, message = "Host must be 127.0.0.1 or localhost with this server's port" }
+	elseif not server:OriginAllowed(headers["origin"]) then
+		return { status = 403, message = "Origin not allowed" }
+	elseif request.path:match("^[^?]*") ~= M.ENDPOINT then
+		return { status = 404, message = "not found; the MCP endpoint is " .. M.ENDPOINT }
+	elseif request.method ~= "POST" then
+		-- No server-initiated stream (GET) and no sessions to end (DELETE).
+		return { status = 405, message = "only POST is supported", headers = { Allow = "POST" } }
+	elseif not server:Authorized(headers["authorization"]) then
+		return { status = 401, headers = { ["WWW-Authenticate"] = 'Bearer realm="' .. server.options.serverInfo.title .. '"' },
+			message = "missing or wrong bearer token; " .. server.options.tokenHint .. ", and send it as 'Authorization: Bearer <token>'" }
+	elseif not (headers["content-type"] or ""):lower():match("^application/json") then
+		return { status = 415, message = "Content-Type must be application/json" }
+	end
+end
+
+-- The JSON-RPC message in a request's body, or nil and why it is not one: { code, message }.
+local function readMessage(body)
+	local message, decodeErr = M.Decode(body)
+	if message == nil then
+		return nil, { code = PARSE_ERROR, message = "invalid JSON: " .. tostring(decodeErr) }
+	elseif isArray(message) and message[1] ~= nil then
+		return nil, { code = INVALID_REQUEST, message = "JSON-RPC batches are not supported; send one message per request" }
+	elseif not isObject(message) or message.jsonrpc ~= "2.0" then
+		return nil, { code = INVALID_REQUEST, message = "expected a JSON-RPC 2.0 message" }
+	end
+	return message
+end
+
+-- What is wrong with the envelope of a message that asks for an answer: { code, message }, or nil.
+local function envelopeError(message)
+	if type(message.id) ~= "string" and type(message.id) ~= "number" then
+		return { code = INVALID_REQUEST, message = "id must be a string or a number" }
+	elseif message.params ~= nil and not isObject(message.params) then
+		return { code = INVALID_PARAMS, message = "params must be an object" }
+	end
+end
+
 --- Handle one HTTP request. Calls respond(response) exactly once, possibly on
 --- a later frame (tool calls may finish later). response = { status, headers, body }
 function Server:HandleHttp(request, respond)
@@ -420,43 +463,20 @@ function Server:HandleHttp(request, respond)
 	end
 
 	local headers = request.headers
-	if not self:HostAllowed(headers["host"]) then
-		return fail(403, INVALID_REQUEST, "Host must be 127.0.0.1 or localhost with this server's port")
-	end
-	if not self:OriginAllowed(headers["origin"]) then
-		return fail(403, INVALID_REQUEST, "Origin not allowed")
-	end
-	if request.path:match("^[^?]*") ~= M.ENDPOINT then
-		return fail(404, INVALID_REQUEST, "not found; the MCP endpoint is " .. M.ENDPOINT)
-	end
-	if request.method ~= "POST" then
-		-- No server-initiated stream (GET) and no sessions to end (DELETE).
-		local response = jsonResponse(405, rpcError(nil, INVALID_REQUEST, "only POST is supported"), { Allow = "POST" })
-		if request.method == "GET" then
+	local refused = refusedRequest(self, request)
+	if refused then
+		if refused.status == 405 and request.method == "GET" then
 			-- Clients ask for the optional event stream after connecting; 405 is the expected answer.
 			logEntry.method = "GET"
 			logEntry.ok = true
 			logEntry.message = "no event stream; this server answers POST only"
-			return reply(response)
+			return reply(jsonResponse(405, rpcError(nil, INVALID_REQUEST, refused.message), refused.headers))
 		end
-		return fail(405, INVALID_REQUEST, "only POST is supported", { Allow = "POST" })
+		return fail(refused.status, INVALID_REQUEST, refused.message, refused.headers)
 	end
-	if not self:Authorized(headers["authorization"]) then
-		return fail(401, INVALID_REQUEST, "missing or wrong bearer token; " .. self.options.tokenHint .. ", and send it as 'Authorization: Bearer <token>'",
-			{ ["WWW-Authenticate"] = 'Bearer realm="' .. self.options.serverInfo.title .. '"' })
-	end
-	if not (headers["content-type"] or ""):lower():match("^application/json") then
-		return fail(415, INVALID_REQUEST, "Content-Type must be application/json")
-	end
-	local message, decodeErr = M.Decode(request.body)
-	if message == nil then
-		return fail(400, PARSE_ERROR, "invalid JSON: " .. tostring(decodeErr))
-	end
-	if isArray(message) and message[1] ~= nil then
-		return fail(400, INVALID_REQUEST, "JSON-RPC batches are not supported; send one message per request")
-	end
-	if not isObject(message) or message.jsonrpc ~= "2.0" then
-		return fail(400, INVALID_REQUEST, "expected a JSON-RPC 2.0 message")
+	local message, unreadable = readMessage(request.body)
+	if not message then
+		return fail(400, unreadable.code, unreadable.message)
 	end
 	local headerVersion = headers["mcp-protocol-version"]
 	if message.method == nil then
@@ -474,15 +494,11 @@ function Server:HandleHttp(request, respond)
 		-- Notifications (notifications/initialized, notifications/cancelled, ...) need no answer.
 		return reply({ status = 202, headers = { }, body = "" })
 	end
-	if type(message.id) ~= "string" and type(message.id) ~= "number" then
-		return fail(400, INVALID_REQUEST, "id must be a string or a number")
+	local wrong = envelopeError(message)
+	if wrong then
+		return fail(400, wrong.code, wrong.message)
 	end
-	local id = message.id
-	local params = message.params
-	if params ~= nil and not isObject(params) then
-		return fail(400, INVALID_PARAMS, "params must be an object")
-	end
-	params = params or M.Object()
+	local id, params = message.id, message.params or M.Object()
 
 	if message.method == "tools/call" or message.method == "prompts/get" then
 		logEntry.detail = params.name
