@@ -252,6 +252,35 @@ describe("MCP minion library tool", function()
 			assert.is_nil(main.popups[1])
 		end)
 
+		it("shows the stats at the gem level asked for, and says what it searched for", function()
+			local id = recommended("recommendedSpectre")[1]
+			local spectre = build.data.minions[id]
+			local result = ok("skills_minions", { action = "search", library = "spectre", search = spectre.name, gemLevel = 10 })
+			assert.are.equals(10, result.gemLevel)
+			assert.are.equals(spectre.name, result.search)
+			assert.are.same({ "Beast", "Humanoid", "Eldritch", "Construct", "Demon", "Undead" }, result.types)
+			-- The stats panel at gem level 10, as UpdateMinionDisplay works it out
+			local life = build.data.monsterAllyLifeTable[20] * spectre.life
+			assert.are.equals(round(life - life * (spectre.energyShield or 0)), result.monsters[1].life)
+			result = ok("skills_minions", { action = "search", library = "spectre", types = { "Undead", "Demon" } })
+			assert.are.equals(20, result.gemLevel)
+			assert.are.same({ "Undead", "Demon" }, result.types)
+			assert.is_nil(result.search)
+		end)
+
+		it("leaves control characters out of the search, as the search box does", function()
+			local name = build.data.minions[recommended("recommendedSpectre")[1]].name
+			local result = ok("skills_minions", { action = "search", library = "spectre", search = name:sub(1, 3) .. "\n" .. name:sub(4) .. "\t" })
+			assert.are.equals(name, result.search)
+			assert.is_true(result.page.total > 0)
+		end)
+
+		it("searches for text with characters that mean something in Lua's patterns, finding nothing", function()
+			for _, text in ipairs({ "(", "[a", "100%", "a.b*" }) do
+				assert.are.equals(0, ok("skills_minions", { action = "search", library = "spectre", search = text }).page.total, text)
+			end
+		end)
+
 		it("marks the monsters already in the build", function()
 			local id = recommended("recommendedSpectre")[1]
 			table.insert(build.spectreList, id)
@@ -338,6 +367,25 @@ describe("MCP minion library tool", function()
 			assert.is_truthy(fails("skills_minions", { action = "list", monsters = { "x" } }):find("for add and remove", 1, true))
 			assert.is_truthy(fails("skills_minions", { action = "list", search = "x" }):find("for search", 1, true))
 			assert.is_truthy(fails("skills_minions", { action = "search" }):find("Say which library", 1, true))
+		end)
+
+		it("says what it did, and what the library holds when a monster is not in it", function()
+			local ids = recommended("recommendedSpectre")
+			local first, second = build.data.minions[ids[1]].name, build.data.minions[ids[2]].name
+			local result = ok("skills_minions", { action = "add", library = "spectre", monsters = { ids[1], ids[2] } })
+			assert.are.equals("Added " .. first .. ", " .. second .. " to the spectre library.", result.done)
+			local message = fails("skills_minions", { action = "remove", library = "spectre", monsters = { "Nothing Like This Monster" } })
+			assert.is_truthy(message:find("(it has " .. first .. ", " .. second .. ")", 1, true), message)
+			result = ok("skills_minions", { action = "remove", library = "spectre", monsters = { ids[1] } })
+			assert.are.equals("Removed " .. first .. " from the spectre library.", result.done)
+		end)
+
+		it("refuses a gem level and paging for add and remove, and says the gem level a list was read at", function()
+			for _, args in ipairs({ { gemLevel = 10 }, { limit = 5 }, { offset = 5 } }) do
+				args.action, args.library, args.monsters = "add", "spectre", { "x" }
+				assert.is_truthy(fails("skills_minions", args):find("are for list and search", 1, true))
+			end
+			assert.are.equals(10, ok("skills_minions", { action = "list", gemLevel = 10 }).gemLevel)
 		end)
 
 		it("refuses while the user has a dialog open", function()
