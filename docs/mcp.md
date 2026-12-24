@@ -186,7 +186,7 @@ Path of Building's own CopyFolder and MoveFolder), and `build_upload` through th
   (Ctrl+Z), and the new tree, as other tree list changes, has no undo. The files come 50 at a time (up to 100).
   Measured: with names as long as a file name can be, 12.7 KB for 50 files and 25.3 KB for 100; a real build's tree and
   skills, 1.1 KB.
-- `builds_manage` takes paths as `builds_list` returns them and keeps them inside the builds folder (no `..`, drive or
+- `builds_manage` takes paths as `builds_list` returns them and keeps them inside the builds folder (no `..`, `./`, drive or
   wildcards); names lose the characters a file name cannot have, as the list's name boxes do. Nothing replaces an
   existing build or folder (where the list's paste would add "[2]" to the name, the tool refuses instead), and a folder
   cannot be copied or moved into itself. A folder copy or move that fails partway says so: part of it may already be
