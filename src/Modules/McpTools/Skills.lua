@@ -1440,6 +1440,151 @@ end
 -- the 20 largest together) and a page of 50 at most 34 KB. A build's libraries hold a few monsters.
 local MINIONS_MAX_BYTES = 40 * 1024
 
+-- Fail unless a call's arguments go with its action.
+local function checkMinionArguments(args)
+	local action = args.action
+	if action ~= "search" then
+		for _, key in ipairs({ "search", "searchMode", "types", "showAll", "sort" }) do
+			if args[key] ~= nil then
+				T.Fail("'%s' is for search.", key)
+			end
+		end
+	end
+	local changes = action == "add" or action == "remove"
+	if changes ~= (args.monsters ~= nil) then
+		T.Fail(changes and s_format("Give the monsters to %s ('monsters': names or ids).", action) or "'monsters' is for add and remove.")
+	end
+	if changes and (args.gemLevel or args.limit or args.offset) then
+		T.Fail("'gemLevel', 'limit' and 'offset' are for list and search.")
+	end
+	if action ~= "list" and not args.library then
+		T.Fail("Say which library ('library': spectre or beast).")
+	end
+end
+
+-- Set a library dialog's filters, sort and Gem Level as the search asks; returns the search box's text.
+local function filterLibrary(controls, args)
+	local source = controls.source
+	if args.types then
+		if args.library == "beast" then
+			T.Fail("The Beast Library offers only beasts; 'types' is for the spectre library.")
+		end
+		for _, monsterType in ipairs(MONSTER_TYPES) do
+			T.Tick(controls["sortMonsterCheckbox" .. monsterType], isValueInArray(args.types, monsterType) ~= nil)
+		end
+	end
+	if args.showAll then
+		T.Tick(controls.sortMonsterCheckboxShowAll, true)
+	end
+	if args.searchMode then
+		pickLibraryChoice(source.controls.searchModeDropDown, args.searchMode)
+	end
+	if args.sort then
+		pickLibraryChoice(source.controls.sortModeDropDown, "Sort by " .. args.sort)
+	end
+	-- As the search box filters what is typed
+	local search = (args.search or ""):gsub("%c", "")
+	if search ~= "" then
+		source.controls.searchText:SetText(search, true)
+	end
+	if args.gemLevel then
+		controls.minionGemLevel:SetText(tostring(args.gemLevel), true)
+	end
+	return search
+end
+
+-- Add monsters to the dialog's copy of the library, among every monster it offers, recommended or not; returns their names.
+local function addMonsters(build, controls, library, refs)
+	local info, done = MINION_LIBRARIES[library], { }
+	T.Tick(controls.sortMonsterCheckboxShowAll, true)
+	local source = controls.source
+	for n, ref in ipairs(refs) do
+		local where = s_format("monsters[%d]: ", n - 1)
+		local index = findLibraryMonster(build.data.minions, source.list, ref, s_format("%sThe %s offers no monster '%s'%s.",
+			where, info.title, ref, library == "beast" and " (it offers only beasts)" or ""))
+		source:SelectIndex(index)
+		local id = source.selValue
+		if not source.controls.add.enabled() then
+			T.Fail("%s%s is already in the build's %s library.", where, build.data.minions[id].name, info.word)
+		end
+		source.controls.add.onClick()
+		t_insert(done, build.data.minions[id].name)
+	end
+	return done
+end
+
+-- Take monsters out of the dialog's copy of the library; returns their names.
+local function removeMonsters(build, controls, library, refs)
+	local info, inBuild, done = MINION_LIBRARIES[library], controls.list, { }
+	for n, ref in ipairs(refs) do
+		local where = s_format("monsters[%d]: ", n - 1)
+		local names = { }
+		for _, id in ipairs(inBuild.list) do
+			t_insert(names, build.data.minions[id].name)
+		end
+		local index = findLibraryMonster(build.data.minions, inBuild.list, ref, s_format("%s'%s' is not in the build's %s library%s.",
+			where, ref, info.word, names[1] and (" (it has " .. t_concat(names, ", ") .. ")") or ", which is empty"))
+		inBuild:SelectIndex(index)
+		t_insert(done, build.data.minions[inBuild.selValue].name)
+		inBuild.controls.delete.onClick()
+	end
+	return done
+end
+
+-- Change the build's library as the dialog's Add and Remove buttons and its Save do: nothing changes until Save.
+local function changeLibrary(build, args, ctx)
+	local library = args.library
+	local info, adding = MINION_LIBRARIES[library], args.action == "add"
+	local controls = openMinionLibrary(build, library)
+	local done = (adding and addMonsters or removeMonsters)(build, controls, library, args.monsters)
+	controls.save.onClick()
+	ctx:Changed()
+	return {
+		library = library,
+		done = s_format("%s %s %s the %s library.", adding and "Added" or "Removed", t_concat(done, ", "), adding and "to" or "from", info.word),
+		[info.plural] = libraryNames(build, library),
+	}
+end
+
+-- skills_minions' actions: each takes the build, the arguments and the call's ctx, and returns the result.
+local MINION_ACTIONS = { add = changeLibrary, remove = changeLibrary }
+
+function MINION_ACTIONS.list(build, args)
+	local result = { gemLevel = args.gemLevel or LIBRARY_GEM_LEVEL }
+	for _, name in ipairs({ "spectre", "beast" }) do
+		if not args.library or args.library == name then
+			local controls = openMinionLibrary(build, name)
+			if args.gemLevel then
+				controls.minionGemLevel:SetText(tostring(args.gemLevel), true)
+			end
+			local monsters, paging = libraryPage(controls, controls.list, args, 20, 50)
+			controls.cancel.onClick()
+			result[MINION_LIBRARIES[name].plural] = { monsters = monsters, page = paging }
+		end
+	end
+	return result
+end
+
+function MINION_ACTIONS.search(build, args)
+	local library = args.library
+	local controls = openMinionLibrary(build, library)
+	local source = controls.source
+	local search = filterLibrary(controls, args)
+	local monsters, paging = libraryPage(controls, source, args, 20, 50)
+	controls.cancel.onClick()
+	return {
+		library = library,
+		search = search ~= "" and search or nil,
+		searchMode = MINION_SEARCH_MODES[source.controls.searchModeDropDown.selIndex],
+		types = library == "spectre" and T.Array(args.types or MONSTER_TYPES) or nil,
+		showAll = args.showAll or false,
+		sort = args.sort or MINION_SORTS[1],
+		gemLevel = args.gemLevel or LIBRARY_GEM_LEVEL,
+		monsters = monsters,
+		page = paging,
+	}
+end
+
 T.Tool {
 	name = "skills_minions",
 	title = "Manage the spectre and beast libraries",
@@ -1481,122 +1626,7 @@ T.Tool {
 	run = function(args, ctx)
 		local build = T.Build()
 		build:ProcessBuildFlag()
-		local action, library = args.action, args.library
-		if action ~= "search" then
-			for _, key in ipairs({ "search", "searchMode", "types", "showAll", "sort" }) do
-				if args[key] ~= nil then
-					T.Fail("'%s' is for search.", key)
-				end
-			end
-		end
-		local changes = action == "add" or action == "remove"
-		if changes ~= (args.monsters ~= nil) then
-			T.Fail(changes and s_format("Give the monsters to %s ('monsters': names or ids).", action) or "'monsters' is for add and remove.")
-		end
-		if changes and (args.gemLevel or args.limit or args.offset) then
-			T.Fail("'gemLevel', 'limit' and 'offset' are for list and search.")
-		end
-		if action ~= "list" and not library then
-			T.Fail("Say which library ('library': spectre or beast).")
-		end
-		if action == "list" then
-			local result = { gemLevel = args.gemLevel or LIBRARY_GEM_LEVEL }
-			for _, name in ipairs({ "spectre", "beast" }) do
-				if not library or library == name then
-					local controls = openMinionLibrary(build, name)
-					if args.gemLevel then
-						controls.minionGemLevel:SetText(tostring(args.gemLevel), true)
-					end
-					local monsters, paging = libraryPage(controls, controls.list, args, 20, 50)
-					controls.cancel.onClick()
-					result[MINION_LIBRARIES[name].plural] = { monsters = monsters, page = paging }
-				end
-			end
-			return result
-		end
-		local info = MINION_LIBRARIES[library]
-		local controls = openMinionLibrary(build, library)
-		if action == "search" then
-			local source = controls.source
-			if args.types then
-				if library == "beast" then
-					T.Fail("The Beast Library offers only beasts; 'types' is for the spectre library.")
-				end
-				for _, monsterType in ipairs(MONSTER_TYPES) do
-					T.Tick(controls["sortMonsterCheckbox" .. monsterType], isValueInArray(args.types, monsterType) ~= nil)
-				end
-			end
-			if args.showAll then
-				T.Tick(controls.sortMonsterCheckboxShowAll, true)
-			end
-			if args.searchMode then
-				pickLibraryChoice(source.controls.searchModeDropDown, args.searchMode)
-			end
-			if args.sort then
-				pickLibraryChoice(source.controls.sortModeDropDown, "Sort by " .. args.sort)
-			end
-			-- As the search box filters what is typed
-			local search = (args.search or ""):gsub("%c", "")
-			if search ~= "" then
-				source.controls.searchText:SetText(search, true)
-			end
-			if args.gemLevel then
-				controls.minionGemLevel:SetText(tostring(args.gemLevel), true)
-			end
-			local monsters, paging = libraryPage(controls, source, args, 20, 50)
-			controls.cancel.onClick()
-			return {
-				library = library,
-				search = search ~= "" and search or nil,
-				searchMode = MINION_SEARCH_MODES[source.controls.searchModeDropDown.selIndex],
-				types = library == "spectre" and T.Array(args.types or MONSTER_TYPES) or nil,
-				showAll = args.showAll or false,
-				sort = args.sort or MINION_SORTS[1],
-				gemLevel = args.gemLevel or LIBRARY_GEM_LEVEL,
-				monsters = monsters,
-				page = paging,
-			}
-		end
-		-- Add and remove act on the dialog's copy of the library: nothing changes until Save.
-		local inBuild = controls.list
-		local done = { }
-		if action == "add" then
-			-- Every monster the library offers, recommended or not
-			T.Tick(controls.sortMonsterCheckboxShowAll, true)
-			local source = controls.source
-			for n, ref in ipairs(args.monsters) do
-				local where = s_format("monsters[%d]: ", n - 1)
-				local index = findLibraryMonster(build.data.minions, source.list, ref, s_format("%sThe %s offers no monster '%s'%s.",
-					where, info.title, ref, library == "beast" and " (it offers only beasts)" or ""))
-				source:SelectIndex(index)
-				local id = source.selValue
-				if not source.controls.add.enabled() then
-					T.Fail("%s%s is already in the build's %s library.", where, build.data.minions[id].name, info.word)
-				end
-				source.controls.add.onClick()
-				t_insert(done, build.data.minions[id].name)
-			end
-		else
-			for n, ref in ipairs(args.monsters) do
-				local where = s_format("monsters[%d]: ", n - 1)
-				local names = { }
-				for _, id in ipairs(inBuild.list) do
-					t_insert(names, build.data.minions[id].name)
-				end
-				local index = findLibraryMonster(build.data.minions, inBuild.list, ref, s_format("%s'%s' is not in the build's %s library%s.",
-					where, ref, info.word, names[1] and (" (it has " .. t_concat(names, ", ") .. ")") or ", which is empty"))
-				inBuild:SelectIndex(index)
-				t_insert(done, build.data.minions[inBuild.selValue].name)
-				inBuild.controls.delete.onClick()
-			end
-		end
-		controls.save.onClick()
-		ctx:Changed()
-		return {
-			library = library,
-			done = s_format("%s %s %s the %s library.", action == "add" and "Added" or "Removed", t_concat(done, ", "),
-				action == "add" and "to" or "from", info.word),
-			[info.plural] = libraryNames(build, library),
-		}
+		checkMinionArguments(args)
+		return MINION_ACTIONS[args.action](build, args, ctx)
 	end,
 }

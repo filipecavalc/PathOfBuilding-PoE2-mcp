@@ -438,6 +438,49 @@ describe("MCP Compare tools", function()
 			assert.are.equals(2, compareTab().activeCompareIndex)
 		end)
 
+		it("gives an immunity only one side has, without a difference or a colon after its name", function()
+			newBuild()
+			frame()
+			local plain = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			equip("Rarity: RARE\nTest Pendant\nCrimson Amulet\nImplicits: 0\nChaos Inoculation", "Amulet")
+			ok("compare_set", { add = { code = codeOf(plain), name = "Plain" } })
+			local rows = ok("compare_get").stats.rows
+			assert.are.same({ stat = "Chaos Resistance", yours = "Immune", compared = "-" }, row(rows, "Chaos Resistance"))
+			for _, entry in ipairs(rows) do
+				assert.is_nil(entry.stat:find(":$"), entry.stat)
+			end
+		end)
+
+		it("gives the minion's stats for a side whose main skill is a minion skill, as the tab does", function()
+			newBuild()
+			frame()
+			local plain = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Raise Zombie 20/0  1")
+			frame()
+			local minions = build:SaveDB("code")
+			local minionLife = build.calcsTab.mainEnv.minion.output.Life
+			assert.are_not.equals(minionLife, build.calcsTab.mainOutput.Life)
+			local function number(text)
+				return tonumber((text:gsub(",", "")))
+			end
+			ok("compare_set", { add = { code = codeOf(plain), name = "Plain" } })
+			local life = row(ok("compare_get", { onlyDifferences = false }).stats.rows, "Total Life")
+			assert.are.equals(minionLife, number(life.yours))
+			assert.are.equals(compareTab().compareEntries[1].calcsTab.mainOutput.Life, number(life.compared))
+			-- And the other way round
+			build.abortSave = true
+			newBuild()
+			frame()
+			ok("compare_set", { add = { code = codeOf(minions), name = "Minions" } })
+			life = row(ok("compare_get", { onlyDifferences = false }).stats.rows, "Total Life")
+			assert.are.equals(build.calcsTab.mainOutput.Life, number(life.yours))
+			assert.are.equals(minionLife, number(life.compared))
+		end)
+
 		it("has no stats without comparisons", function()
 			local result = ok("compare_get")
 			assert.are.equals(0, #result.comparisons)
@@ -623,6 +666,30 @@ describe("MCP Compare tools", function()
 			local spark = skills.groups[2]
 			assert.is_nil(spark.yours)
 			assert.are.equals(2, spark.compared.group)
+		end)
+
+		it("lists a gem both have once, at each side's level, then what only this side has, then what it lacks by name", function()
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1\nUnleash 1/0  1\nMagnified Area I 1/0  1\nFireball 7/0  1\nControlled Destruction 1/0  1\nSpell Echo 1/0  1")
+			frame()
+			local xml = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Pierce I 1/0  1\nFireball 19/0  1\nArcane Tempo 1/0  1\nFireball 3/0  1")
+			frame()
+			ok("compare_set", { add = { code = codeOf(xml) } })
+			local group = ok("compare_get", { sections = { "skills" } }).skills.groups[1]
+			local function gems(side)
+				local names = { }
+				for i, gem in ipairs(group[side].gems) do
+					names[i] = gem:gsub(" [%d/]+$", "")
+				end
+				return names
+			end
+			assert.are.equals("Fireball 19/0", group.yours.gems[1])
+			assert.are.equals("Fireball 20/0", group.compared.gems[1])
+			assert.are.same({ "Fireball", "+ Pierce I", "+ Arcane Tempo", "- Controlled Destruction", "- Magnified Area I", "- Spell Echo", "- Unleash" }, gems("yours"))
+			assert.are.same({ "Fireball", "+ Unleash", "+ Magnified Area I", "+ Controlled Destruction", "+ Spell Echo", "- Arcane Tempo", "- Pierce I" }, gems("compared"))
 		end)
 
 		it("leaves out groups that are the same", function()
@@ -986,6 +1053,51 @@ describe("MCP Compare tools", function()
 			local section = find(all.options, "var", "usePowerCharges").section
 			local first = find(all.options, "section", section)
 			assert.are_not.equals(first.yours, first.compared)
+		end)
+
+		it("gives a subsection's own line, the rows only one side has, and only the sections the build's skill has", function()
+			newBuild()
+			frame()
+			local plain = build:SaveDB("code")
+			build.abortSave = true
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
+			frame()
+			ok("compare_set", { add = { code = codeOf(plain) } })
+			local rows = ok("compare_get", { sections = { "calcs" }, limit = 200 }).calcs.rows
+			local rate
+			for _, entry in ipairs(rows) do
+				if entry.section == "Attack/Cast Rate" and not entry.label then
+					rate = entry
+				end
+			end
+			assert.is_truthy(rate and rate.yours:find("/s$") and rate.compared:find("/s$"), "no line of the section's own")
+			assert.are.equals("1", find(rows, "label", "Projectile Count").yours)
+			assert.is_true((find(rows, "label", "Projectile Count").compared or "") == "")
+			local all = ok("compare_get", { sections = { "calcs" }, onlyDifferences = false, limit = 200 }).calcs
+			assert.is_truthy(find(all.rows, "section", "Attack/Cast Rate"))
+			-- The Calcs tab hides its Bleed and Accuracy sections for Fireball
+			assert.is_nil(find(all.rows, "section", "Bleed"))
+			assert.is_nil(find(all.rows, "section", "Accuracy"))
+		end)
+
+		it("gives the minion's numbers when the Calcs tab shows them", function()
+			newBuild()
+			build.skillsTab:PasteSocketGroup("Raise Zombie 20/0  1")
+			frame()
+			ok("compare_set", { add = { current = true } })
+			local function life()
+				for _, entry in ipairs(ok("compare_get", { sections = { "calcs" }, onlyDifferences = false, calcsFilter = "life", limit = 200 }).calcs.rows) do
+					if entry.label == "Total" and entry.section == "Life" then
+						return entry
+					end
+				end
+			end
+			local player = life()
+			build.calcsTab.input.showMinion = true
+			local minion = life()
+			assert.are.equals(player.compared, minion.compared)
+			assert.are_not.equals(player.yours, minion.yours)
 		end)
 
 		it("gives every Calcs row when asked", function()

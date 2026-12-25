@@ -906,6 +906,112 @@ local function existingFiles(paths)
 	return found
 end
 
+-- The planner's name, author, description and item texts: the tab's choices, as its export buttons take them, with the
+-- arguments given instead. An empty name box gives the build's own name rather than the box's placeholder.
+local function plannerMetadata(build, args)
+	local importTab = build.importTab
+	local metadata = importTab:GetBuildPlannerMetadata()
+	local nameBox = importTab.controls.buildPlannerBuildName.buf
+	local buildName = (build.buildName and build.buildName:match("%S")) and build.buildName or metadata.name
+	metadata.name = plannerText(args.name, "name") or (nameBox ~= "" and nameBox or buildName)
+	metadata.author = plannerText(args.author, "author") or metadata.author
+	metadata.description = plannerText(args.description, "description", true) or metadata.description
+	if args.generated_item_text ~= nil then
+		metadata.useGeneratedItemText = args.generated_item_text
+	end
+	if not metadata.name:match("%S") then
+		T.Fail("Give the build a name ('name').")
+	end
+	return metadata
+end
+
+-- The file each loadout is written to, with the loadouts' names: every one checked before any is written, as the tab's
+-- confirmation lists them.
+local function loadoutFiles(build, path, loadouts)
+	local paths, byPath, names = { }, { }, { }
+	for _, loadout in ipairs(loadouts) do
+		local loadoutSpec = BuildExportPoE2.ResolveSelection(build, loadout)
+		local loadoutPath = BuildExportPoE2.LoadoutPath(path, loadout.fileName or loadout.name, loadoutSpec and loadoutSpec.treeVersion)
+		if byPath[loadoutPath:lower()] then
+			T.Fail("Loadouts '%s' and '%s' export to the same file (%s); rename one of them.", byPath[loadoutPath:lower()], loadout.name, loadoutPath:match("([^/\\]+)$"))
+		end
+		byPath[loadoutPath:lower()] = loadout.name
+		checkPlannerGems(build.skillsTab, loadout.skillSetId)
+		t_insert(paths, loadoutPath)
+		t_insert(names, loadout.name)
+	end
+	return paths, names
+end
+
+-- What the export of the loadouts returns: those written, and those whose file failed (WriteAllLoadouts names each
+-- failure "<file>: <why>").
+local function writtenLoadouts(paths, names, written, errors)
+	local result = { loadouts = { }, files = { } }
+	local wasWritten = { }
+	for _, writtenPath in ipairs(written) do
+		wasWritten[writtenPath] = true
+	end
+	local failed = { }
+	for index, loadoutPath in ipairs(paths) do
+		local file = loadoutPath:match("([^/\\]+)$")
+		if wasWritten[loadoutPath] then
+			t_insert(result.loadouts, names[index])
+			t_insert(result.files, file)
+		else
+			local why
+			for _, err in ipairs(errors) do
+				if err:sub(1, #file + 2) == file .. ": " then
+					why = err:sub(#file + 3)
+				end
+			end
+			t_insert(failed, { loadout = names[index], file = file, error = why or "not written" })
+		end
+	end
+	if failed[1] then
+		result.failed = failed
+		result.note = s_format("Only %d of the %d loadouts were written (in 'loadouts' and 'files'); the files in 'failed' "
+			.. "were not. Check that the folder is writable, then export again with overwrite: true.", #written, #paths)
+	end
+	return result
+end
+
+-- "Export All Loadouts": one file per loadout, each with its own sets.
+local function exportLoadouts(build, path, folder, metadata, overwrite)
+	local loadouts = BuildExportPoE2.GetLoadouts(build)
+	if not loadouts[1] then
+		T.Fail("This build has no loadouts (the Loadouts dropdown lists none); export one tree, skill set and item set instead.")
+	end
+	local paths, names = loadoutFiles(build, path, loadouts)
+	local existing = existingFiles(paths)
+	if existing[1] and not overwrite then
+		T.Fail("%d file(s) already exist in %s: %s. Choose another name, or pass overwrite: true if the user wants to replace them; nothing was written.",
+			#existing, folder, t_concat(existing, ", "))
+	end
+	local written, errors = BuildExportPoE2.WriteAllLoadouts(build, path, metadata, loadouts)
+	if not written[1] then
+		T.Fail("Path of Building could not write the files, so none was written: %s. Check that the folder exists and is writable.", t_concat(errors, "; "))
+	end
+	return writtenLoadouts(paths, names, written, errors)
+end
+
+-- "Export Selected Sets": one file with one tree, skill set and item set (selection: their index and ids).
+local function exportSelection(build, path, folder, metadata, selection, overwrite)
+	checkPlannerGems(build.skillsTab, selection.skillSetId)
+	if existingFiles({ path })[1] and not overwrite then
+		T.Fail("A file named '%s' already exists in %s. Choose another name, or pass overwrite: true if the user wants to replace it.", path:match("([^/\\]+)$"), folder)
+	end
+	local written, err = BuildExportPoE2.WriteFile(build, path, metadata, selection)
+	if not written then
+		T.Fail("Path of Building could not write %s: %s Check that the folder exists and is writable.", path, tostring(err))
+	end
+	return {
+		files = { written:match("([^/\\]+)$") },
+		tree = T.Title(build.treeTab.specList[selection.specIndex]),
+		skillSet = T.Title(build.skillsTab.skillSets[selection.skillSetId]),
+		itemSet = T.Title(build.itemsTab.itemSets[selection.itemSetId]),
+	}
+end
+
 T.Tool {
 	name = "build_export_planner",
 	title = "Export to the in-game build planner",
@@ -936,106 +1042,28 @@ T.Tool {
 	},
 	run = function(args)
 		local build = T.Build()
-		local importTab = build.importTab
-		local treeTab, skillsTab, itemsTab = build.treeTab, build.skillsTab, build.itemsTab
 		if args.all_loadouts and (args.tree ~= nil or args.skill_set ~= nil or args.item_set ~= nil) then
 			T.Fail("all_loadouts writes each loadout with its own sets; leave out tree, skill_set and item_set, or leave out all_loadouts to choose them.")
 		end
-		-- The tab's choices, as its export buttons take them, with the arguments given instead. An empty name box
-		-- gives the build's own name rather than the box's placeholder.
-		local metadata = importTab:GetBuildPlannerMetadata()
-		local nameBox = importTab.controls.buildPlannerBuildName.buf
-		local buildName = (build.buildName and build.buildName:match("%S")) and build.buildName or metadata.name
-		metadata.name = plannerText(args.name, "name") or (nameBox ~= "" and nameBox or buildName)
-		metadata.author = plannerText(args.author, "author") or metadata.author
-		metadata.description = plannerText(args.description, "description", true) or metadata.description
-		if args.generated_item_text ~= nil then
-			metadata.useGeneratedItemText = args.generated_item_text
-		end
-		if not metadata.name:match("%S") then
-			T.Fail("Give the build a name ('name').")
-		end
+		local metadata = plannerMetadata(build, args)
 		-- Not the tab's dropdowns, which go back to the first of each whenever the sets change: the sets the side bar calculates.
-		local specIndex = args.tree ~= nil and T.FindTree(build, args.tree) or treeTab.activeSpec
-		local skillSetId = args.skill_set ~= nil and T.FindSet(build, "skill", args.skill_set) or skillsTab.activeSkillSetId
-		local itemSetId = args.item_set ~= nil and T.FindSet(build, "item", args.item_set) or itemsTab.activeItemSetId
-		local spec = treeTab.specList[specIndex]
-
+		-- One statement each: their order decides which refusal comes first, and Lua promises none inside a table constructor.
+		local specIndex = args.tree ~= nil and T.FindTree(build, args.tree) or build.treeTab.activeSpec
+		local skillSetId = args.skill_set ~= nil and T.FindSet(build, "skill", args.skill_set) or build.skillsTab.activeSkillSetId
+		local itemSetId = args.item_set ~= nil and T.FindSet(build, "item", args.item_set) or build.itemsTab.activeItemSetId
+		local selection = { specIndex = specIndex, skillSetId = skillSetId, itemSetId = itemSetId }
 		-- The folder of the tab's save location (its path box), as the tab names the file.
-		local pathBox = importTab.controls.poe2ExportPath.buf
-		local path = BuildExportPoE2.BuildPath(metadata.name, spec.treeVersion, pathBox ~= "" and pathBox or nil)
+		local pathBox = build.importTab.controls.poe2ExportPath.buf
+		local treeVersion = build.treeTab.specList[selection.specIndex].treeVersion
+		local path = BuildExportPoE2.BuildPath(metadata.name, treeVersion, pathBox ~= "" and pathBox or nil)
 		local folder = path:match("^(.*[/\\])") or ""
-		local result = { name = metadata.name, folder = folder }
-
+		local result
 		if args.all_loadouts then
-			local loadouts = BuildExportPoE2.GetLoadouts(build)
-			if not loadouts[1] then
-				T.Fail("This build has no loadouts (the Loadouts dropdown lists none); export one tree, skill set and item set instead.")
-			end
-			-- Every file is checked before any is written, as the tab's confirmation lists them.
-			local paths, byPath, names = { }, { }, { }
-			for _, loadout in ipairs(loadouts) do
-				local loadoutSpec = BuildExportPoE2.ResolveSelection(build, loadout)
-				local loadoutPath = BuildExportPoE2.LoadoutPath(path, loadout.fileName or loadout.name, loadoutSpec and loadoutSpec.treeVersion)
-				if byPath[loadoutPath:lower()] then
-					T.Fail("Loadouts '%s' and '%s' export to the same file (%s); rename one of them.", byPath[loadoutPath:lower()], loadout.name, loadoutPath:match("([^/\\]+)$"))
-				end
-				byPath[loadoutPath:lower()] = loadout.name
-				checkPlannerGems(skillsTab, loadout.skillSetId)
-				t_insert(paths, loadoutPath)
-				t_insert(names, loadout.name)
-			end
-			local existing = existingFiles(paths)
-			if existing[1] and not args.overwrite then
-				T.Fail("%d file(s) already exist in %s: %s. Choose another name, or pass overwrite: true if the user wants to replace them; nothing was written.",
-					#existing, folder, t_concat(existing, ", "))
-			end
-			local written, errors = BuildExportPoE2.WriteAllLoadouts(build, path, metadata, loadouts)
-			if not written[1] then
-				T.Fail("Path of Building could not write the files, so none was written: %s. Check that the folder exists and is writable.", t_concat(errors, "; "))
-			end
-			-- The loadouts written, and those whose file failed (WriteAllLoadouts names each failure "<file>: <why>")
-			local wasWritten = { }
-			for _, writtenPath in ipairs(written) do
-				wasWritten[writtenPath] = true
-			end
-			result.loadouts, result.files = { }, { }
-			local failed = { }
-			for index, loadoutPath in ipairs(paths) do
-				local file = loadoutPath:match("([^/\\]+)$")
-				if wasWritten[loadoutPath] then
-					t_insert(result.loadouts, names[index])
-					t_insert(result.files, file)
-				else
-					local why
-					for _, err in ipairs(errors) do
-						if err:sub(1, #file + 2) == file .. ": " then
-							why = err:sub(#file + 3)
-						end
-					end
-					t_insert(failed, { loadout = names[index], file = file, error = why or "not written" })
-				end
-			end
-			if failed[1] then
-				result.failed = failed
-				result.note = s_format("Only %d of the %d loadouts were written (in 'loadouts' and 'files'); the files in 'failed' "
-					.. "were not. Check that the folder is writable, then export again with overwrite: true.", #written, #paths)
-			end
+			result = exportLoadouts(build, path, folder, metadata, args.overwrite)
 		else
-			checkPlannerGems(skillsTab, skillSetId)
-			if existingFiles({ path })[1] and not args.overwrite then
-				T.Fail("A file named '%s' already exists in %s. Choose another name, or pass overwrite: true if the user wants to replace it.", path:match("([^/\\]+)$"), folder)
-			end
-			local written, err = BuildExportPoE2.WriteFile(build, path, metadata, { specIndex = specIndex, skillSetId = skillSetId, itemSetId = itemSetId })
-			if not written then
-				T.Fail("Path of Building could not write %s: %s Check that the folder exists and is writable.", path, tostring(err))
-			end
-			result.files = { written:match("([^/\\]+)$") }
-			result.tree = T.Title(spec)
-			result.skillSet = T.Title(skillsTab.skillSets[skillSetId])
-			result.itemSet = T.Title(itemsTab.itemSets[itemSetId])
+			result = exportSelection(build, path, folder, metadata, selection, args.overwrite)
 		end
-		result.leftOut = PLANNER_LEFT_OUT
+		result.name, result.folder, result.leftOut = metadata.name, folder, PLANNER_LEFT_OUT
 		return result
 	end,
 }
@@ -1289,6 +1317,149 @@ local function fileFailure(fmt, ...)
 	T.Fail("Path of Building could not " .. fmt, ...)
 end
 
+-- Where an entry goes, checked to be inside the builds folder, another place than now, and free: into a folder and under a
+-- name as the client gives them, or nil to keep the entry's own. A rename or move of the open build's file, or of a folder
+-- it is in, is refused here (checkNotOpen). Returns the path relative to the builds folder (a folder's without its final
+-- slash) and the folder it is in.
+local function newPlace(entry, action, folder, name)
+	local parent = folder and destinationFolder(folder) or entry.parent
+	name = entryName(name) or entry.name
+	if not entry.isFolder then
+		name = name:gsub("%.[xX][mM][lL]$", "")
+		if not name:match("%S") then
+			T.Fail("Give a name before '.xml'.")
+		end
+	end
+	if action ~= "copy" then
+		checkNotOpen(entry)
+	end
+	if parent:lower() == entry.parent:lower() and name == entry.name then
+		T.Fail(action == "copy" and "Give the copy a new 'name' or another 'folder'."
+			or action == "move" and "'%s' is already in that folder." or "'%s' already has that name.", entry.relative)
+	end
+	if entry.isFolder and parent:lower():sub(1, #entry.relative) == entry.relative:lower() then
+		T.Fail("A folder cannot be %s into itself.", action == "copy" and "copied" or "moved")
+	end
+	local relative = managedPath(parent .. name .. (entry.isFolder and "" or ".xml"), "name")
+	-- A rename that only changes the case of the name finds its own file on Windows.
+	if relative:lower() ~= entry.relative:lower():gsub("/$", "") then
+		checkFree(relative)
+	end
+	return relative, parent
+end
+
+-- What copy, rename and move return.
+local function placed(entry, relative, note)
+	return { from = entry.relative, path = relative .. (entry.isFolder and "/" or ""), note = note }
+end
+
+-- Rename or move an entry on the disk in one step.
+local function renameEntry(entry, action, relative)
+	local done, msg = os.rename(main.buildPath .. entry.relative:gsub("/$", ""), main.buildPath .. relative)
+	if not done then
+		fileFailure("%s '%s': %s", action, entry.relative, tostring(msg))
+	end
+end
+
+-- builds_manage's actions: each takes the arguments and returns what the result says.
+local MANAGE_ACTIONS = { }
+
+function MANAGE_ACTIONS.new_folder(args)
+	local name = entryName(args.name) or T.Fail("Give the new folder's 'name'.")
+	local parent = args.folder and destinationFolder(args.folder) or ""
+	local relative = managedPath(parent .. name, "name")
+	checkFree(relative)
+	local done, msg = MakeDir(main.buildPath .. relative)
+	if not done then
+		fileFailure("create the folder '%s': %s", relative, tostring(msg))
+	end
+	return { path = relative .. "/" }
+end
+
+function MANAGE_ACTIONS.copy(args)
+	local entry = managedEntry(args.path)
+	local relative = newPlace(entry, "copy", args.folder, args.name)
+	local source, target = main.buildPath .. entry.relative:gsub("/$", ""), main.buildPath .. relative
+	if entry.isFolder then
+		local failure = dialogLines(main.CopyFolder, main, source, target)
+		if failure then
+			fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", t_concat(failure, " "), relative)
+		end
+		return placed(entry, relative)
+	end
+	local done, msg = copyFile(source, target)
+	if not done then
+		fileFailure("copy the build: %s", tostring(msg))
+	end
+	local build, note = buildIsOpen(), nil
+	if openBuildFile() == entry.relative:lower() and build:HasUnsavedChanges() then
+		note = "The copy is the build's saved file: the open build's unsaved changes are not in it."
+	end
+	return placed(entry, relative, note)
+end
+
+function MANAGE_ACTIONS.rename(args)
+	local entry = managedEntry(args.path)
+	if not args.name then
+		T.Fail("Give the new 'name'.")
+	end
+	local relative = newPlace(entry, "rename", nil, args.name)
+	renameEntry(entry, "rename", relative)
+	return placed(entry, relative)
+end
+
+function MANAGE_ACTIONS.move(args)
+	local entry = managedEntry(args.path)
+	if not args.folder then
+		T.Fail("Give the 'folder' to move it into ('' for the top folder).")
+	end
+	local relative, parent = newPlace(entry, "move", args.folder)
+	if not entry.isFolder then
+		renameEntry(entry, "move", relative)
+		return placed(entry, relative)
+	end
+	local failure = dialogLines(main.MoveFolder, main, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
+	if failure then
+		fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", t_concat(failure, " "), relative)
+	end
+	return placed(entry, relative)
+end
+
+function MANAGE_ACTIONS.delete(args)
+	local entry = managedEntry(args.path)
+	checkNotOpen(entry)
+	local contents = entry.isFolder and folderContents(entry.relative) or { }
+	if not args.user_agreed then
+		if contents[1] then
+			T.Fail("The folder '%s' is not empty: it holds %s. Deleting it removes it and all it holds for good (no undo or recycle bin). "
+				.. "Ask the user; pass user_agreed: true only if they agreed.", entry.relative, listed(contents, 20))
+		end
+		T.Fail("Deleting '%s' removes it for good (no undo or recycle bin). Ask the user; pass user_agreed: true only if they agreed.", entry.relative)
+	end
+	local full = main.buildPath .. entry.relative:gsub("/$", "")
+	local result = { path = entry.relative }
+	if entry.isFolder then
+		RemoveDir(full, contents[1] ~= nil)
+		if folderExists(entry.relative) then
+			fileFailure("delete the folder '%s' (or all it holds).", entry.relative)
+		end
+		if contents[1] then
+			local shown = { }
+			for i = 1, math.min(#contents, 50) do
+				t_insert(shown, contents[i])
+			end
+			result.deletedWith = shown
+			result.deletedCount = #contents
+		end
+	else
+		local done, msg = os.remove(full)
+		if not done then
+			fileFailure("delete '%s': %s", entry.relative, tostring(msg))
+		end
+	end
+	return result
+end
+
 T.Tool {
 	name = "builds_manage",
 	title = "Manage saved builds",
@@ -1314,112 +1485,8 @@ T.Tool {
 	},
 	required = { "action" },
 	run = function(args)
-		local action = args.action
-		local result = { action = action }
-		if action == "new_folder" then
-			local name = entryName(args.name) or T.Fail("Give the new folder's 'name'.")
-			local parent = args.folder and destinationFolder(args.folder) or ""
-			local relative = managedPath(parent .. name, "name")
-			checkFree(relative)
-			local done, msg = MakeDir(main.buildPath .. relative)
-			if not done then
-				fileFailure("create the folder '%s': %s", relative, tostring(msg))
-			end
-			result.path = relative .. "/"
-		elseif action == "copy" or action == "rename" or action == "move" then
-			local entry = managedEntry(args.path)
-			if action == "rename" and not args.name then
-				T.Fail("Give the new 'name'.")
-			elseif action == "move" and not args.folder then
-				T.Fail("Give the 'folder' to move it into ('' for the top folder).")
-			end
-			local parent = (action ~= "rename" and args.folder) and destinationFolder(args.folder) or entry.parent
-			local name = (action ~= "move" and entryName(args.name)) or entry.name
-			if not entry.isFolder then
-				name = name:gsub("%.[xX][mM][lL]$", "")
-				if not name:match("%S") then
-					T.Fail("Give a name before '.xml'.")
-				end
-			end
-			if action ~= "copy" then
-				checkNotOpen(entry)
-			end
-			if parent:lower() == entry.parent:lower() and name == entry.name then
-				T.Fail(action == "copy" and "Give the copy a new 'name' or another 'folder'."
-					or action == "move" and "'%s' is already in that folder." or "'%s' already has that name.", entry.relative)
-			end
-			if entry.isFolder and action ~= "rename" and parent:lower():sub(1, #entry.relative) == entry.relative:lower() then
-				T.Fail("A folder cannot be %s into itself.", action == "copy" and "copied" or "moved")
-			end
-			local relative = managedPath(parent .. name .. (entry.isFolder and "" or ".xml"), "name")
-			-- A rename that only changes the case of the name finds its own file on Windows.
-			if relative:lower() ~= entry.relative:lower():gsub("/$", "") then
-				checkFree(relative)
-			end
-			local source = main.buildPath .. entry.relative:gsub("/$", "")
-			local target = main.buildPath .. relative
-			if action == "copy" then
-				if entry.isFolder then
-					local failure = dialogLines(main.CopyFolder, main, source, target)
-					if failure then
-						fileFailure("copy the whole folder (%s); part of it may already be copied to '%s/'; check with builds_list.", t_concat(failure, " "), relative)
-					end
-				else
-					local done, msg = copyFile(source, target)
-					if not done then
-						fileFailure("copy the build: %s", tostring(msg))
-					end
-					local build = buildIsOpen()
-					if openBuildFile() == entry.relative:lower() and build:HasUnsavedChanges() then
-						result.note = "The copy is the build's saved file: the open build's unsaved changes are not in it."
-					end
-				end
-			elseif action == "move" and entry.isFolder then
-				local failure = dialogLines(main.MoveFolder, main, entry.name, main.buildPath .. entry.parent, main.buildPath .. parent)
-				if failure then
-					fileFailure("move the whole folder (%s); part of it may already be moved to '%s/'; check both folders with builds_list.", t_concat(failure, " "), relative)
-				end
-			else
-				local done, msg = os.rename(source, target)
-				if not done then
-					fileFailure("%s '%s': %s", action, entry.relative, tostring(msg))
-				end
-			end
-			result.from = entry.relative
-			result.path = relative .. (entry.isFolder and "/" or "")
-		elseif action == "delete" then
-			local entry = managedEntry(args.path)
-			checkNotOpen(entry)
-			local contents = entry.isFolder and folderContents(entry.relative) or { }
-			if not args.user_agreed then
-				if contents[1] then
-					T.Fail("The folder '%s' is not empty: it holds %s. Deleting it removes it and all it holds for good (no undo or recycle bin). "
-						.. "Ask the user; pass user_agreed: true only if they agreed.", entry.relative, listed(contents, 20))
-				end
-				T.Fail("Deleting '%s' removes it for good (no undo or recycle bin). Ask the user; pass user_agreed: true only if they agreed.", entry.relative)
-			end
-			local full = main.buildPath .. entry.relative:gsub("/$", "")
-			if entry.isFolder then
-				RemoveDir(full, contents[1] ~= nil)
-				if folderExists(entry.relative) then
-					fileFailure("delete the folder '%s' (or all it holds).", entry.relative)
-				end
-				if contents[1] then
-					local shown = { }
-					for i = 1, math.min(#contents, 50) do
-						t_insert(shown, contents[i])
-					end
-					result.deletedWith = shown
-					result.deletedCount = #contents
-				end
-			else
-				local done, msg = os.remove(full)
-				if not done then
-					fileFailure("delete '%s': %s", entry.relative, tostring(msg))
-				end
-			end
-			result.path = entry.relative
-		end
+		local result = MANAGE_ACTIONS[args.action](args)
+		result.action = args.action
 		refreshBuildList()
 		return result
 	end,

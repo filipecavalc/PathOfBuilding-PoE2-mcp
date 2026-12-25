@@ -713,11 +713,9 @@ local function removeNode(spec, ref, prefix, takenOff)
 	return true
 end
 
--- Allocate a node, or change an allocated attribute node's attribute or a passive's choice, as the Tree tab
--- does: the weapon set chosen with Alt+scroll, then a click (or the attribute or choice dialog's Allocate, an
--- attribute hotkey on an allocated node, or the choice dialog a right click on an allocated passive opens).
--- record notes what it did. Returns whether it changed.
-local function allocateNode(spec, viewer, request, prefix, record)
+-- What a request asks for on a passive, checked against what the passive offers: its attribute (index, attribute) or its
+-- choice (option, choice), and the weapon set. Refuses a passive where a class or ascendancy starts.
+local function requestedPassive(spec, request, prefix)
 	local node = findNode(spec, request.node, prefix)
 	local name = clean(node.dn)
 	local index, attribute
@@ -737,18 +735,26 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if isStart(node) then
 		T.Fail("%s%s is where a class or ascendancy starts; change the class or ascendancy with build_edit.", prefix, name)
 	end
-	if option and node.alloc then
-		-- As the choice dialog a right click on an allocated passive opens, whatever weapon set it is in
-		local chosen = chosenVariant(spec, node)
-		if chosen == choice then
-			return false
-		end
-		spec:SwitchVariantNode(node.id, option.effectId)
-		spec:BuildAllDependsAndPaths()
-		t_insert(record.choicesChanged, { id = node.id, from = chosen, to = choice })
-		return true
+	return { node = node, name = name, index = index, attribute = attribute, option = option, choice = choice, weaponSet = request.weaponSet or 0 }
+end
+
+-- Make another choice on an allocated passive, as the choice dialog a right click on it opens does, whatever weapon set it
+-- is in. Returns whether it changed.
+local function changeChoice(spec, asked, record)
+	local node, choice = asked.node, asked.choice
+	local chosen = chosenVariant(spec, node)
+	if chosen == choice then
+		return false
 	end
-	local weaponSet = request.weaponSet or 0
+	spec:SwitchVariantNode(node.id, asked.option.effectId)
+	spec:BuildAllDependsAndPaths()
+	t_insert(record.choicesChanged, { id = node.id, from = chosen, to = choice })
+	return true
+end
+
+-- Fail unless the window would let the passive be picked for the weapon set asked.
+local function checkWeaponSet(spec, asked, prefix)
+	local node, name, weaponSet = asked.node, asked.name, asked.weaponSet
 	-- Alt+scroll reaches Weapon Set 3 only when the build has it
 	if weaponSet == 3 and spec.build.itemsTab:GetWeaponSetCount() < 3 then
 		T.Fail("%sThe build has no Weapon Set 3: Path of Building offers it only with 'Gain an additional Weapon Set'.", prefix)
@@ -760,30 +766,33 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if node.isOnlyWeaponSet and weaponSet == 0 then
 		T.Fail("%sThis node can only be allocated to a weapon set, but you are not in weapon set allocation mode (%s). Give 'weaponSet'.", prefix, name)
 	end
+end
+
+-- Change an allocated passive's attribute, as an attribute hotkey on it does. Returns whether it changed; fails when the
+-- passive is allocated in another weapon set than the one asked.
+local function changeAllocated(spec, asked, prefix, record)
+	local node, name, index, attribute = asked.node, asked.name, asked.index, asked.attribute
 	-- Ascendancy passives go in the main tree whatever weapon set is chosen, but for those that go only in a weapon set
 	-- (PassiveSpec:AllocNode)
-	local mode = (node.ascendancyName and not node.isOnlyWeaponSet) and 0 or weaponSet
-	if node.alloc then
-		if (node.allocMode or 0) ~= mode then
-			T.Fail("%s%s (%d) is allocated in %s; to have it in %s, remove it in the same call (removals run first).",
-				prefix, name, node.id, weaponSetName(node.allocMode), weaponSetName(mode))
-		end
-		if index and node.dn ~= attribute then
-			-- As an attribute hotkey on an allocated attribute node
-			spec:SwitchAttributeNode(node.id, index)
-			spec.attributeIndex = index
-			spec:BuildAllDependsAndPaths()
-			t_insert(record.attributesChanged, { id = node.id, from = name, to = attribute })
-			return true
-		end
-		return false
+	local mode = (node.ascendancyName and not node.isOnlyWeaponSet) and 0 or asked.weaponSet
+	if (node.allocMode or 0) ~= mode then
+		T.Fail("%s%s (%d) is allocated in %s; to have it in %s, remove it in the same call (removals run first).",
+			prefix, name, node.id, weaponSetName(node.allocMode), weaponSetName(mode))
 	end
-	if node.ascendancyName then
-		local switched = switchAscendancyFor(spec, node, prefix)
-		if switched then
-			record:AscendancySwitched(spec, switched)
-		end
+	if index and node.dn ~= attribute then
+		-- As an attribute hotkey on an allocated attribute node
+		spec:SwitchAttributeNode(node.id, index)
+		spec.attributeIndex = index
+		spec:BuildAllDependsAndPaths()
+		t_insert(record.attributesChanged, { id = node.id, from = name, to = attribute })
+		return true
 	end
+	return false
+end
+
+-- Fail unless a click would allocate the passive now, or open the dialog the request answers.
+local function checkAllocatable(spec, viewer, asked, prefix)
+	local node, name = asked.node, asked.name
 	local locked = { }
 	for _, needed in ipairs(lockedBehind(spec, node)) do
 		t_insert(locked, s_format("%s (%d)", clean(needed.dn), needed.id))
@@ -798,12 +807,18 @@ local function allocateNode(spec, viewer, request, prefix, record)
 		T.Fail("%sCannot allocate %s - connected to weapon set nodes (%s). Tip, as the window gives it: deallocate weapon set nodes in the connection path to allow allocation.",
 			prefix, globalKind(node), name)
 	end
-	if isAttributeNode(spec, node) and not index then
+	if isAttributeNode(spec, node) and not asked.index then
 		T.Fail("%s%s is an attribute node: give 'attribute' (%s), as the window's dialog asks.", prefix, name, t_concat(attributeChoices(spec, node), ", "))
 	end
-	if node.isMultipleChoiceVariant and not option then
+	if node.isMultipleChoiceVariant and not asked.option then
 		T.Fail("%s%s offers choices: give 'choice' (%s), as the window's dialog asks.", prefix, name, t_concat(variantChoices(node), ", "))
 	end
+end
+
+-- Allocate the passive in the weapon set asked, with its attribute or choice, as a click and the dialogs' Allocate do; the
+-- window's own weapon set mode is put back.
+local function allocateIn(spec, asked, prefix)
+	local node, name, weaponSet, index, option = asked.node, asked.name, asked.weaponSet, asked.index, asked.option
 	local savedMode = spec.allocMode
 	spec.allocMode = weaponSet
 	local ok, err = pcall(function()
@@ -827,6 +842,30 @@ local function allocateNode(spec, viewer, request, prefix, record)
 	if not node.alloc then
 		T.Fail("%sPath of Building did not allocate %s (%d).", prefix, name, node.id)
 	end
+end
+
+-- Allocate a node, or change an allocated attribute node's attribute or a passive's choice, as the Tree tab
+-- does: the weapon set chosen with Alt+scroll, then a click (or the attribute or choice dialog's Allocate, an
+-- attribute hotkey on an allocated node, or the choice dialog a right click on an allocated passive opens).
+-- record notes what it did. Returns whether it changed.
+local function allocateNode(spec, viewer, request, prefix, record)
+	local asked = requestedPassive(spec, request, prefix)
+	local node = asked.node
+	if asked.option and node.alloc then
+		return changeChoice(spec, asked, record)
+	end
+	checkWeaponSet(spec, asked, prefix)
+	if node.alloc then
+		return changeAllocated(spec, asked, prefix, record)
+	end
+	if node.ascendancyName then
+		local switched = switchAscendancyFor(spec, node, prefix)
+		if switched then
+			record:AscendancySwitched(spec, switched)
+		end
+	end
+	checkAllocatable(spec, viewer, asked, prefix)
+	allocateIn(spec, asked, prefix)
 	return true
 end
 
@@ -1009,16 +1048,6 @@ end
 -- The tree list
 ------------------------------------------------------------------------------
 
--- What each tree list action takes besides 'action'.
-local TREE_ACTION_FIELDS = {
-	switch = { target = true },
-	new = { name = true },
-	copy = { target = true, name = true },
-	rename = { target = true, name = true },
-	delete = { target = true },
-	convert = { replaceOld = true },
-}
-
 -- The index of the tree a client names, by its index or title; the active one by default when allowed.
 local function findTree(treeTab, ref, verb, activeByDefault)
 	if ref == nil then
@@ -1064,105 +1093,133 @@ local function lostInConversion(before, spec)
 	return lost
 end
 
--- Check a tree list request before anything changes. Returns its plan: the tree left active (spec), the
--- tree version it will have (version, when converted), and run(), which acts as the tree selector, the
--- Manage trees dialog and the convert buttons do and returns what was done, or nil when nothing changed;
--- a conversion then also leaves the passives it did not keep in plan.lost.
+local function titleAt(treeTab, index)
+	return specTitle(treeTab.specList[index])
+end
+
+-- The tree list's actions: what each takes besides 'action' (fields), and plan(build, treeTab, request), which checks the
+-- request before anything changes. It returns the tree left active (spec), the tree version it will have (version, when
+-- converted), and run(), which acts as the tree selector, the Manage trees dialog and the convert buttons do and returns
+-- what was done, or nil when nothing changed; a conversion then also leaves the passives it did not keep in plan.lost.
+local TREE_ACTIONS = {
+	switch = {
+		fields = { target = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "switch to")
+			return { spec = treeTab.specList[index], run = function()
+				if index == treeTab.activeSpec then
+					return nil
+				end
+				-- As choosing it in the tree selector
+				treeTab.controls.specSelect.selFunc(index, treeTab.specList[index])
+				return s_format("'%s' (index %d) is now the active tree.", titleAt(treeTab, index), index)
+			end }
+		end,
+	},
+	new = {
+		fields = { name = true },
+		plan = function(build, treeTab, request)
+			local name = T.CheckSetTitle(request.name)
+			return { spec = build.spec, run = function()
+				specListControl(treeTab).controls.new.onClick()
+				saveTreeName(name)
+				return s_format("Created the tree '%s' (index %d), with the class and ascendancy of the active tree. As in the window, "
+					.. "the active tree stays '%s'; switch to the new one with tree action 'switch'.", name, #treeTab.specList, titleAt(treeTab, treeTab.activeSpec))
+			end }
+		end,
+	},
+	copy = {
+		fields = { target = true, name = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "copy", true)
+			local source = titleAt(treeTab, index)
+			local name = T.CopyTitle(source, request.name)
+			return { spec = build.spec, run = function()
+				specListControl(treeTab, index).controls.copy.onClick()
+				saveTreeName(name)
+				return s_format("Copied the tree '%s' to '%s' (index %d). As in the window, the active tree stays '%s'.",
+					source, name, #treeTab.specList, titleAt(treeTab, treeTab.activeSpec))
+			end }
+		end,
+	},
+	rename = {
+		fields = { target = true, name = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "rename", true)
+			local old = titleAt(treeTab, index)
+			local name = T.CheckSetTitle(request.name)
+			return { spec = build.spec, run = function()
+				if old == name then
+					return nil
+				end
+				specListControl(treeTab, index).controls.rename.onClick()
+				saveTreeName(name)
+				return s_format("Renamed the tree '%s' to '%s'.", old, name)
+			end }
+		end,
+	},
+	delete = {
+		fields = { target = true },
+		plan = function(build, treeTab, request)
+			local index = findTree(treeTab, request.target, "delete")
+			local deleted = titleAt(treeTab, index)
+			if #treeTab.specList == 1 then
+				T.Fail("tree: '%s' is the only tree and a build always keeps one; create or copy another tree first.", deleted)
+			end
+			local order = { }
+			for i = 1, #treeTab.specList do
+				order[i] = i
+			end
+			-- The window makes the tree before a deleted active one active, as the set services do
+			local _, nextActive = T.AfterDelete(order, index, treeTab.activeSpec)
+			return { spec = treeTab.specList[nextActive], run = function()
+				specListControl(treeTab, index).controls.delete.onClick()
+				-- Its confirmation's Delete
+				main.popups[1].controls.confirm.onClick()
+				return s_format("Deleted the tree '%s'; '%s' is the active tree.", deleted, titleAt(treeTab, treeTab.activeSpec))
+			end }
+		end,
+	},
+	convert = {
+		fields = { replaceOld = true },
+		plan = function(build, treeTab, request)
+			local spec = build.spec
+			if not treeTab.showConvert then
+				T.Fail("tree: the active tree '%s' is already of the current version (%s); only older trees can be converted.",
+					specTitle(spec), spec.treeVersion)
+			end
+			local replaceOld = request.replaceOld == true
+			local plan = { spec = spec, version = latestTreeVersion }
+			function plan.run()
+				local before = allocatedState(spec)
+				local old = specTitle(spec)
+				if replaceOld then
+					-- The version list's Convert, which replaces the old tree
+					treeTab:OpenVersionConvertPopup(latestTreeVersion)
+					main.popups[1].controls.convert.onClick()
+				else
+					-- The Convert button above the tree, which keeps the old tree
+					treeTab.controls.specConvert.onClick()
+				end
+				plan.lost = lostInConversion(before, build.spec)
+				return s_format("Converted the tree '%s' from version %s to %s%s; %s", old, spec.treeVersion, latestTreeVersion,
+					replaceOld and ", replacing it" or ", keeping the old one before it in the list",
+					plan.lost[1] and s_format("%d passives were not kept (listed in 'lost').", #plan.lost) or "every passive was kept.")
+			end
+			return plan
+		end,
+	},
+}
+
+-- Check a tree list request before anything changes. Returns its plan (TREE_ACTIONS).
 local function planTreeAction(build, request)
-	local treeTab = build.treeTab
-	local action = request.action
+	local action = TREE_ACTIONS[request.action]
 	for key in pairs(request) do
-		if key ~= "action" and not TREE_ACTION_FIELDS[action][key] then
-			T.Fail("tree (%s): '%s' is not used by this action.", action, key)
+		if key ~= "action" and not action.fields[key] then
+			T.Fail("tree (%s): '%s' is not used by this action.", request.action, key)
 		end
 	end
-	local function title(index)
-		return specTitle(treeTab.specList[index])
-	end
-	if action == "switch" then
-		local index = findTree(treeTab, request.target, "switch to")
-		return { spec = treeTab.specList[index], run = function()
-			if index == treeTab.activeSpec then
-				return nil
-			end
-			-- As choosing it in the tree selector
-			treeTab.controls.specSelect.selFunc(index, treeTab.specList[index])
-			return s_format("'%s' (index %d) is now the active tree.", title(index), index)
-		end }
-	elseif action == "new" then
-		local name = T.CheckSetTitle(request.name)
-		return { spec = build.spec, run = function()
-			specListControl(treeTab).controls.new.onClick()
-			saveTreeName(name)
-			return s_format("Created the tree '%s' (index %d), with the class and ascendancy of the active tree. As in the window, "
-				.. "the active tree stays '%s'; switch to the new one with tree action 'switch'.", name, #treeTab.specList, title(treeTab.activeSpec))
-		end }
-	elseif action == "copy" then
-		local index = findTree(treeTab, request.target, "copy", true)
-		local source = title(index)
-		local name = T.CopyTitle(source, request.name)
-		return { spec = build.spec, run = function()
-			specListControl(treeTab, index).controls.copy.onClick()
-			saveTreeName(name)
-			return s_format("Copied the tree '%s' to '%s' (index %d). As in the window, the active tree stays '%s'.",
-				source, name, #treeTab.specList, title(treeTab.activeSpec))
-		end }
-	elseif action == "rename" then
-		local index = findTree(treeTab, request.target, "rename", true)
-		local old = title(index)
-		local name = T.CheckSetTitle(request.name)
-		return { spec = build.spec, run = function()
-			if old == name then
-				return nil
-			end
-			specListControl(treeTab, index).controls.rename.onClick()
-			saveTreeName(name)
-			return s_format("Renamed the tree '%s' to '%s'.", old, name)
-		end }
-	elseif action == "delete" then
-		local index = findTree(treeTab, request.target, "delete")
-		local deleted = title(index)
-		if #treeTab.specList == 1 then
-			T.Fail("tree: '%s' is the only tree and a build always keeps one; create or copy another tree first.", deleted)
-		end
-		local order = { }
-		for i = 1, #treeTab.specList do
-			order[i] = i
-		end
-		-- The window makes the tree before a deleted active one active, as the set services do
-		local _, nextActive = T.AfterDelete(order, index, treeTab.activeSpec)
-		return { spec = treeTab.specList[nextActive], run = function()
-			specListControl(treeTab, index).controls.delete.onClick()
-			-- Its confirmation's Delete
-			main.popups[1].controls.confirm.onClick()
-			return s_format("Deleted the tree '%s'; '%s' is the active tree.", deleted, title(treeTab.activeSpec))
-		end }
-	elseif action == "convert" then
-		local spec = build.spec
-		if not treeTab.showConvert then
-			T.Fail("tree: the active tree '%s' is already of the current version (%s); only older trees can be converted.",
-				specTitle(spec), spec.treeVersion)
-		end
-		local replaceOld = request.replaceOld == true
-		local plan = { spec = spec, version = latestTreeVersion }
-		function plan.run()
-			local before = allocatedState(spec)
-			local old = specTitle(spec)
-			if replaceOld then
-				-- The version list's Convert, which replaces the old tree
-				treeTab:OpenVersionConvertPopup(latestTreeVersion)
-				main.popups[1].controls.convert.onClick()
-			else
-				-- The Convert button above the tree, which keeps the old tree
-				treeTab.controls.specConvert.onClick()
-			end
-			plan.lost = lostInConversion(before, build.spec)
-			return s_format("Converted the tree '%s' from version %s to %s%s; %s", old, spec.treeVersion, latestTreeVersion,
-				replaceOld and ", replacing it" or ", keeping the old one before it in the list",
-				plan.lost[1] and s_format("%d passives were not kept (listed in 'lost').", #plan.lost) or "every passive was kept.")
-		end
-		return plan
-	end
+	return action.plan(build, build.treeTab, request)
 end
 
 local TREE_INPUT = {

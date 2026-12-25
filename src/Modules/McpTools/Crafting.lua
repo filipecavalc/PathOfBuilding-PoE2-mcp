@@ -565,6 +565,85 @@ local function affixLabel(entry)
 	return clean(entry.label)
 end
 
+-- Which prefix or suffix a call is about: the one asked for, or the first empty one.
+local function affixIndex(item, args, outputTable, which)
+	local count = item[outputTable].limit or (item.affixLimit / 2)
+	local index = args.affix_index
+	if index and index > count then
+		T.Fail("affix_index: this item has %d %s%s.", count, which, count == 1 and "" or "es")
+	elseif index then
+		return index
+	elseif args.remove then
+		T.Fail("remove: give affix_index, the %s to remove.", which)
+	end
+	for i = 1, count do
+		if item[outputTable][i].modId == "None" then
+			return i
+		end
+	end
+	T.Fail("Every %s of this item is chosen; give affix_index, the one to replace (or remove).", which)
+end
+
+-- What a prefix or suffix dropdown offers, as 'affix' lists it without a modifier.
+local function affixListing(build, args, item, proxy, options, outputTable, slot)
+	options = searched(options, args.search, affixLabel)
+	return listOptions(build, args, options, function(entry)
+		-- As the Modifier sorting does: the tier at the default affix quality, at that roll
+		local modId = entry.modList[1 + round((#entry.modList - 1) * main.defaultItemAffixQuality)]
+		return function(testItem)
+			testItem[outputTable][slot.index] = { modId = modId, range = main.defaultItemAffixQuality }
+			testItem:Craft()
+		end
+	end, item, proxy:GetComparisonSlotNameForItem(item), function(list, sort, current, places)
+		local page, paging = optionsPage(list, args, function(entry)
+			local best = { }
+			for _, line in ipairs(item.affixes[entry.modList[#entry.modList]]) do
+				t_insert(best, line)
+			end
+			return {
+				label = affixLabel(entry),
+				tiers = #entry.modList > 1 and #entry.modList or nil,
+				best = T.Array(best),
+				bestId = entry.modList[#entry.modList],
+			}
+		end, sort, current, places)
+		return { affixSlot = slot, sort = sort, options = page, page = paging,
+			note = "Give one of these labels, or a mod id, as 'modifier', with 'tier' (1 is the best) and 'roll'." }
+	end)
+end
+
+-- The option a client names in a prefix or suffix dropdown, by mod id (that exact tier) or by label, and the position of
+-- its tier in the option's series.
+local function findAffixOption(options, args, slot)
+	for _, entry in ipairs(options) do
+		local at = isValueInArray(entry.modList, args.modifier)
+		if at then
+			return entry, at
+		end
+	end
+	local labels, found = { }, { }
+	for _, entry in ipairs(options) do
+		t_insert(labels, affixLabel(entry))
+		if plain(entry.label) == plain(args.modifier) then
+			t_insert(found, entry)
+		end
+	end
+	if #found > 1 then
+		T.Fail("modifier: several %ss are '%s'; give the mod id of the one meant (bestId in the listing).", slot.type, args.modifier)
+	elseif not found[1] then
+		local close = closeLabels(labels, args.modifier)
+		T.Fail("modifier: %s %d offers no '%s' for this item.%s", slot.type, slot.index, args.modifier,
+			close[1] and s_format(" Close ones: %s.", t_concat(close, "; ")) or " Leave 'modifier' out to list what it offers.")
+	end
+	local chosen = found[1]
+	local tiers = #chosen.modList
+	local tier = args.tier or 1
+	if tier > tiers then
+		T.Fail("tier: '%s' has %d tier%s for this item.", affixLabel(chosen), tiers, tiers == 1 and "" or "s")
+	end
+	return chosen, tiers - tier + 1
+end
+
 -- The prefix or suffix dropdowns of a crafted magic or rare item.
 function actions.affix(build, args, item, proxy, slotName)
 	if not item.crafted then
@@ -576,24 +655,7 @@ function actions.affix(build, args, item, proxy, slotName)
 	end
 	local outputTable = args.affix_type == "suffix" and "suffixes" or "prefixes"
 	local which = outputTable == "prefixes" and "prefix" or "suffix"
-	local count = item[outputTable].limit or (item.affixLimit / 2)
-	local index = args.affix_index
-	if index and index > count then
-		T.Fail("affix_index: this item has %d %s%s.", count, which, count == 1 and "" or "es")
-	elseif not index then
-		if args.remove then
-			T.Fail("remove: give affix_index, the %s to remove.", which)
-		end
-		for i = 1, count do
-			if item[outputTable][i].modId == "None" then
-				index = i
-				break
-			end
-		end
-		if not index then
-			T.Fail("Every %s of this item is chosen; give affix_index, the one to replace (or remove).", which)
-		end
-	end
+	local index = affixIndex(item, args, outputTable, which)
 	local control = affixControl(proxy, item, outputTable, index)
 	local slot = { type = which, index = index }
 	if args.remove then
@@ -605,64 +667,9 @@ function actions.affix(build, args, item, proxy, slotName)
 		t_insert(options, control.list[i])
 	end
 	if not args.modifier then
-		options = searched(options, args.search, affixLabel)
-		local outputIndex = index
-		return listOptions(build, args, options, function(entry)
-			-- As the Modifier sorting does: the tier at the default affix quality, at that roll
-			local modId = entry.modList[1 + round((#entry.modList - 1) * main.defaultItemAffixQuality)]
-			return function(testItem)
-				testItem[outputTable][outputIndex] = { modId = modId, range = main.defaultItemAffixQuality }
-				testItem:Craft()
-			end
-		end, item, proxy:GetComparisonSlotNameForItem(item), function(list, sort, current, places)
-			local page, paging = optionsPage(list, args, function(entry)
-				local best = { }
-				for _, line in ipairs(item.affixes[entry.modList[#entry.modList]]) do
-					t_insert(best, line)
-				end
-				return {
-					label = affixLabel(entry),
-					tiers = #entry.modList > 1 and #entry.modList or nil,
-					best = T.Array(best),
-					bestId = entry.modList[#entry.modList],
-				}
-			end, sort, current, places)
-			return { affixSlot = slot, sort = sort, options = page, page = paging,
-				note = "Give one of these labels, or a mod id, as 'modifier', with 'tier' (1 is the best) and 'roll'." }
-		end)
+		return affixListing(build, args, item, proxy, options, outputTable, slot)
 	end
-	-- The option by mod id (that exact tier), or by label
-	local chosen, position
-	for _, entry in ipairs(options) do
-		local at = isValueInArray(entry.modList, args.modifier)
-		if at then
-			chosen, position = entry, at
-			break
-		end
-	end
-	if not chosen then
-		local labels, found = { }, { }
-		for _, entry in ipairs(options) do
-			t_insert(labels, affixLabel(entry))
-			if plain(entry.label) == plain(args.modifier) then
-				t_insert(found, entry)
-			end
-		end
-		if #found > 1 then
-			T.Fail("modifier: several %ss are '%s'; give the mod id of the one meant (bestId in the listing).", which, args.modifier)
-		elseif not found[1] then
-			local close = closeLabels(labels, args.modifier)
-			T.Fail("modifier: %s %d offers no '%s' for this item.%s", which, index, args.modifier,
-				close[1] and s_format(" Close ones: %s.", t_concat(close, "; ")) or " Leave 'modifier' out to list what it offers.")
-		end
-		chosen = found[1]
-		local tiers = #chosen.modList
-		local tier = args.tier or 1
-		if tier > tiers then
-			T.Fail("tier: '%s' has %d tier%s for this item.", affixLabel(chosen), tiers, tiers == 1 and "" or "s")
-		end
-		position = tiers - tier + 1
-	end
+	local chosen, position = findAffixOption(options, args, slot)
 	setAffix(item, control, chosen, args.roll or main.defaultItemAffixQuality or 0.5, position)
 	return itemResult(proxy, item, { set = slot })
 end
@@ -824,6 +831,71 @@ local function describeNotable(build, node)
 	}
 end
 
+-- Anoint the dialog's item with a notable of its list, or remove the anoint (nil), as its buttons do.
+local function anointWith(build, item, proxy, controls, slot, node)
+	local before = proxy:getAnoint(item)
+	controls.notableDB.selValue = node
+	controls.save.onClick()
+	local result = itemResult(proxy, proxy.displayItem, { anointSlot = slot })
+	-- As the Anoint button's tooltip says
+	if node and build.spec.allocNodes[node.id] then
+		result.note = s_format("Anointing %s changes nothing because this node is already allocated on the tree.", node.dn)
+	elseif node and isValueInArray(before, node.dn) then
+		result.note = s_format("Anointing %s changes nothing because this node is already anointed.", node.dn)
+	end
+	return result
+end
+
+-- The notable a client names among those the anoint list offers; fails with close names.
+local function findNotable(list, ref)
+	buildNotableList(list)
+	local names = { }
+	for _, node in ipairs(list.list) do
+		if plain(node.dn) == plain(ref) then
+			return node
+		end
+		t_insert(names, clean(node.dn))
+	end
+	local close = closeLabels(names, ref)
+	T.Fail("notable: no notable '%s' can be anointed.%s", ref,
+		close[1] and s_format(" Close names: %s.", t_concat(close, ", ")) or " Leave 'notable' out to list them, with 'search'.")
+end
+
+-- Run the anoint list's builder a little every frame until it is done, then finish(values), values being the stat's change
+-- for each notable. The list writes its values on the tree's notables, which the window's own anoint list shares: they hold
+-- this list's values during its turns only.
+local function sortNotables(build, list, finish)
+	checkNoSortRunning()
+	local builder = coroutine.create(list.ListBuilder)
+	return T.Defer(function(resolve)
+		runningSort = resolve
+		local itemsTab, revision = build.itemsTab, build.outputRevision
+		local values, theirs = { }, { }
+		local NONE = { }
+		return function()
+			checkUnchanged(build, itemsTab, revision)
+			for _, node in pairs(list.db) do
+				local value = node.measuredPower
+				theirs[node] = value == nil and NONE or value
+				node.measuredPower = values[node]
+			end
+			local resumed, err = coroutine.resume(builder, list)
+			for _, node in pairs(list.db) do
+				values[node] = node.measuredPower
+				local value = theirs[node]
+				node.measuredPower = value ~= NONE and value or nil
+			end
+			if not resumed then
+				error(err, 0)
+			end
+			if coroutine.status(builder) ~= "dead" then
+				return
+			end
+			T.Settle(resolve, finish, values)
+		end
+	end, SORT_TIMEOUT_SECONDS)
+end
+
 -- "Anoint...": the anoint list (search and Sort by), then Anoint, or Remove.
 function actions.anoint(build, args, item, proxy)
 	if not isAnointable(item) then
@@ -837,36 +909,14 @@ function actions.anoint(build, args, item, proxy)
 		proxy:AnointDisplayItem(slot)
 	end)
 	local list = controls.notableDB
-	local function anoint(node)
-		local before = proxy:getAnoint(item)
-		list.selValue = node
-		controls.save.onClick()
-		local result = itemResult(proxy, proxy.displayItem, { anointSlot = slot })
-		-- As the Anoint button's tooltip says
-		if node and build.spec.allocNodes[node.id] then
-			result.note = s_format("Anointing %s changes nothing because this node is already allocated on the tree.", node.dn)
-		elseif node and isValueInArray(before, node.dn) then
-			result.note = s_format("Anointing %s changes nothing because this node is already anointed.", node.dn)
-		end
-		return result
-	end
 	if args.remove then
-		return anoint(nil)
+		return anointWith(build, item, proxy, controls, slot, nil)
 	end
 	if args.notable then
-		buildNotableList(list)
-		local names = { }
-		for _, node in ipairs(list.list) do
-			if plain(node.dn) == plain(args.notable) then
-				local result = anoint(node)
-				result.anointed = clean(node.dn)
-				return result
-			end
-			t_insert(names, clean(node.dn))
-		end
-		local close = closeLabels(names, args.notable)
-		T.Fail("notable: no notable '%s' can be anointed.%s", args.notable,
-			close[1] and s_format(" Close names: %s.", t_concat(close, ", ")) or " Leave 'notable' out to list them, with 'search'.")
+		local node = findNotable(list, args.notable)
+		local result = anointWith(build, item, proxy, controls, slot, node)
+		result.anointed = clean(node.dn)
+		return result
 	end
 	if args.search then
 		list.controls.search:SetText(args.search)
@@ -894,39 +944,9 @@ function actions.anoint(build, args, item, proxy)
 			choose(list.controls.sort, index)
 		end
 	end
-	checkNoSortRunning()
-	local builder = coroutine.create(list.ListBuilder)
-	return T.Defer(function(resolve)
-		runningSort = resolve
-		local itemsTab, revision = build.itemsTab, build.outputRevision
-		-- The list writes its values on the tree's notables, which the window's own anoint list shares: they
-		-- hold this list's values during its turns only.
-		local values, theirs = { }, { }
-		local NONE = { }
-		return function()
-			checkUnchanged(build, itemsTab, revision)
-			for _, node in pairs(list.db) do
-				local value = node.measuredPower
-				theirs[node] = value == nil and NONE or value
-				node.measuredPower = values[node]
-			end
-			local resumed, err = coroutine.resume(builder, list)
-			for _, node in pairs(list.db) do
-				values[node] = node.measuredPower
-				local value = theirs[node]
-				node.measuredPower = value ~= NONE and value or nil
-			end
-			if not resumed then
-				error(err, 0)
-			end
-			if coroutine.status(builder) ~= "dead" then
-				return
-			end
-			T.Settle(resolve, function()
-				return listing(values, statDecimals(build, stat.stat))
-			end)
-		end
-	end, SORT_TIMEOUT_SECONDS)
+	return sortNotables(build, list, function(values)
+		return listing(values, statDecimals(build, stat.stat))
+	end)
 end
 
 T.Tool {

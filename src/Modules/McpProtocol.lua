@@ -160,98 +160,128 @@ local function charCount(text)
 	return select(2, text:gsub("[^\128-\191]", ""))
 end
 
-local function validate(schema, value, path, errors)
-	if schema.anyOf then
-		local matched = false
-		for _, option in ipairs(schema.anyOf) do
-			local optionErrors = { }
-			validate(option, value, path, optionErrors)
-			if not optionErrors[1] then
-				matched = true
-				break
-			end
-		end
-		if not matched then
-			t_insert(errors, s_format("%s does not match any allowed form", path))
-		end
-	end
-	if schema.type ~= nil then
-		local ok = false
-		for _, name in ipairs(typeList(schema.type)) do
-			ok = ok or typeMatches(name, value)
-		end
-		if not ok then
-			t_insert(errors, s_format("%s must be %s", path, t_concat(typeList(schema.type), " or ")))
+local validate
+
+-- The checks of one kind each: check(schema, value, path, errors) adds every problem it finds to errors.
+
+local function checkAnyOf(schema, value, path, errors)
+	for _, option in ipairs(schema.anyOf) do
+		local optionErrors = { }
+		validate(option, value, path, optionErrors)
+		if not optionErrors[1] then
 			return
 		end
 	end
-	if schema.enum then
-		local found = false
-		for _, allowed in ipairs(schema.enum) do
-			found = found or allowed == value
-		end
-		if not found then
-			local list = { }
-			for _, allowed in ipairs(schema.enum) do
-				t_insert(list, tostring(allowed))
-			end
-			t_insert(errors, s_format("%s must be one of: %s", path, t_concat(list, ", ")))
+	t_insert(errors, s_format("%s does not match any allowed form", path))
+end
+
+local function isOfType(schema, value)
+	for _, name in ipairs(typeList(schema.type)) do
+		if typeMatches(name, value) then
+			return true
 		end
 	end
+	return false
+end
+
+local function checkEnum(schema, value, path, errors)
+	local list = { }
+	for _, allowed in ipairs(schema.enum) do
+		if allowed == value then
+			return
+		end
+		t_insert(list, tostring(allowed))
+	end
+	t_insert(errors, s_format("%s must be one of: %s", path, t_concat(list, ", ")))
+end
+
+local function checkNumber(schema, value, path, errors)
+	if schema.minimum and value < schema.minimum then
+		t_insert(errors, s_format("%s must be at least %s", path, tostring(schema.minimum)))
+	end
+	if schema.maximum and value > schema.maximum then
+		t_insert(errors, s_format("%s must be at most %s", path, tostring(schema.maximum)))
+	end
+end
+
+local function checkString(schema, value, path, errors)
+	local length = charCount(value)
+	if schema.minLength and length < schema.minLength then
+		t_insert(errors, s_format("%s must be at least %d characters", path, schema.minLength))
+	end
+	if schema.maxLength and length > schema.maxLength then
+		t_insert(errors, s_format("%s must be at most %d characters", path, schema.maxLength))
+	end
+end
+
+local function checkArray(schema, value, path, errors)
+	if schema.minItems and #value < schema.minItems then
+		t_insert(errors, s_format("%s must have at least %d entries", path, schema.minItems))
+	end
+	if schema.maxItems and #value > schema.maxItems then
+		t_insert(errors, s_format("%s must have at most %d entries", path, schema.maxItems))
+	end
+	if schema.items then
+		for i, item in ipairs(value) do
+			validate(schema.items, item, s_format("%s[%d]", path, i - 1), errors)
+		end
+	end
+end
+
+-- An argument the schema does not name, with the names it does.
+local function unknownArgument(properties, path, name)
+	local known = { }
+	for knownName in pairs(properties) do
+		t_insert(known, knownName)
+	end
+	table.sort(known)
+	return s_format("%s.%s is not a known argument (known: %s)", path, name, t_concat(known, ", "))
+end
+
+local function checkObject(schema, value, path, errors)
+	local properties, additional = schema.properties or { }, schema.additionalProperties
+	for _, name in ipairs(schema.required or { }) do
+		if value[name] == nil then
+			t_insert(errors, s_format("%s.%s is required", path, name))
+		end
+	end
+	local names = { }
+	for name in pairs(value) do
+		t_insert(names, tostring(name))
+	end
+	table.sort(names)
+	for _, name in ipairs(names) do
+		if properties[name] then
+			validate(properties[name], value[name], path .. "." .. name, errors)
+		elseif additional == false then
+			t_insert(errors, unknownArgument(properties, path, name))
+		elseif type(additional) == "table" then
+			validate(additional, value[name], path .. "." .. name, errors)
+		end
+	end
+end
+
+-- Add every problem a value has with a schema to errors, each with its path.
+function validate(schema, value, path, errors)
+	if schema.anyOf then
+		checkAnyOf(schema, value, path, errors)
+	end
+	if schema.type ~= nil and not isOfType(schema, value) then
+		t_insert(errors, s_format("%s must be %s", path, t_concat(typeList(schema.type), " or ")))
+		return
+	end
+	if schema.enum then
+		checkEnum(schema, value, path, errors)
+	end
 	if type(value) == "number" then
-		if schema.minimum and value < schema.minimum then
-			t_insert(errors, s_format("%s must be at least %s", path, tostring(schema.minimum)))
-		end
-		if schema.maximum and value > schema.maximum then
-			t_insert(errors, s_format("%s must be at most %s", path, tostring(schema.maximum)))
-		end
+		checkNumber(schema, value, path, errors)
 	elseif type(value) == "string" then
-		local length = charCount(value)
-		if schema.minLength and length < schema.minLength then
-			t_insert(errors, s_format("%s must be at least %d characters", path, schema.minLength))
-		end
-		if schema.maxLength and length > schema.maxLength then
-			t_insert(errors, s_format("%s must be at most %d characters", path, schema.maxLength))
-		end
+		checkString(schema, value, path, errors)
+	-- A table without a JSON mark can be both: a list only when the schema says something about lists
 	elseif isArray(value) and (schema.items or schema.minItems or schema.maxItems) then
-		if schema.minItems and #value < schema.minItems then
-			t_insert(errors, s_format("%s must have at least %d entries", path, schema.minItems))
-		end
-		if schema.maxItems and #value > schema.maxItems then
-			t_insert(errors, s_format("%s must have at most %d entries", path, schema.maxItems))
-		end
-		if schema.items then
-			for i, item in ipairs(value) do
-				validate(schema.items, item, s_format("%s[%d]", path, i - 1), errors)
-			end
-		end
+		checkArray(schema, value, path, errors)
 	elseif isObject(value) then
-		local properties = schema.properties or { }
-		for _, name in ipairs(schema.required or { }) do
-			if value[name] == nil then
-				t_insert(errors, s_format("%s.%s is required", path, name))
-			end
-		end
-		local names = { }
-		for name in pairs(value) do
-			t_insert(names, tostring(name))
-		end
-		table.sort(names)
-		for _, name in ipairs(names) do
-			local propertyValue = value[name]
-			if properties[name] then
-				validate(properties[name], propertyValue, path .. "." .. name, errors)
-			elseif schema.additionalProperties == false then
-				local known = { }
-				for knownName in pairs(properties) do
-					t_insert(known, knownName)
-				end
-				table.sort(known)
-				t_insert(errors, s_format("%s.%s is not a known argument (known: %s)", path, name, t_concat(known, ", ")))
-			elseif type(schema.additionalProperties) == "table" then
-				validate(schema.additionalProperties, propertyValue, path .. "." .. name, errors)
-			end
-		end
+		checkObject(schema, value, path, errors)
 	end
 end
 
@@ -364,6 +394,49 @@ local META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 -- How long (ms) a 2026-07-28 client may reuse list results.
 local LIST_TTL_MS = 5 * 60 * 1000
 
+-- Why a request is refused before its body is read: { status, message, headers }, or nil. Host and Origin come first, so a
+-- web page learns nothing else; then the token, before anything of the body.
+local function refusedRequest(server, request)
+	local headers = request.headers
+	if not server:HostAllowed(headers["host"]) then
+		return { status = 403, message = "Host must be 127.0.0.1 or localhost with this server's port" }
+	elseif not server:OriginAllowed(headers["origin"]) then
+		return { status = 403, message = "Origin not allowed" }
+	elseif request.path:match("^[^?]*") ~= M.ENDPOINT then
+		return { status = 404, message = "not found; the MCP endpoint is " .. M.ENDPOINT }
+	elseif request.method ~= "POST" then
+		-- No server-initiated stream (GET) and no sessions to end (DELETE).
+		return { status = 405, message = "only POST is supported", headers = { Allow = "POST" } }
+	elseif not server:Authorized(headers["authorization"]) then
+		return { status = 401, headers = { ["WWW-Authenticate"] = 'Bearer realm="' .. server.options.serverInfo.title .. '"' },
+			message = "missing or wrong bearer token; " .. server.options.tokenHint .. ", and send it as 'Authorization: Bearer <token>'" }
+	elseif not (headers["content-type"] or ""):lower():match("^application/json") then
+		return { status = 415, message = "Content-Type must be application/json" }
+	end
+end
+
+-- The JSON-RPC message in a request's body, or nil and why it is not one: { code, message }.
+local function readMessage(body)
+	local message, decodeErr = M.Decode(body)
+	if message == nil then
+		return nil, { code = PARSE_ERROR, message = "invalid JSON: " .. tostring(decodeErr) }
+	elseif isArray(message) and message[1] ~= nil then
+		return nil, { code = INVALID_REQUEST, message = "JSON-RPC batches are not supported; send one message per request" }
+	elseif not isObject(message) or message.jsonrpc ~= "2.0" then
+		return nil, { code = INVALID_REQUEST, message = "expected a JSON-RPC 2.0 message" }
+	end
+	return message
+end
+
+-- What is wrong with the envelope of a message that asks for an answer: { code, message }, or nil.
+local function envelopeError(message)
+	if type(message.id) ~= "string" and type(message.id) ~= "number" then
+		return { code = INVALID_REQUEST, message = "id must be a string or a number" }
+	elseif message.params ~= nil and not isObject(message.params) then
+		return { code = INVALID_PARAMS, message = "params must be an object" }
+	end
+end
+
 --- Handle one HTTP request. Calls respond(response) exactly once, possibly on
 --- a later frame (tool calls may finish later). response = { status, headers, body }
 function Server:HandleHttp(request, respond)
@@ -390,43 +463,20 @@ function Server:HandleHttp(request, respond)
 	end
 
 	local headers = request.headers
-	if not self:HostAllowed(headers["host"]) then
-		return fail(403, INVALID_REQUEST, "Host must be 127.0.0.1 or localhost with this server's port")
-	end
-	if not self:OriginAllowed(headers["origin"]) then
-		return fail(403, INVALID_REQUEST, "Origin not allowed")
-	end
-	if request.path:match("^[^?]*") ~= M.ENDPOINT then
-		return fail(404, INVALID_REQUEST, "not found; the MCP endpoint is " .. M.ENDPOINT)
-	end
-	if request.method ~= "POST" then
-		-- No server-initiated stream (GET) and no sessions to end (DELETE).
-		local response = jsonResponse(405, rpcError(nil, INVALID_REQUEST, "only POST is supported"), { Allow = "POST" })
-		if request.method == "GET" then
+	local refused = refusedRequest(self, request)
+	if refused then
+		if refused.status == 405 and request.method == "GET" then
 			-- Clients ask for the optional event stream after connecting; 405 is the expected answer.
 			logEntry.method = "GET"
 			logEntry.ok = true
 			logEntry.message = "no event stream; this server answers POST only"
-			return reply(response)
+			return reply(jsonResponse(405, rpcError(nil, INVALID_REQUEST, refused.message), refused.headers))
 		end
-		return fail(405, INVALID_REQUEST, "only POST is supported", { Allow = "POST" })
+		return fail(refused.status, INVALID_REQUEST, refused.message, refused.headers)
 	end
-	if not self:Authorized(headers["authorization"]) then
-		return fail(401, INVALID_REQUEST, "missing or wrong bearer token; " .. self.options.tokenHint .. ", and send it as 'Authorization: Bearer <token>'",
-			{ ["WWW-Authenticate"] = 'Bearer realm="' .. self.options.serverInfo.title .. '"' })
-	end
-	if not (headers["content-type"] or ""):lower():match("^application/json") then
-		return fail(415, INVALID_REQUEST, "Content-Type must be application/json")
-	end
-	local message, decodeErr = M.Decode(request.body)
-	if message == nil then
-		return fail(400, PARSE_ERROR, "invalid JSON: " .. tostring(decodeErr))
-	end
-	if isArray(message) and message[1] ~= nil then
-		return fail(400, INVALID_REQUEST, "JSON-RPC batches are not supported; send one message per request")
-	end
-	if not isObject(message) or message.jsonrpc ~= "2.0" then
-		return fail(400, INVALID_REQUEST, "expected a JSON-RPC 2.0 message")
+	local message, unreadable = readMessage(request.body)
+	if not message then
+		return fail(400, unreadable.code, unreadable.message)
 	end
 	local headerVersion = headers["mcp-protocol-version"]
 	if message.method == nil then
@@ -444,15 +494,11 @@ function Server:HandleHttp(request, respond)
 		-- Notifications (notifications/initialized, notifications/cancelled, ...) need no answer.
 		return reply({ status = 202, headers = { }, body = "" })
 	end
-	if type(message.id) ~= "string" and type(message.id) ~= "number" then
-		return fail(400, INVALID_REQUEST, "id must be a string or a number")
+	local wrong = envelopeError(message)
+	if wrong then
+		return fail(400, wrong.code, wrong.message)
 	end
-	local id = message.id
-	local params = message.params
-	if params ~= nil and not isObject(params) then
-		return fail(400, INVALID_PARAMS, "params must be an object")
-	end
-	params = params or M.Object()
+	local id, params = message.id, message.params or M.Object()
 
 	if message.method == "tools/call" or message.method == "prompts/get" then
 		logEntry.detail = params.name

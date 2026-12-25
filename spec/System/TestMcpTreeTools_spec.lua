@@ -924,6 +924,12 @@ describe("MCP tree tools", function()
 			assert.is_truthy(message:find("build_edit", 1, true), message)
 		end)
 
+		it("refuses a passive that no path leads to", function()
+			-- One that only the game gives, not the tree
+			local message = fails("tree_set", { allocate = { { node = 11184 } } })
+			assert.are.equals("allocate[0]: Zarokh's Gift (11184) cannot be reached from the allocated tree.", message)
+		end)
+
 		it("allocates an ascendancy passive in the main tree whatever weapon set is asked, as the window does", function()
 			local pathfinder = ascendancyNode("Pathfinder")
 			local result = ok("tree_set", { allocate = { { node = pathfinder.id, weaponSet = 1 } } })
@@ -1075,6 +1081,105 @@ describe("MCP tree tools", function()
 			for _, id in ipairs(granted) do
 				assert.is_true(build.spec.allocNodes[id] ~= nil and build.spec.allocNodes[id].isGrantedPassive)
 			end
+		end)
+
+		it("refuses where the class starts, and a passive locked behind others, naming them", function()
+			local start
+			for _, node in pairs(build.spec.allocNodes) do
+				if node.type == "ClassStart" then
+					start = node
+				end
+			end
+			local message = fails("tree_set", { allocate = { { node = start.id } } })
+			assert.is_truthy(message:find("is where a class or ascendancy starts", 1, true), message)
+			local locked
+			for _, node in pairs(build.spec.nodes) do
+				if node.unlockConstraint and node.dn and not node.ascendancyName and (not locked or node.id < locked.id) then
+					locked = node
+				end
+			end
+			local needed = build.spec.nodes[locked.unlockConstraint.nodes[1]]
+			message = fails("tree_set", { allocate = { { node = locked.id } } })
+			assert.is_truthy(message:find("is locked until " .. StripEscapes(needed.dn) .. " (" .. needed.id .. ")", 1, true), message)
+		end)
+
+		it("leaves an allocated ascendancy passive as it is whatever weapon set is asked", function()
+			local pathfinder = ascendancyNode("Pathfinder")
+			ok("tree_set", { allocate = { { node = pathfinder.id } } })
+			markSaved()
+			assert.are.equals(0, #ok("tree_set", { allocate = { { node = pathfinder.id, weaponSet = 1 } } }).added)
+			assert.is_false(build.modFlag)
+		end)
+
+		it("gives the attribute nodes on a path the attribute an allocated one was changed to", function()
+			local attribute = nearest(isAttribute)
+			ok("tree_set", { allocate = { { node = attribute.id, attribute = "Strength" } } })
+			ok("tree_set", { allocate = { { node = attribute.id, attribute = "Intelligence" } } })
+			local notable = notableThroughAttribute()
+			local found = false
+			for _, node in ipairs(ok("tree_set", { allocate = { { node = notable.id } } }).added) do
+				if isAttribute(build.spec.nodes[node.id]) then
+					found = true
+					assert.are.equals("Intelligence", node.attribute)
+				end
+			end
+			assert.is_true(found)
+		end)
+
+		it("refuses a passive that weapon set cannot reach but through the other one's passives, changing nothing", function()
+			ok("tree_set", { allocate = { { node = nearest(ofType("Notable"), 4).id, weaponSet = 2 } } })
+			local beyond
+			for _, node in pairs(build.spec.nodes) do
+				if not node.alloc and node.path and #node.path == 1 and node.type == "Normal" and not isAttribute(node) and not node.ascendancyName then
+					local other = false
+					for _, link in ipairs(node.linked) do
+						other = other or (link.alloc and link.allocMode ~= 2)
+					end
+					if not other and (not beyond or node.id < beyond.id) then
+						beyond = node
+					end
+				end
+			end
+			assert.is_truthy(beyond, "no passive behind weapon set 2's")
+			markSaved()
+			local before = allocated()
+			local message = fails("tree_set", { allocate = { { node = beyond.id, weaponSet = 1 } } })
+			assert.is_truthy(message:find("cannot be reached in weapon set 1 from passives it can path through", 1, true), message)
+			assert.are.equals(before, allocated())
+			assert.is_false(build.modFlag)
+		end)
+
+		it("allocates in the same call a passive that a changed choice brings out", function()
+			masterAtArms()
+			local spec = build.spec
+			local shown
+			for _, node in pairs(spec.nodes) do
+				if node.variantRequirement and node.variantRequirement.effectId and (not shown or node.id < shown.id) then
+					shown = node
+				end
+			end
+			local parent = spec.nodes[shown.variantRequirement.nodeId]
+			local choices = dialogChoices(parent)
+			local right, wrong
+			for index, option in ipairs(parent.options) do
+				if option.effectId == shown.variantRequirement.effectId then
+					right = choices[index]
+				else
+					wrong = choices[index]
+				end
+			end
+			ok("tree_set", { allocate = { { node = parent.id, choice = wrong } } })
+			local result = ok("tree_set", { allocate = { { node = parent.id, choice = right }, { node = shown.id } } })
+			assert.are.same({ { id = parent.id, from = wrong, to = right } }, result.choicesChanged)
+			assert.is_true(contains(ids(result.added), shown.id))
+		end)
+
+		it("allocates a passive named twice in one call once", function()
+			local notable = nearest(ofType("Notable"), 3)
+			local points = #notable.path
+			local result = ok("tree_set", { allocate = { { node = notable.id }, { node = notable.dn } } })
+			assert.are.equals(points, #result.added)
+			assert.is_true(build.spec.nodes[notable.id].alloc)
 		end)
 
 		it("checks every change first: one that fails leaves the build and the window as they were", function()
@@ -1255,6 +1360,50 @@ describe("MCP tree tools", function()
 			assert.are.equals(2, #build.treeTab.specList)
 			assert.are.equals(latestTreeVersion, build.treeTab.specList[1].treeVersion)
 			assert.is_truthy(result.tree:find("replacing it", 1, true), result.tree)
+		end)
+
+		it("leaves the build saved when the tree to switch to is the active one", function()
+			loadGrimPillars()
+			addTree("Second")
+			markSaved()
+			local result = ok("tree_set", { tree = { action = "switch", target = 1 } })
+			assert.is_nil(result.tree)
+			assert.are.same({ index = 1, title = "Default" }, result.activeTree)
+			assert.is_false(build.modFlag)
+		end)
+
+		it("plans the passives of a call that deletes the active tree on the tree that is left", function()
+			loadGrimPillars()
+			addTree("Second")
+			build.treeTab:SetActiveSpec(2)
+			frame()
+			-- Allocated in the tree to delete only
+			local notable = nearest(ofType("Notable"))
+			ok("tree_set", { allocate = { { node = notable.id } } })
+			local result = ok("tree_set", { tree = { action = "delete", target = "Second" }, allocate = { { node = notable.id } } })
+			assert.is_true(contains(ids(result.added), notable.id))
+			assert.is_true(build.spec.nodes[notable.id].alloc)
+		end)
+
+		it("lists the passives a conversion did not keep, by id with their old name", function()
+			loadBuildFromXML((GRIM_PILLARS:gsub('treeVersion="0_5"', 'treeVersion="0_4"')), "Grim Pillars 0.4")
+			frame()
+			-- A passive of the old tree that is another one in the current tree
+			local gone
+			for _, node in pairs(build.spec.allocNodes) do
+				if node.type == "Notable" and (not gone or node.id < gone.id) then
+					gone = node
+				end
+			end
+			gone.dn = "Gone Since"
+			local result = ok("tree_set", { tree = { action = "convert" } })
+			local names = { }
+			for i, entry in ipairs(result.lost) do
+				names[entry.id] = entry.name
+				assert.is_true(i == 1 or entry.id > result.lost[i - 1].id)
+			end
+			assert.are.equals("Gone Since", names[gone.id])
+			assert.is_truthy(result.tree:find(#result.lost .. " passives were not kept (listed in 'lost').", 1, true), result.tree)
 		end)
 
 		it("plans the passive changes on the tree as the conversion makes it", function()

@@ -177,6 +177,49 @@ describe("MCP protocol", function()
 			end
 		end)
 
+		it("refuses for the first thing wrong, and looks up the token and reads the body only when their turn comes", function()
+			local headers = { host = "evil.example:" .. PORT, origin = "https://evil.example", authorization = "Bearer wrong", ["content-type"] = "text/plain" }
+			local request = { path = "/other", httpMethod = "GET", body = "{not json", headers = headers }
+			local asked, read
+			protocol.options.getToken = function()
+				asked = asked + 1
+				return TOKEN
+			end
+			local decode = McpProtocol.Decode
+			finally(function()
+				McpProtocol.Decode = decode
+			end)
+			McpProtocol.Decode = function(text)
+				read = read + (text == request.body and 1 or 0)
+				return decode(text)
+			end
+			-- Everything is wrong at first; what a request was refused for is right in the next one
+			for _, step in ipairs({
+				{ status = 403, says = "Host must be", of = headers, wrong = "host" },
+				{ status = 403, says = "Origin not allowed", of = headers, wrong = "origin" },
+				{ status = 404, says = "not found", of = request, wrong = "path" },
+				{ status = 405, says = "only POST", of = request, wrong = "httpMethod" },
+				{ status = 401, says = "bearer token", of = headers, wrong = "authorization", asked = 1 },
+				{ status = 415, says = "Content-Type", of = headers, wrong = "content-type", asked = 1 },
+				{ status = 400, says = "invalid JSON", of = request, wrong = "body", asked = 1, read = 1 },
+			}) do
+				asked, read = 0, 0
+				local status, body = send(request)
+				assert.are.equals(step.status, status, step.says)
+				assert.is_truthy(body.error.message:find(step.says, 1, true), body.error.message)
+				assert.are.equals(step.asked or 0, asked, step.says)
+				assert.are.equals(step.read or 0, read, step.says)
+				assert.are.equals(status == 405, logged[#logged].ok, step.says)
+				step.of[step.wrong] = nil
+			end
+		end)
+
+		it("takes the endpoint with a query after it, and the content type in any case and with parameters", function()
+			local headers = { ["mcp-protocol-version"] = LEGACY, ["content-type"] = "Application/JSON; charset=utf-8" }
+			assert.are.equals(200, (send({ path = "/mcp?session=1", message = rpc("ping"), headers = headers })))
+			assert.are.equals(404, (send({ path = "/mcp/other", message = rpc("ping"), headers = headers })))
+		end)
+
 		it("requires a JSON body", function()
 			local status = legacy("tools/list", nil, { ["content-type"] = "text/plain" })
 			assert.are.equals(415, status)
@@ -203,6 +246,27 @@ describe("MCP protocol", function()
 			local status, body = send({ body = '{"jsonrpc":"2.0","id":1,"method":"ping","params":[1]}', headers = { ["mcp-protocol-version"] = LEGACY } })
 			assert.are.equals(400, status)
 			assert.are.equals(-32602, body.error.code)
+		end)
+
+		it("says that it takes no batches, and answers an error of its own as an internal error", function()
+			local _, body = send({ body = '[{"jsonrpc":"2.0","id":1,"method":"ping"}]', headers = { ["mcp-protocol-version"] = LEGACY } })
+			assert.is_truthy(body.error.message:find("batches are not supported", 1, true))
+			protocol.options.tools.list = function()
+				error("no list today")
+			end
+			local status, failed = legacy("tools/list")
+			assert.are.equals(500, status)
+			assert.are.equals(-32603, failed.error.code)
+			assert.is_truthy(failed.error.message:find("no list today", 1, true))
+			assert.are.equals(1, failed.id)
+		end)
+
+		it("takes null for params and for a tool's arguments as left out", function()
+			local headers = { ["mcp-protocol-version"] = LEGACY }
+			assert.are.equals(200, (send({ body = '{"jsonrpc":"2.0","id":1,"method":"ping","params":null}', headers = headers })))
+			local status, body = send({ body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list","arguments":null}}', headers = headers })
+			assert.are.equals(200, status)
+			assert.is_false(body.result.isError)
 		end)
 
 		it("accepts notifications and client responses with 202 and no body", function()
@@ -467,6 +531,13 @@ describe("MCP protocol", function()
 			assert.is_false(logged[3].ok)
 		end)
 
+		it("logs a DELETE as a failure, and a refused request with why", function()
+			send({ httpMethod = "DELETE", body = "" })
+			assert.are.same({ status = 405, ok = false, message = "only POST is supported" }, logged[1])
+			legacy("tools/list", nil, { host = "evil.example" })
+			assert.are.same({ status = 403, ok = false, message = "Host must be 127.0.0.1 or localhost with this server's port" }, logged[2])
+		end)
+
 		it("logs a GET for the optional event stream as expected, not as a failure", function()
 			send({ httpMethod = "GET", body = "" })
 			assert.are.same({ status = 405, method = "GET", ok = true, message = "no event stream; this server answers POST only" }, logged[1])
@@ -493,6 +564,41 @@ describe("MCP protocol", function()
 			assert.is_truthy(err:find("arguments.names must have at most 2 entries", 1, true))
 			assert.is_truthy(err:find("arguments.names[0] must be at least 2 characters", 1, true))
 			assert.is_truthy(err:find("arguments.extra is not a known argument (known: level, names, slot)", 1, true))
+		end)
+
+		it("takes numbers from the minimum to the maximum, both included", function()
+			local level = { type = "integer", minimum = 1, maximum = 100 }
+			assert.is_nil(V(level, 1))
+			assert.is_nil(V(level, 100))
+			assert.are.equals("arguments must be at least 1", V(level, 0))
+			assert.are.equals("arguments must be at most 100", V(level, 101))
+			assert.are.equals("arguments must be at least 0.01", V({ type = "number", minimum = 0.01 }, 0))
+		end)
+
+		it("takes any of several types, and says only that the type is wrong when none fits", function()
+			local ref = { type = { "integer", "string" }, enum = { 5, "five" } }
+			assert.is_nil(V(ref, 5))
+			assert.is_nil(V(ref, "five"))
+			assert.are.equals("arguments must be integer or string", V(ref, true))
+			assert.are.equals("arguments must be one of: 5, five", V(ref, 6))
+		end)
+
+		it("checks what additionalProperties says about arguments it does not name", function()
+			local options = { type = "object", properties = { known = { type = "string" } }, additionalProperties = { type = "boolean" } }
+			assert.is_nil(V(options, { known = "a", other = true }))
+			assert.are.equals("arguments.other must be boolean", V(options, { known = "a", other = "yes" }))
+			assert.is_nil(V({ type = "object" }, { anything = 1 }))
+		end)
+
+		it("reports the problems in the order of the arguments' names, required ones first", function()
+			local schema = { type = "object", properties = { b = { type = "string" }, d = { type = "string" }, z = { type = "string" } }, required = { "z" }, additionalProperties = false }
+			assert.are.equals("arguments.z is required; arguments.a is not a known argument (known: b, d, z); arguments.b must be string; "
+				.. "arguments.c is not a known argument (known: b, d, z); arguments.d must be string", V(schema, { d = 1, c = 1, b = 1, a = 1 }))
+		end)
+
+		it("checks an empty table without a JSON mark as the object the schema asks for", function()
+			assert.are.equals("arguments.a is required", V({ type = "object", properties = { a = { type = "string" } }, required = { "a" } }, { }))
+			assert.are.equals("arguments must have at least 1 entries", V({ type = "array", minItems = 1 }, { }))
 		end)
 
 		it("checks array sizes without an items schema", function()

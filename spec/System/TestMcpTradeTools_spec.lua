@@ -272,6 +272,77 @@ describe("MCP trade tools", function()
 			assert.are.same(before, remembered)
 		end)
 
+		it("refuses the options the dialog does not offer for the row, the first of them, saying where it does", function()
+			loadGrimPillars()
+			for _, case in ipairs({
+				{ "Ring 1", { runeBehaviour = "Keep", sockets = 1 }, "'runeBehaviour' only for weapons, helmets, body armours, gloves and boots; leave it out for Ring 1." },
+				{ "Ring 1", { sockets = 0, jewelType = "Base" }, "'sockets' only for weapons and armour" },
+				{ "Socket #1", { sockets = 1 }, "'sockets' only for weapons and armour" },
+				{ "Ring 1", { jewelType = "Base", jewelSocket = "Socket #1" }, "'jewelType' only for jewel sockets" },
+				{ "Helmet", { jewelSocket = "Socket #1" }, "'jewelSocket' only for Megalomaniac, Heart of the Well, Against the Darkness and Pale Sovereign's Demand" },
+				{ "Heart of the Well", { runeBehaviour = "Keep" }, "'runeBehaviour' only" },
+				{ "Heart of the Well", { sockets = 1 }, "'sockets' only" },
+				{ "Heart of the Well", { jewelType = "Base" }, "'jewelType' only" },
+				{ "Heart of the Well", { required = { { stat = "x" } } }, "'required and blocked' only for slots, not for the unique rows" },
+				{ "Heart of the Well", { blocked = { { stat = "x" } } }, "'required and blocked' only" },
+			}) do
+				local args = case[2]
+				args.slot, args.league = case[1], "Standard"
+				local message = fails("trade_query", args)
+				assert.is_truthy(message:find(case[3], 1, true), message)
+			end
+		end)
+
+		it("reports the options the dialog shows for the row, at its defaults, and no others", function()
+			loadGrimPillars()
+			local function options(slot)
+				return ok("trade_query", { slot = slot, league = "Standard" }).options
+			end
+			local shared = { includeCorrupted = true, includeMirrored = true, maxPrice = 0, maxPriceCurrency = "exalted_equivalent", maxLevel = 0 }
+			local function with(more)
+				local expected = copyTable(shared)
+				for key, value in pairs(more) do
+					expected[key] = value
+				end
+				return expected
+			end
+			assert.are.same(shared, options("Ring 1"))
+			assert.are.same(with({ runeBehaviour = "Copy Current", sockets = 0 }), options("Helmet"))
+			assert.are.same(with({ jewelType = "Base" }), options("Socket #1"))
+			assert.are.same(shared, options("Heart of the Well"))
+		end)
+
+		it("gives the generator the choices as the dialog's Execute button does", function()
+			loadGrimPillars()
+			local class = common.classes.TradeQueryGenerator
+			local startQuery = class.StartQuery
+			finally(function()
+				class.StartQuery = startQuery
+			end)
+			local given
+			class.StartQuery = function(self, slot, options)
+				given = copyTable(options, true)
+				return startQuery(self, slot, options)
+			end
+			ok("trade_query", { slot = "Helmet", league = "Standard", runeBehaviour = "Keep", maxPrice = 5, includeCorrupted = false })
+			assert.is_true(given.includeRunes)
+			assert.is_false(given.includeCorrupted)
+			assert.are.equals(5, given.maxPrice)
+			-- The trade site's own conversion is no currency
+			assert.is_nil(given.maxPriceType)
+			assert.is_nil(given.special)
+			ok("trade_query", { slot = "Helmet", league = "Standard", runeBehaviour = "Remove" })
+			assert.is_nil(given.includeRunes)
+			assert.is_nil(given.maxPrice)
+			-- A stat only base jewels can have
+			ok("trade_query", { slot = "Socket #1", league = "Standard", jewelType = "Base", required = { { stat = "# to Maximum Rage", min = 1 } } })
+			assert.are.same({ { tradeId = "explicit.stat_1181501418", value = 1 } }, given.requiredMods)
+			local message = fails("trade_query", { slot = "Socket #1", league = "Standard", jewelType = "Radius", required = { { stat = "# to Maximum Rage" } } })
+			assert.is_truthy(message:find("# to Maximum Rage", 1, true), message)
+			ok("trade_query", { slot = "Heart of the Well", league = "Standard" })
+			assert.are.same({ itemName = "Heart of the Well" }, given.special)
+		end)
+
 		it("takes stat weights as Adjust search weights does", function()
 			loadGrimPillars()
 			local result = ok("trade_query", { slot = "Helmet", league = "Standard", weights = { { stat = "Life", weight = 1 } } })
@@ -451,6 +522,7 @@ describe("MCP trade tools", function()
 			assert.are.equals("link", result.searched)
 			assert.are.equals("Forbidden Rites", result.league)
 			local searches = requested("search")
+			assert.are.equals(1, #searches)
 			assert.are.equals("https://www.pathofexile.com/api/trade2/search/poe2/Forbidden%20Rites", searches[1].url)
 			local body = dkjson.decode(searches[1].params.body)
 			assert.are.same({ price = "asc" }, body.sort)
@@ -477,6 +549,7 @@ describe("MCP trade tools", function()
 				end
 			end
 			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Lazuli Ring" }, sortBy = "price" })
+			assert.are.equals(1, #requested("search"))
 			local body = dkjson.decode(requested("search")[1].params.body)
 			assert.are.same({ price = "asc" }, body.sort)
 			assert.are.same({ type = "Lazuli Ring" }, body.query)
@@ -685,6 +758,85 @@ describe("MCP trade tools", function()
 			message = fails("trade_search", { slot = "Ring 1", link = "https://www.pathofexile.com/trade2/search/poe2/Standard/x", query = { type = "Gold Ring" } })
 			assert.is_truthy(message:find("not both", 1, true))
 			assert.are.equals(0, #downloads)
+		end)
+
+		it("takes the Trader's Sort By and page count when none are given, and says when it fetches fewer pages", function()
+			loadGrimPillars()
+			logIn()
+			local tradeQuery = build.itemsTab.tradeQuery
+			tradeQuery.pbItemSortSelectionIndex, tradeQuery.maxFetchPages = 4, 8
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" } })
+			assert.are.equals("weighted_sum", result.sortBy)
+			assert.are.equals("The Trader fetches 8 pages; this fetches at most 5.", result.notes[1])
+		end)
+
+		it("sends a ready query with its own order, and returns no listings when nothing matches", function()
+			loadGrimPillars()
+			logIn()
+			search.ids, search.total = { }, 0
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { query = { type = "Ruby Ring" }, sort = { indexed = "desc" } } })
+			local body = dkjson.decode(requested("search")[1].params.body)
+			assert.are.same({ query = { type = "Ruby Ring" }, sort = { indexed = "desc" } }, body)
+			assert.are.equals(0, result.found)
+			assert.are.equals(0, #result.listings)
+		end)
+
+		it("renews the login before it asks the trade site anything, and stops when that fails", function()
+			loadGrimPillars()
+			logIn()
+			local answer
+			main.api.ValidateAuth = function(_, callback)
+				answer = callback
+			end
+			finally(function()
+				main.api.ValidateAuth = nil
+			end)
+			local message = fails("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" } }, function(frames)
+				if frames == 5 then
+					assert.are.equals(0, #requested("search"))
+					answer(false)
+				end
+			end)
+			assert.is_truthy(message:find("login could not be renewed", 1, true), message)
+			assert.are.equals(0, #requested("search"))
+		end)
+
+		it("waits for the Currency Exchange rates before it answers", function()
+			loadGrimPillars()
+			logIn()
+			search.ids = regalListings()
+			local download, held = launch.DownloadPage, nil
+			launch.DownloadPage = function(self, url, callback, params)
+				if url:find("currency-exchange", 1, true) then
+					held = function()
+						download(self, url, callback, params)
+					end
+					return
+				end
+				return download(self, url, callback, params)
+			end
+			local result = ok("trade_search", { slot = "Ring 1", league = "Forbidden Rites", query = { type = "Ruby Ring" } }, function(frames)
+				if frames == 20 then
+					held()
+				end
+			end)
+			assert.is_number(result.listings[1].divine)
+		end)
+
+		it("measures an amulet with the build's anoint unless told otherwise, as the Query Options do", function()
+			loadGrimPillars()
+			logIn()
+			local amulet = copyTable(LISTINGS[1])
+			amulet.id, amulet.item.typeLine, amulet.item.baseType, amulet.item.implicitMods = "AMULET", "Solar Amulet", "Solar Amulet", nil
+			LISTING_BY_ID.AMULET = amulet
+			finally(function()
+				LISTING_BY_ID.AMULET = nil
+			end)
+			search.ids = { "AMULET" }
+			local copied = ok("trade_search", { slot = "Amulet", league = "Forbidden Rites" })
+			assert.is_truthy(copied.listings[1].item:find("Allocates Barbaric Strength", 1, true), copied.listings[1].item)
+			local removed = ok("trade_search", { slot = "Amulet", league = "Forbidden Rites", anointBehaviour = "Remove" })
+			assert.is_nil(removed.listings[1].item:find("Allocates", 1, true))
 		end)
 
 		it("offers the anoint behaviour only for the amulet, as the dialog does", function()
