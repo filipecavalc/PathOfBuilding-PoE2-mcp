@@ -314,7 +314,7 @@ local function queryOptions(build, row, slot, args, weights, gen)
 	local remembered = build.itemsTab.tradeQuery.tradeQueryGenerator or { }
 	local slotName = slot and slot.slotName or ""
 	local isJewelSlot = slotName:find("Jewel") ~= nil
-	local augmentable = not row.unique and (slotName:find("Weapon 1") or slotName:find("Weapon 2") or slotName:find("Helmet") or slotName:find("Body Armour") or slotName:find("Gloves") or slotName:find("Boots"))
+	local augmentable = not row.unique and not isJewelSlot and (slotName:find("Weapon 1") or slotName:find("Weapon 2") or slotName:find("Helmet") or slotName:find("Body Armour") or slotName:find("Gloves") or slotName:find("Boots"))
 	local offersSockets = not row.unique and not isJewelSlot and not slotName:find("Flask") and not slotName:find("Belt") and not slotName:find("Ring") and not slotName:find("Amulet") and not slotName:find("Charm")
 	local function refuse(arg, where)
 		T.Fail("The Query Options dialog offers '%s' only %s; leave it out for %s.", arg, where, row.name)
