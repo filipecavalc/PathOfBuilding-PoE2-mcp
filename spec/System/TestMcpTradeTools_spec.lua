@@ -288,6 +288,21 @@ describe("MCP trade tools", function()
 			assert.is_truthy(message:find("Heart of the Well", 1, true))
 		end)
 
+		it("offers the jewel options, not the rune ones, for a jewel socket in a weapon", function()
+			loadGrimPillars()
+			local weapon = new("Item"):Item("Rarity: RARE\nTest Weapon\nWooden Club\nSockets: J")
+			build.itemsTab:AddItem(weapon, true)
+			build.itemsTab:EquipItemInSet(weapon, build.itemsTab.activeItemSetId)
+			build.buildFlag = true
+			runCallback("OnFrame")
+			local result = ok("trade_query", { slot = "Weapon 1 Jewel Socket 1", league = "Standard" })
+			assert.are.equals("jewel", result.query.query.filters.type_filters.filters.category.option)
+			assert.are.equals("Base", result.options.jewelType)
+			assert.is_nil(result.options.runeBehaviour)
+			local message = fails("trade_query", { slot = "Weapon 1 Jewel Socket 1", league = "Standard", runeBehaviour = "Keep" })
+			assert.is_truthy(message:find("runeBehaviour", 1, true))
+		end)
+
 		it("refuses a slot the Trader cannot weight", function()
 			loadGrimPillars()
 			local message = fails("trade_query", { slot = "Charm 1", league = "Standard" })
@@ -1193,6 +1208,19 @@ Grants Skill: Level 5 Firebolt (implicit)
 			assert.are.equals("weapon.bow", result.query.filters.type_filters.filters.category.option)
 			result = ok("trade_price", { item = STAFF, dryRun = true })
 			assert.are.equals("weapon.staff", result.query.filters.type_filters.filters.category.option)
+		end)
+
+		it("finds the category of each kind of shield", function()
+			loadGrimPillars()
+			for base, option in pairs({
+				["Hardwood Targe"] = "armour.targe",
+				["Leather Buckler"] = "armour.buckler",
+				["Blazon Crest Shield"] = "armour.crestshield",
+				["Splintered Tower Shield"] = "armour.towershield",
+			}) do
+				local result = ok("trade_price", { item = "Rarity: RARE\nTest Shield\n" .. base .. "\nImplicits: 0\n+50 to maximum Life", dryRun = true })
+				assert.are.equals(option, result.query.filters.type_filters.filters.category.option, base)
+			end
 		end)
 
 		it("loosens a unique to its most important roll, then to its name", function()
