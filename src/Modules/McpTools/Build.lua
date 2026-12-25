@@ -150,11 +150,16 @@ end
 -- characters make responses of about 50 KB (measured on real PoE2 builds).
 local PAGE_CHARS = 20000
 
--- A path below the builds folder, refusing anything that could leave it.
+-- A path below the builds folder, refusing anything that could leave it, and any other spelling of a path: the checks for
+-- the open build's file and for a folder moved into itself compare the text.
 local function buildFolderPath(relative, what)
-	relative = (relative or ""):gsub("\\", "/"):gsub("^/+", "")
+	relative = (relative or ""):gsub("\\", "/"):gsub("/+", "/"):gsub("^/", "")
 	if relative:match("%.%.") or relative:match(":") then
 		T.Fail("%s must be a path inside the builds folder, without '..' or a drive", what)
+	end
+	-- Windows opens Leveling/A.xml for "Leveling/./A.xml" and "Leveling./A.xml" too
+	if relative:find("./", 1, true) then
+		T.Fail("%s cannot contain './'; give it as builds_list returns it.", what)
 	end
 	return relative
 end
