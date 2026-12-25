@@ -125,6 +125,9 @@ end
 ------------------------------------------------------------------------------
 
 M.MAX_CONNECTIONS = 8
+-- How many more connections the operating system holds until there is room for
+-- them; it refuses any beyond that.
+M.LISTEN_BACKLOG = 64
 local RECEIVE_BYTES = 64 * 1024
 -- Most bytes read from one connection in one frame, so a fast sender cannot stall the frame.
 local MAX_READ_PER_FRAME = 4 * 1024 * 1024
@@ -134,6 +137,10 @@ local MAX_BUFFER_BYTES = McpHttp.MAX_HEADER_BYTES + McpHttp.MAX_BODY_BYTES + 64 
 local STALLED_REQUEST_MS = 1000
 -- A connection with no traffic and no request in flight is closed after this long.
 local IDLE_CONNECTION_MS = 120 * 1000
+-- While another connection waits for room, this long is enough. Not less: the
+-- request of a new connection may still be on its way, and a client that just
+-- got an answer may be about to send its next request.
+local ROOM_IDLE_MS = 1000
 -- The window counts as in use this long after an input event.
 local USER_IDLE_MS = 2000
 -- Cursor movement only counts as use this soon after a key or click: the
@@ -215,7 +222,7 @@ function Server:Start()
 	local listener = socket.tcp()
 	local ok, err = listener:bind("127.0.0.1", self.port)
 	if ok then
-		ok, err = listener:listen(M.MAX_CONNECTIONS)
+		ok, err = listener:listen(M.LISTEN_BACKLOG)
 	end
 	if not ok then
 		listener:close()
@@ -365,7 +372,8 @@ function Server:HandleRequest(connection, request)
 		connection.busy = false
 		connection.lastActive = self:Now()
 		if not connection.closed then
-			queueReply(connection, response, keepAlive, request.version)
+			-- While others wait, the reply says close: the client knows it before it could use the connection again.
+			queueReply(connection, response, keepAlive and not self.crowded, request.version)
 		end
 	end
 	-- The protocol catches tool errors itself; this keeps anything else out of PoB's frame.
@@ -401,8 +409,14 @@ local function receive(connection, now)
 end
 
 function Server:ServeConnection(connection, now)
+	local unsent = #connection.out
 	local keep = flush(connection)
-	if keep and connection.closeAfterFlush and connection.out == "" then
+	-- A client that takes a reply bit by bit is not idle.
+	if #connection.out < unsent then
+		connection.lastActive = now
+	end
+	-- One whose reply said close is closed once the reply is sent, or when the client takes nothing of it for too long.
+	if keep and connection.closeAfterFlush and (connection.out == "" or now - connection.lastActive > IDLE_CONNECTION_MS) then
 		return false
 	end
 	-- Requests on one connection are answered in order: nothing more is read
@@ -443,6 +457,48 @@ function Server:ServeConnection(connection, now)
 	return keep
 end
 
+-- Called when MAX_CONNECTIONS are open. Sets crowded to whether another one
+-- waits, and if so closes the one idle for the longest to make room for it.
+-- Returns whether it did. Idle means: no request being answered or partly
+-- received, no reply left to send, nothing there to read (the next request may
+-- have just arrived), and no traffic for ROOM_IDLE_MS.
+function Server:MakeRoom(now)
+	local watch = { self.listener }
+	for _, connection in ipairs(self.connections) do
+		t_insert(watch, connection.sock)
+	end
+	local ready = self.socket.select(watch, nil, 0)
+	self.crowded = ready[self.listener] ~= nil
+	local longest
+	for i, connection in ipairs(self.connections) do
+		local idle = not connection.busy and connection.out == "" and connection.buffer == "" and not ready[connection.sock]
+			and now - connection.lastActive >= ROOM_IDLE_MS
+		if idle and (not longest or connection.lastActive < self.connections[longest].lastActive) then
+			longest = i
+		end
+	end
+	if not self.crowded or not longest then
+		return false
+	end
+	closeConnection(t_remove(self.connections, longest))
+	return true
+end
+
+-- Accept new connections while there is room. The others stay in the listen
+-- backlog, where their clients are connected and can send their request: they
+-- only wait longer for the answer. None is accepted just to be closed.
+function Server:AcceptConnections(now)
+	self.crowded = false
+	while #self.connections < M.MAX_CONNECTIONS or self:MakeRoom(now) do
+		local sock = self.listener:accept()
+		if not sock then
+			return
+		end
+		sock:settimeout(0)
+		t_insert(self.connections, { sock = sock, buffer = "", out = "", lastActive = now })
+	end
+end
+
 --- Called once per frame from main:OnFrame, before the frame's input is handled.
 function Server:Poll(inputEvents)
 	if not self.listener then
@@ -463,18 +519,7 @@ function Server:Poll(inputEvents)
 		socket.select(watch, nil, IDLE_WAIT_S)
 		now = self:Now()
 	end
-	while true do
-		local sock = self.listener:accept()
-		if not sock then
-			break
-		end
-		if #self.connections >= M.MAX_CONNECTIONS then
-			sock:close()
-		else
-			sock:settimeout(0)
-			t_insert(self.connections, { sock = sock, buffer = "", out = "", lastActive = now })
-		end
-	end
+	self:AcceptConnections(now)
 	for i = #self.connections, 1, -1 do
 		local connection = self.connections[i]
 		if not self:ServeConnection(connection, now) then

@@ -709,6 +709,40 @@ describe("MCP build file tools", function()
 			assert.is_truthy(fails("builds_manage", { action = "delete", path = "Missing.xml", user_agreed = true }):find("builds_list", 1, true))
 		end)
 
+		it("refuses another spelling of a path, which Windows reads as the same build or folder", function()
+			build.dbFileName = main.buildPath .. "Leveling/Act One.xml"
+			build.buildName = "Act One"
+			build.dbFileSubPath = "Leveling/"
+			local odd = "cannot contain './'"
+			for _, case in ipairs({
+				{ "Leveling//Act One.xml", "is the build open" },
+				{ "./Leveling/Act One.xml", odd },
+				{ "Leveling/./Act One.xml", odd },
+				{ "Leveling./Act One.xml", odd },
+				{ "./Leveling", odd },
+			}) do
+				local path, says = case[1], case[2]
+				for _, args in ipairs({
+					{ action = "rename", path = path, name = "Other" },
+					{ action = "move", path = path, folder = "" },
+					{ action = "delete", path = path, user_agreed = true },
+				}) do
+					local message = fails("builds_manage", args)
+					assert.is_truthy(message:find(says, 1, true), args.action .. " " .. path .. ": " .. message)
+				end
+			end
+			assert.is_true(exists("Leveling/Act One.xml"))
+			-- Nor of a folder: another could be moved into itself, and the open build saved under such a path
+			assert.is_truthy(fails("builds_manage", { action = "move", path = "Leveling", folder = "./Leveling" }):find(odd, 1, true))
+			assert.is_truthy(fails("build_save", { name = "Act Two", folder = "./Leveling" }):find(odd, 1, true))
+		end)
+
+		it("finds a build whose name ends in a dot, given without .xml", function()
+			writeFile(main.buildPath .. "Act etc..xml", build:SaveDB("code"))
+			ok("build_notes", { path = "Act etc." })
+			assert.are.equals("Act Three.xml", ok("builds_manage", { action = "rename", path = "Act etc.", name = "Act Three" }).path)
+		end)
+
 		it("leaves the open build's file alone, but copies it", function()
 			build.dbFileName = main.buildPath .. "Leveling/Act One.xml"
 			build.buildName = "Act One"

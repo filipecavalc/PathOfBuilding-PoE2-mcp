@@ -324,10 +324,11 @@ local NO_SOCKET_SLOTS = { "Jewel", "Flask", "Belt", "Ring", "Amulet", "Charm" }
 -- and blocked.
 local function offeredOptions(row, slotName)
 	local forSlot = not row.unique
+	local isJewelSlot = namedAny(slotName, { "Jewel" })
 	return {
-		runeBehaviour = forSlot and namedAny(slotName, RUNE_BEHAVIOUR_SLOTS),
+		runeBehaviour = forSlot and not isJewelSlot and namedAny(slotName, RUNE_BEHAVIOUR_SLOTS),
 		sockets = forSlot and not namedAny(slotName, NO_SOCKET_SLOTS),
-		jewelType = forSlot and namedAny(slotName, { "Jewel" }),
+		jewelType = forSlot and isJewelSlot,
 		jewelSocket = not forSlot,
 		stats = forSlot,
 	}
@@ -739,9 +740,12 @@ local function tradeTime(text)
 	if not year then
 		return nil
 	end
-	-- os.time reads the fields as local time; taking off what it makes of the epoch's UTC fields leaves UTC
-	return os.time({ year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = tonumber(hour), min = tonumber(min), sec = tonumber(sec), isdst = false })
-		- os.time(os.date("!*t", 0))
+	-- os.time reads the fields as local time, so its answer is off by the zone's offset. Reading that answer's UTC fields the
+	-- same way is off by as much again, and the difference takes the offset out. Both are read as standard time (isdst = false,
+	-- which "!*t" gives too), so daylight saving time moves neither. Not the offset at the epoch: a zone may have had another
+	-- one in 1970, and east of UTC Windows gives no time for the epoch's own fields.
+	local asLocal = os.time({ year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = tonumber(hour), min = tonumber(min), sec = tonumber(sec), isdst = false })
+	return 2 * asLocal - os.time(os.date("!*t", asLocal))
 end
 
 -- How long ago a listing was listed, in words.

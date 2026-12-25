@@ -130,6 +130,9 @@ local function category(item)
 		return "flask.charm"
 	elseif item.type == "Flask" then
 		return item.base.subType == "Mana" and "flask.mana" or "flask.life"
+	elseif item.type == "Targe" then
+		-- Path of Building's own mapping gives focuses for targes
+		return "armour.targe"
 	end
 	return (tradeHelpers.getTradeCategory(SLOT_BY_TYPE[item.type] or "Weapon 1", item))
 end
